@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   applyVisualSort,
   buildSortByLookup,
+  buildVisualSortSpec,
   compareSortValues,
   fieldMatches,
   sortCategoryLabels,
@@ -9,8 +10,7 @@ import {
   sortValueList,
   VisualSortSpec,
 } from '../visualSort';
-import { DataEngine } from '../../engine/dataEngine';
-import { Visual, Table } from '../../types/bi';
+import { Measure, Visual, Table } from '../../types/bi';
 
 const baseSpec = (over: Partial<VisualSortSpec> = {}): VisualSortSpec => ({
   categoryFields: ['Categoria'],
@@ -211,43 +211,34 @@ describe('visualSort — engine integration', () => {
     formatConfig: { showTitle: true },
   });
 
-  it('JS planner and a native-shaped result sort identically through the shared spec', () => {
-    const engine = new DataEngine();
-    engine.setSchema([table], [], []);
-    for (const dc of [
-      { sortField: 'Valor', sortOrder: 'desc' as const },
-      { sortField: 'NomeMes', sortOrder: 'asc' as const },
-      { sortField: 'NomeMes', sortOrder: 'desc' as const, limit: 2 },
-    ]) {
+  it('buildVisualSortSpec + applyVisualSort sort a native-shaped result consistently', () => {
+    const native = {
+      categories: ['Fevereiro', 'Janeiro', 'Março'],
+      series: [{ name: 'Valor', data: [5, 101, 30] }],
+    };
+    const cases: [Partial<Visual['dataConfig']>, string[], (number | null)[]][] = [
+      [{ sortField: 'Valor', sortOrder: 'desc' }, ['Janeiro', 'Março', 'Fevereiro'], [101, 30, 5]],
+      [{ sortField: 'NomeMes', sortOrder: 'asc' }, ['Janeiro', 'Fevereiro', 'Março'], [101, 5, 30]],
+      [{ sortField: 'NomeMes', sortOrder: 'desc', limit: 2 }, ['Março', 'Fevereiro'], [30, 5]],
+    ];
+    for (const [dc, expectedCategories, expectedData] of cases) {
       const v = mkVisual(dc);
-      const js = engine.queryVisualData(v, []);
-      // Native result arrives in arbitrary (e.g. lexicographic) order and without limit.
-      const native = {
-        categories: ['Fevereiro', 'Janeiro', 'Março'],
-        series: [{ name: 'Valor', data: [5, 101, 30] }],
-      };
-      const spec = engine.getVisualSortSpec(v)!;
-      const nativeSorted = applyVisualSort(native, spec);
-      expect(nativeSorted.categories).toEqual(js.categories);
-      expect(nativeSorted.series[0].data).toEqual(js.series[0].data);
+      const spec = buildVisualSortSpec(v, [table], [])!;
+      const sorted = applyVisualSort(native, spec);
+      expect(sorted.categories).toEqual(expectedCategories);
+      expect(sorted.series[0].data).toEqual(expectedData);
     }
-    expect(engine.queryVisualData(mkVisual({ sortField: 'NomeMes', sortOrder: 'asc' }), []).categories).toEqual([
-      'Janeiro',
-      'Fevereiro',
-      'Março',
-    ]);
   });
 
-  it('sorts slicer items and table rows', () => {
-    const engine = new DataEngine();
-    engine.setSchema([table], [], []);
-    const slicer = engine.queryVisualData(mkVisual({ sortOrder: 'desc' }, 'slicer'), []);
-    expect(slicer.categories).toEqual(['Março', 'Fevereiro', 'Janeiro']);
-    const tbl = engine.queryVisualData(mkVisual({ sortField: 'Valor', sortOrder: 'desc' }, 'table'), []);
-    expect(tbl.rawRows.map(r => r.Valor)).toEqual([100, 30, 5, 1]);
+  it('sorts slicer items (by sortByColumn) and table rows (by value)', () => {
+    const distinctLabels = ['Março', 'Janeiro', 'Fevereiro'];
+    const sortKeys = buildSortByLookup(table.rows, 'NomeMes', 'Mes');
+    expect(sortCategoryLabels(distinctLabels, 'desc', sortKeys)).toEqual(['Março', 'Fevereiro', 'Janeiro']);
+    const sortedRows = sortRows(table.rows, 'Valor', 'desc');
+    expect(sortedRows.map(r => r.Valor)).toEqual([100, 30, 5, 1]);
   });
 
-  it('orders matrix/legend columns by sortByColumn and drops all-blank SUMX rows', () => {
+  it('orders matrix/legend columns by sortByColumn, keeping blank-valued legend columns in place', () => {
     const cal: Table = {
       id: 'dc',
       name: 'dCal',
@@ -290,24 +281,17 @@ describe('visualSort — engine integration', () => {
         { Data: '2026-11-10', Linha: 'Receita', Valor: 250 },
       ],
     } as Table;
-    const engine = new DataEngine();
-    engine.setSchema(
-      [cal, est, fact],
-      [
-        { id: 'r1', fromTable: 'fLanc', fromColumn: 'Data', toTable: 'dCal', toColumn: 'Data', cardinality: 'N:1', crossFilterDirection: 'single', isActive: true },
-        { id: 'r2', fromTable: 'fLanc', fromColumn: 'Linha', toTable: 'dEstrutura', toColumn: 'Linha', cardinality: 'N:1', crossFilterDirection: 'single', isActive: true },
-      ],
-      [{ id: 'm1', name: 'DRE Valor', formula: '-SUMX(FILTER(fLanc, fLanc[Valor] >= 0), fLanc[Valor])', tableName: 'fLanc' } as any]
-    );
+    const measures: Measure[] = [
+      { id: 'm1', name: 'DRE Valor', formula: '-SUMX(FILTER(fLanc, fLanc[Valor] >= 0), fLanc[Valor])', tableName: 'fLanc' } as any,
+    ];
     const v = mkVisual({ tableId: 'fl', xAxisField: 'dEstrutura.Linha', legendField: 'dCal.MesNome', yAxisFields: ['DRE Valor'], aggregation: 'NONE' }, 'matrix');
-    const res = engine.queryVisualData(v, []);
-    expect(res.categories).toEqual(['Receita']); // "—" row omitted completely
-    expect(res.series.map(s => s.name)).toEqual(['jan', 'nov']); // sorted by MesNum, abr had only BLANK on Receita
-    expect(res.series[0].data).toEqual([-100]);
-    expect(res.series[1].data).toEqual([-250]);
 
-    // Simulated native-unordered response also gets legend columns sorted via buildSortSpec
-    const spec = engine.getVisualSortSpec(v)!;
+    // v0.12 Rodada 2 (passo final): a computação (quais linhas/colunas
+    // existem, quem é BLANK) agora é toda do Rust — aqui só verificamos que
+    // `buildVisualSortSpec`/`applyVisualSort` reordenam a resposta "formato
+    // nativo" (já computada, mas fora de ordem) pelo `sortByColumn` do
+    // legend, sem derrubar colunas com valor nulo.
+    const spec = buildVisualSortSpec(v, [cal, est, fact], measures)!;
     const sortedNative = applyVisualSort(
       {
         categories: ['Receita'],

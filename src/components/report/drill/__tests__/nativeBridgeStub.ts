@@ -15,9 +15,7 @@
  */
 import type { ModelAccess } from '../../../../lib/model/modelAccess';
 import type { Filter, Table, Visual } from '../../../../types/bi';
-import { FilterContext, filterContextFromUIFilters } from '../../../../engine/model/filterContext';
-import { DaxEngine } from '../../../../engine/daxEngine';
-import { isBlank } from '../../../../engine/expr/types';
+import { FilterContext, filterContextFromUIFilters, isBlank, evalSimpleMeasureFormula } from './testFilterContext';
 import { parseNumber } from '../../../../lib/valueParser';
 import { buildSortByLookup, sortPermutation } from '../../../../lib/visualSort';
 import type {
@@ -156,7 +154,7 @@ function evalField(model: ModelAccess, ctx: FilterContext, base: Table, field: s
   const clean = field.replace(/^Σ\s*/, '').trim();
   const m = model.getMeasure ? model.getMeasure(clean) : undefined;
   if (m) {
-    const v = DaxEngine.evaluateWithContext(m.formula, model, ctx);
+    const v = evalSimpleMeasureFormula(m.formula, model, ctx);
     if (blankValue(v)) return null;
     const n = typeof v === 'number' ? v : Number(v);
     return Number.isFinite(n) ? n : null;

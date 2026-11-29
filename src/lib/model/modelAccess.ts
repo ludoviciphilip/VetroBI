@@ -1,5 +1,4 @@
 import { Table, Relationship, Measure, Filter } from '../../types/bi';
-import { filterContextFromUIFilters } from '../../engine/model/filterContext';
 
 /**
  * Decoupled data model access interface for DAX and analytical query engines.
@@ -25,6 +24,11 @@ export class InMemoryModelAccess implements ModelAccess {
   private measureNamesToId: Map<string, string> = new Map();
 
   constructor(tables: Table[] = [], relationships: Relationship[] = [], measures: Measure[] = []) {
+    this.setData(tables, relationships, measures);
+  }
+
+  /** Alias de `setData` — mesma assinatura do antigo `DataEngine.setSchema` (motor TS, removido na v0.12). */
+  public setSchema(tables: Table[], relationships: Relationship[], measures: Measure[]): void {
     this.setData(tables, relationships, measures);
   }
 
@@ -86,8 +90,9 @@ export class InMemoryModelAccess implements ModelAccess {
     const table = this.getTable(targetTableId);
     if (!table) return [];
     if (!activeFilters || activeFilters.length === 0) return [...table.rows];
-
-    const filterContext = filterContextFromUIFilters(activeFilters, this);
-    return filterContext.getFilteredRows(table.id, this);
+    throw new Error(
+      '[InMemoryModelAccess] getFilteredRows com filtros ativos dependia do motor TS (removido na v0.12). ' +
+        'O app desktop resolve filtros no Rust via query_visual_native/query_table_native.'
+    );
   }
 }

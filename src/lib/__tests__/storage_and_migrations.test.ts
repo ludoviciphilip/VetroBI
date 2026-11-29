@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { migrateProjectState, CURRENT_ENGINE_VERSION } from '../migrations';
-import { createMockDataset } from '../../engine/__tests__/fixtures/mockDataset';
+import { createMockDataset } from './fixtures/mockDataset';
 
 describe('Storage v2 & Migrations V0.0', () => {
   it('migrates legacy relationships from table names to table IDs', () => {

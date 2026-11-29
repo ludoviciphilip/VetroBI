@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { DAX_GUIDE_INDEX, TOTAL_DAX_GUIDE_FUNCTIONS } from '../daxGuideIndex';
 import { DAX_CATALOG_GENERATED, DAX_CONFORMANCE_SUMMARY } from '../daxCatalog.generated';
-import { FUNCTION_REGISTRY } from '../../../engine/expr/registry';
 
 describe('DAX Catalog Conformance and Freshness', () => {
   it('covers all functions from the canonical dax.guide index', () => {
@@ -18,26 +17,14 @@ describe('DAX Catalog Conformance and Freshness', () => {
     }
   });
 
-  it('ensures every function in FUNCTION_REGISTRY appears in the catalog', () => {
-    const catalogNames = new Set(DAX_CATALOG_GENERATED.map(c => c.name.toUpperCase()));
-    for (const regName of Object.keys(FUNCTION_REGISTRY)) {
-      expect(catalogNames.has(regName.toUpperCase())).toBe(true);
-    }
-  });
+  // v0.12 Rodada 2 (passo final): as duas checagens que comparavam o
+  // catálogo contra `FUNCTION_REGISTRY` (motor TS, removido) saíram — a
+  // conformidade real agora vem só do corpus Rust (`pnpm dax:report`).
 
   it('enforces that no function has status full without unit tests', () => {
     for (const item of DAX_CATALOG_GENERATED) {
       if (item.status === 'full') {
         expect(item.testCount).toBeGreaterThan(0);
-      }
-    }
-  });
-
-  it('marks unregistered functions as not_supported or stub', () => {
-    for (const item of DAX_CATALOG_GENERATED) {
-      const isRegistered = Boolean(FUNCTION_REGISTRY[item.name.toUpperCase()]);
-      if (!isRegistered) {
-        expect(['not_supported', 'stub']).toContain(item.status);
       }
     }
   });

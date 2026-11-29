@@ -45,7 +45,7 @@ afterAll(() => {
 afterEach(() => cleanup());
 
 import { useBiStore } from '../../../../store/useBiStore';
-import { globalDataEngine } from '../../../../engine/dataEngine';
+import { globalDataEngine } from '../../../../lib/model/__tests__/testModelAccess';
 import { VisualCard } from '../../VisualCard';
 import { Measure, Table, Visual } from '../../../../types/bi';
 import { isDrillAll } from '../../../../lib/drill';
@@ -57,7 +57,7 @@ import { isDrillAll } from '../../../../lib/drill';
 vi.mock('../../../../bridge/tauriBridge', async () => {
   const actual = await vi.importActual<any>('../../../../bridge/tauriBridge');
   const { nativeBridgeOverrides } = await import('./nativeBridgeStub');
-  const { globalDataEngine: engine } = await import('../../../../engine/dataEngine');
+  const { globalDataEngine: engine } = await import('../../../../lib/model/__tests__/testModelAccess');
   return { ...actual, ...nativeBridgeOverrides(engine) };
 });
 

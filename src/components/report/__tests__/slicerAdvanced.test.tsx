@@ -4,7 +4,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, within, cleanup } from '@testing-library/react';
 
 import { useBiStore } from '../../../store/useBiStore';
-import { globalDataEngine } from '../../../engine/dataEngine';
+import { globalDataEngine } from '../../../lib/model/__tests__/testModelAccess';
 import { VisualCard } from '../VisualCard';
 import { FiltersPane } from '../../panels/FiltersPane';
 import { Table, Visual } from '../../../types/bi';
@@ -14,7 +14,7 @@ import { Table, Visual } from '../../../types/bi';
 vi.mock('../../../bridge/tauriBridge', async () => {
   const actual = await vi.importActual<any>('../../../bridge/tauriBridge');
   const { nativeBridgeOverrides } = await import('../drill/__tests__/nativeBridgeStub');
-  const { globalDataEngine: engine } = await import('../../../engine/dataEngine');
+  const { globalDataEngine: engine } = await import('../../../lib/model/__tests__/testModelAccess');
   return { ...actual, ...nativeBridgeOverrides(engine) };
 });
 
