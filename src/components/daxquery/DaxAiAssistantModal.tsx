@@ -11,8 +11,7 @@ import {
   Settings,
 } from 'lucide-react';
 import { useBiStore } from '../../store/useBiStore';
-import { DaxEngine } from '../../engine/daxEngine';
-import { globalDataEngine } from '../../engine/dataEngine';
+import { validateDaxFormula, evaluateMeasureDax } from '../../bridge/nativeDax';
 import { formatNumber } from '../../lib/formatter';
 import { daxAssist, DaxAssistResponse } from '../../services/aiClient';
 import { hasConfiguredApiKey, shouldPromptPrivacyConsent } from '../../services/aiConfig';
@@ -80,10 +79,11 @@ export const DaxAiAssistantModal: React.FC<DaxAiAssistantModalProps> = ({
 
       setAiResponse(data);
 
-      // Validate formula with DAX Engine Parser and execute test run
+      // Validate formula with the Rust DAX engine (`dax_validate`) and run
+      // a test evaluation against the current model.
       const returnedDax = data.dax || '';
       if (returnedDax) {
-        const val = DaxEngine.validate(returnedDax, tables, measures);
+        const val = await validateDaxFormula(returnedDax, tables, measures, 'measure');
         if (!val.isValid) {
           setValidationResult({
             valid: false,
@@ -91,9 +91,8 @@ export const DaxAiAssistantModal: React.FC<DaxAiAssistantModalProps> = ({
             tested: true,
           });
         } else {
-          // Test calculation on current model
           try {
-            const testVal = DaxEngine.evaluateWithContext(returnedDax, globalDataEngine);
+            const testVal = await evaluateMeasureDax(returnedDax, tables, measures);
             setValidationResult({
               valid: true,
               testEvaluated: testVal,
@@ -434,7 +433,7 @@ export const DaxAiAssistantModal: React.FC<DaxAiAssistantModalProps> = ({
 
           {/* Footer */}
           <div className="px-6 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-500">
-            <span>Validação de sintaxe e execução executadas diretamente no navegador.</span>
+            <span>Validação de sintaxe e execução executadas pelo motor DAX nativo (Rust).</span>
             <button
               onClick={onClose}
               className="px-4 py-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded-lg font-medium"

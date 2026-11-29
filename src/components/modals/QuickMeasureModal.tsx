@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useBiStore } from '../../store/useBiStore';
 import { validateDaxFormula } from '../../bridge/nativeDax';
 import { Measure } from '../../types/bi';
-import { QuickMeasureType, generateQuickMeasure } from '../../engine/expr/quickMeasures';
+import { QuickMeasureType, generateQuickMeasure } from '../../lib/quickMeasures';
 
 export const QuickMeasureModal: React.FC = () => {
   const { quickMeasureModalOpen, setQuickMeasureModalOpen, tables, measures, addMeasure } = useBiStore(useShallow(s => ({

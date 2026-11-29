@@ -10,7 +10,8 @@ import {
   TableConstructorNode,
   VarReturnNode,
 } from './ast';
-import { parseExpression } from './parser';
+import { parseExpression, Parser } from './parser';
+import { Lexer } from './lexer';
 import { lookupFunction } from './registry';
 import {
   DAX_BLANK,
@@ -106,6 +107,13 @@ export type EvaluationContext = EvalContext;
 
 export class Evaluator {
   private context: EvalContext;
+  // v0.12 Rodada 2, Frente D1: UDF body parsing used to live in
+  // `UdfManager.evaluate` (src/lib/model/udfManager.ts), which was
+  // simplified to pure metadata management (no Rust DEFINE FUNCTION/UDF
+  // support exists, and there is no real usage to port). The TS-only
+  // evaluation logic moved here, self-contained, so `src/lib/**` never
+  // imports this file's Lexer/Parser/Evaluator classes.
+  private static udfAstCache: Map<string, ASTNode> = new Map();
 
   constructor(context: EvalContext = {}) {
     this.context = {
@@ -114,6 +122,49 @@ export class Evaluator {
       variables: new Map(context.variables || []),
       callStack: new Set(context.callStack || []),
     };
+  }
+
+  /**
+   * Evaluates a user defined function by binding argument values to
+   * parameters in a child evaluator context. Moved here from
+   * `UdfManager.evaluate` (see the class-level comment above).
+   */
+  private evalUdf(fn: UserDefinedFunction, argValues: unknown[]): unknown {
+    if (argValues.length !== fn.parameters.length) {
+      throw new DaxError(
+        'Semantic',
+        `A função personalizada "${fn.name}" espera ${fn.parameters.length} argumento(s) (${fn.parameters.join(', ')}), mas recebeu ${argValues.length}.`
+      );
+    }
+
+    const callStack = new Set(this.context.callStack || []);
+    const fnKey = `UDF::${fn.name.toUpperCase()}`;
+    if (callStack.has(fnKey)) {
+      throw new DaxError('Execution', `Referência circular detectada na função personalizada "${fn.name}"`);
+    }
+    callStack.add(fnKey);
+
+    const childVariables = new Map(this.context.variables || new Map());
+    fn.parameters.forEach((param, idx) => {
+      childVariables.set(param.toLowerCase().trim(), argValues[idx]);
+    });
+
+    let ast = Evaluator.udfAstCache.get(fn.name.toUpperCase());
+    if (!ast) {
+      const lexer = new Lexer(fn.body, { dialect: 'dax' });
+      const parser = new Parser(lexer.tokenize(), { dialect: 'dax' });
+      ast = parser.parse();
+      Evaluator.udfAstCache.set(fn.name.toUpperCase(), ast);
+    }
+
+    const childContext: EvalContext = {
+      ...this.context,
+      variables: childVariables,
+      callStack,
+    };
+
+    const childEvaluator = new Evaluator(childContext);
+    return childEvaluator.evalNode(ast);
   }
 
   public evaluate(nodeOrExpression: ASTNode | string): any {
@@ -947,7 +998,7 @@ export class Evaluator {
       UdfManager.getFunction(fnName);
     if (udf) {
       const evaluatedArgs = node.args.map(a => (a ? this.evalNode(a) : DAX_BLANK));
-      return UdfManager.evaluate(udf, evaluatedArgs, this.context);
+      return this.evalUdf(udf, evaluatedArgs);
     }
 
     // 5. Functions in Registry (Aggregation, Filter, Relationship, Math, Text, Date)

@@ -1,4 +1,4 @@
-import { ALL_SCALAR_FUNCTIONS } from '../engine/functions';
+import { lookupDaxFunction, DAX_FUNCTIONS_LIST } from './daxFunctionCatalog';
 import { Table, Measure, UserDefinedFunction, DaxSnippet } from '../types/bi';
 import { UdfManager } from './model/udfManager';
 import { buildModelParts, resolveDaxSnippet } from './snippetResolver';
@@ -140,7 +140,7 @@ export function getSignatureHelpAtOffset(
     }
   }
 
-  const fnDef = ALL_SCALAR_FUNCTIONS[fnName];
+  const fnDef = lookupDaxFunction(fnName);
   const udf = UdfManager.getFunction(fnName);
 
   if (fnDef) {
@@ -182,7 +182,8 @@ export function getDaxCompletions(
   const items: CompletionItem[] = [];
 
   // 1. Scalar DAX Functions
-  for (const [key, fn] of Object.entries(ALL_SCALAR_FUNCTIONS)) {
+  for (const fn of DAX_FUNCTIONS_LIST) {
+    const key = fn.name;
     if (!clean || key.toLowerCase().includes(clean)) {
       items.push({
         label: fn.name,

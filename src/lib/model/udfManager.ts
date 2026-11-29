@@ -1,22 +1,27 @@
 import { UserDefinedFunction } from '../../types/bi';
 import { DaxError } from '../errors';
-import { Evaluator, EvaluationContext } from '../../engine/expr/evaluator';
-import { Parser } from '../../engine/expr/parser';
-import { Lexer } from '../../engine/expr/lexer';
-import { ASTNode } from '../../engine/expr/ast';
 
 /**
- * Manages User Defined Functions (UDFs) in InsightHub.
- * Allows defining custom reusable formulas in DAX:
- * e.g., FUNCTION MarginRate(rev, cost) = DIVIDE(rev - cost, rev, 0)
+ * Manages User Defined Function (UDF) METADATA (create/import/export/list).
+ *
+ * v0.12 Rodada 2, Frente D1: the Rust DAX engine has no `DEFINE FUNCTION` /
+ * UDF support (checked `src-tauri/src/dax/**`), and Luis's real project
+ * (`~/Documents/Power BI/Rhino`) defines none, so there is no real usage to
+ * port. `UdfManager.evaluate()` (the only thing that needed the TS
+ * evaluator -- `Evaluator`/`Parser`/`Lexer`/`ASTNode` from
+ * `src/engine/expr/**`) was removed rather than reimplemented in Rust. The
+ * UDF LIBRARY UI (`UdfLibraryModal`) keeps working as pure metadata
+ * management (create/edit/import/export JSON), but a UDF can no longer be
+ * CALLED from a formula: `dax_validate` reports it as an unknown function.
+ * See the v0.12 Rodada 2 Frente D1 report for the full writeup; a future
+ * round should either add minimal Rust support (scalar-only, expanded at
+ * the call site) or drop the library UI if Luis never needs it.
  */
 export class UdfManager {
   private static globalUdfs: Map<string, UserDefinedFunction> = new Map();
-  private static parsedAstCache: Map<string, ASTNode> = new Map();
 
   public static setFunctions(functions: UserDefinedFunction[]): void {
     this.globalUdfs.clear();
-    this.parsedAstCache.clear();
     for (const fn of functions) {
       this.globalUdfs.set(fn.name.toUpperCase().trim(), fn);
     }
@@ -33,61 +38,11 @@ export class UdfManager {
   public static addOrUpdateFunction(fn: UserDefinedFunction): void {
     const key = fn.name.toUpperCase().trim();
     this.globalUdfs.set(key, fn);
-    this.parsedAstCache.delete(key);
   }
 
   public static removeFunction(name: string): boolean {
     const key = name.toUpperCase().trim();
-    this.parsedAstCache.delete(key);
     return this.globalUdfs.delete(key);
-  }
-
-  /**
-   * Evaluates a user defined function by binding argument values to parameters
-   * in a child evaluator context.
-   */
-  public static evaluate(
-    fn: UserDefinedFunction,
-    argValues: unknown[],
-    parentContext: EvaluationContext
-  ): unknown {
-    if (argValues.length !== fn.parameters.length) {
-      throw new DaxError(
-        'Semantic',
-        `A função personalizada "${fn.name}" espera ${fn.parameters.length} argumento(s) (${fn.parameters.join(', ')}), mas recebeu ${argValues.length}.`
-      );
-    }
-
-    // Call stack recursion guard
-    const callStack = new Set(parentContext.callStack || []);
-    const fnKey = `UDF::${fn.name.toUpperCase()}`;
-    if (callStack.has(fnKey)) {
-      throw new DaxError('Execution', `Referência circular detectada na função personalizada "${fn.name}"`);
-    }
-    callStack.add(fnKey);
-
-    // Bind parameters as local variables in context
-    const childVariables = new Map(parentContext.variables || new Map());
-    fn.parameters.forEach((param, idx) => {
-      childVariables.set(param.toLowerCase().trim(), argValues[idx]);
-    });
-
-    let ast = this.parsedAstCache.get(fn.name.toUpperCase());
-    if (!ast) {
-      const lexer = new Lexer(fn.body, { dialect: 'dax' });
-      const parser = new Parser(lexer.tokenize(), { dialect: 'dax' });
-      ast = parser.parse();
-      this.parsedAstCache.set(fn.name.toUpperCase(), ast);
-    }
-
-    const childContext: EvaluationContext = {
-      ...parentContext,
-      variables: childVariables,
-      callStack,
-    };
-
-    const evaluator = new Evaluator(childContext);
-    return evaluator.evalNode(ast);
   }
 
   /**
