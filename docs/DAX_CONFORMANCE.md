@@ -3,19 +3,19 @@
 > Gerado por `scripts/dax-conformance-report.mjs` a partir de `tests/dax-corpus/`. Não edite à mão.
 > Cada caso tem resultado esperado conferido de forma independente dos motores.
 
-**Casos:** 417 · **Rust (principal):** 417/417 (100.0%) · **TypeScript (legado):** 362/417 (86.8%)
+**Casos:** 425 · **Rust (principal):** 425/425 (100.0%) · **TypeScript (legado):** 364/425 (85.6%)
 
 | Categoria | Casos | Rust | TS |
 | :--- | ---: | ---: | ---: |
 | calculated | 9 | 9 (100.0%) | 0 (0.0%) |
 | core | 52 | 52 (100.0%) | 50 (96.2%) |
-| filter | 82 | 82 (100.0%) | 59 (72.0%) |
-| scalar | 112 | 112 (100.0%) | 106 (94.6%) |
+| filter | 92 | 92 (100.0%) | 61 (66.3%) |
+| scalar | 110 | 110 (100.0%) | 106 (96.4%) |
 | stats | 73 | 73 (100.0%) | 71 (97.3%) |
 | time | 69 | 69 (100.0%) | 69 (100.0%) |
 | window | 20 | 20 (100.0%) | 7 (35.0%) |
 
-## Casos com falha (55)
+## Casos com falha (61)
 
 | Caso | Rust | TS |
 | :--- | :--- | :--- |
@@ -37,10 +37,18 @@
 | `filter.allselected.share_of_selected_mouse` | ✅ | ❌ 1 |
 | `filter.allselected.table_arg_restores_slicer` | ✅ | ❌ 95 |
 | `filter.bidir.crossfilter_none_blocks_propagation` | ✅ | ❌ 2 |
+| `filter.casefold.distinct_column_folds_case` | ✅ | ❌ 5 |
+| `filter.casefold.distinctcount_folds_case` | ✅ | ❌ 5 |
+| `filter.casefold.relationship_key_matches_case_insensitively` | ✅ | ❌ 60 |
+| `filter.casefold.summarizecolumns_groups_case_fold_and_blank_member` | ✅ | ❌ 65 |
+| `filter.casefold.summarizecolumns_row_count_drops_all_blank_group` | ✅ | ❌ 2 |
+| `filter.casefold.values_column_folds_case_not_accents` | ✅ | ❌ 5 |
 | `filter.iscrossfiltered.no_bidirectional_propagation_false` | ✅ | ❌ true |
 | `filter.keepfilters.calculatetable_arg_intersects` | ✅ | ❌ 1135 |
 | `filter.rel.blankrow.addcolumns_over_values_includes` | ✅ | ❌ 0 |
 | `filter.rel.blankrow.direct_filter_excludes_values_table` | ✅ | ❌ 0 |
+| `filter.rel.blankrow.summarizecolumns_blank_row_count` | ✅ | ❌ 2 |
+| `filter.rel.blankrow.summarizecolumns_groups_orphan_under_blank` | ✅ | ❌ 450 |
 | `filter.rel.blankrow.sumx_constant_counts_blank` | ✅ | ❌ 2 |
 | `filter.rel.blankrow.values_column_categoria_includes` | ✅ | ❌ 2 |
 | `filter.rel.blankrow.values_column_includes` | ✅ | ❌ 2 |
@@ -55,8 +63,6 @@
 | `filter.values.countrows_table_no_dedup` | ✅ | ❌ 0 |
 | `scalar.date.arithmetic.subtract_one_crosses_month_end` | ✅ | ❌ erro: Não foi possível converter o texto "2024-03-01" em número |
 | `scalar.info.isblank.empty_string_is_false` | ✅ | ❌ true |
-| `scalar.info.nameof.column` | ✅ | ❌ "Valor" |
-| `scalar.info.nameof.measure` | ✅ | ❌ "Total Vendas" |
 | `scalar.text.format.month_abbrev` | ✅ | ❌ "2024-03-05" |
 | `scalar.text.format.thousands_pattern` | ✅ | ❌ "1.234.567" |
 | `stats.rankx.blank_target_ranks_as_zero` | ✅ | ❌ null |

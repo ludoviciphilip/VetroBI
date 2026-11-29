@@ -1148,6 +1148,32 @@ impl DaxModel {
         })
     }
 
+    /// v0.12 Frente B: true when nothing in `ctx` currently active on
+    /// `table_key` (direct column filters, ranges, tuple filters) would
+    /// exclude a hypothetical, all-columns-BLANK row of that table — i.e.
+    /// the VertiPaq "membro em branco" is still part of the table's
+    /// visible set. A range or tuple filter always excludes it (a range
+    /// never admits BLANK — see the comment on `range_filters` below in
+    /// this same function; a tuple filter requires an exact observed
+    /// combination, which the virtual row never had). A direct column
+    /// filter excludes it only if that column's allowed set doesn't
+    /// contain `ValueKey::Blank` (e.g. a slicer selecting specific named
+    /// values, with "(Em branco)" unchecked).
+    fn blank_member_visible(&self, table_key: &str, ctx: &FilterContext) -> bool {
+        if ctx.range_filters.get(table_key).is_some_and(|m| !m.is_empty()) {
+            return false;
+        }
+        if ctx.tuple_filters.iter().any(|tf| tf.table == table_key) {
+            return false;
+        }
+        if let Some(cols) = ctx.filters.get(table_key) {
+            if cols.values().any(|allowed| !allowed.contains(&ValueKey::Blank)) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Computes visible row indices for `target_table` under `ctx` by propagating active relationships.
     pub fn get_visible_row_indices(&self, target_table: &str, ctx: &FilterContext) -> Vec<usize> {
         let Some(tbl) = self.get_table(target_table) else {
@@ -1309,14 +1335,36 @@ impl DaxModel {
                                 .filter(|(i, _)| to_mask[*i])
                                 .map(|(_, k)| k)
                                 .collect();
+                            // v0.12 Frente B (paridade de agrupamento): um fato
+                            // órfão (cuja chave não casa com NENHUMA linha da
+                            // dimensão, visível ou não) pertence ao membro em
+                            // branco virtual da dimensão — a mesma linha
+                            // "(Em branco)" que o VertiPaq soma quando a
+                            // relação 1:N tem chaves sem correspondência (ver
+                            // SQLBI "Handling blank rows in Power BI"/"Invalid
+                            // relationships": the blank row absorbs rows that
+                            // don't have a corresponding dimension entry).
+                            // Ele só fica VISÍVEL quando o membro em branco da
+                            // dimensão também está — isto é, nenhum filtro
+                            // direto/intervalo/tupla ativo na dimensão excluiria
+                            // uma linha hipotética toda em branco.
+                            let blank_member_visible = self.blank_member_visible(&to_k, ctx);
+                            let full_dim_keys: HashSet<&ValueKey> = if blank_member_visible {
+                                to_keys.iter().collect()
+                            } else {
+                                HashSet::new()
+                            };
 
                             let from_keys = self.column_keys(&from_k, from_tbl, from_col);
                             let from_mask = table_masks.get_mut(&from_k).unwrap();
                             let mut changed = false;
                             for (r_idx, k) in from_keys.iter().enumerate() {
-                                if from_mask[r_idx] && !allowed_keys.contains(k) {
-                                    from_mask[r_idx] = false;
-                                    changed = true;
+                                if from_mask[r_idx] {
+                                    let is_orphan = blank_member_visible && !full_dim_keys.contains(k);
+                                    if !allowed_keys.contains(k) && !is_orphan {
+                                        from_mask[r_idx] = false;
+                                        changed = true;
+                                    }
                                 }
                             }
                             if changed {

@@ -56,7 +56,11 @@ fn build_model(
 /// `Valor`), a blank *dimension* member (`Nome` NULL and `Nome = ''`, which
 /// must both bucket under "Sem dados"), a repeated value (DISTINCTCOUNT),
 /// and an orphan fact row (`CategoriaId = 99`, no matching dimension row —
-/// must disappear from every category, not surface as a synthetic one).
+/// v0.12 Frente B: sums into the SAME "Sem dados" blank-member bucket as
+/// the blank-`Nome` rows, per VertiPaq's documented handling of an
+/// unmatched 1:N relationship key — see SQLBI "Handling blank rows in
+/// Power BI" and dax.guide's notes on invalid relationships/
+/// `ALLNOBLANKROW`; it no longer disappears as it used to).
 fn base_fixture(conn: &Connection) -> DaxModel {
     conn.execute_batch(
         "CREATE TABLE dCategoria (Id INTEGER, Nome VARCHAR);
@@ -125,10 +129,16 @@ fn grouped_sum_matches_dax_with_blanks_blank_member_and_orphan_fk() {
     let r = req("column", Some("dCategoria.Nome"), &["Valor"], Some("SUM"));
     assert_parity(&model, &conn, &r, "SUM");
     let dax = execute_visual_query(&model, &r).unwrap();
-    // A=150 (100+50, NULL skipped), B=400 (200+200), "Sem dados"=30 (10+20,
-    // from the two blank-Nome dim rows); the orphan Valor=500 never appears.
+    // A=150 (100+50, NULL skipped), B=400 (200+200), "Sem dados"=530
+    // (10+20 from the two blank-Nome dim rows, PLUS the orphan Valor=500 —
+    // v0.12 Frente B: Power BI attributes an unmatched 1:N relationship key
+    // to the dimension's blank row instead of dropping it, so the total
+    // (1080) still matches the unfiltered SUM(Valor) — see this fixture's
+    // doc comment for the SQLBI/dax.guide citations).
     assert_eq!(dax.categories, vec!["Sem dados", "A", "B"]);
-    assert_eq!(dax.series[0].data, vec![Some(30.0), Some(150.0), Some(400.0)]);
+    assert_eq!(dax.series[0].data, vec![Some(530.0), Some(150.0), Some(400.0)]);
+    let total: f64 = dax.series[0].data.iter().flatten().sum();
+    assert_eq!(total, 1080.0, "visual total must match the unfiltered measure total");
 }
 
 #[test]
@@ -616,4 +626,202 @@ fn circular_measure_reference_errors_instead_of_overflowing_stack() {
     let ctx = crate::dax::build_filter_context(&[], &model);
     let err = model.evaluate_dax("[A]", &ctx).expect_err("mutually circular measures must error, not overflow");
     assert!(err.to_lowercase().contains("circular"), "error should name the cycle, got: {}", err);
+}
+
+// ---------------------------------------------------------------------------
+// v0.12 Frente B: paridade de agrupamento — membro em branco para fatos
+// órfãos, e agrupamento de texto sem diferenciar maiúsculas/minúsculas.
+// ---------------------------------------------------------------------------
+
+/// Item 2 (agrupamento sem diferenciar caixa): a dimension column whose
+/// values differ only by case ("Norte"/"norte"/"NORTE") must fold into ONE
+/// DAX group, labelled with whichever casing was loaded FIRST — VertiPaq's
+/// documented behavior (dax.guide / SQLBI: text comparisons, including
+/// `VALUES`/`DISTINCT`/`GROUP BY`, are case-insensitive but accent-sensitive;
+/// the display label is the first value encountered in load order). Pushdown
+/// can't give that same "first loaded" guarantee through a plain SQL
+/// aggregate, so it must reject this request (see `join::Joiner::text_case_collision`
+/// and `pushdown::try_pushdown`'s guard) and fall back to the DAX engine,
+/// never approximate with e.g. `MIN()`.
+#[test]
+fn case_insensitive_grouping_folds_to_one_member_and_pushdown_falls_back() {
+    let conn = open_mem();
+    conn.execute_batch(
+        "CREATE TABLE dRegiao (Id INTEGER, Nome VARCHAR);
+         INSERT INTO dRegiao VALUES (1, 'Norte'), (2, 'norte'), (3, 'Sul'), (4, 'NORTE');
+         CREATE TABLE fVendas (RegiaoId INTEGER, Valor DOUBLE);
+         INSERT INTO fVendas VALUES (1, 10.0), (2, 20.0), (3, 5.0), (4, 40.0);",
+    )
+    .expect("seed case-fold fixture");
+    let model = build_model(
+        &conn,
+        &[
+            ("dRegiao", "dRegiao", &[Some("number"), Some("text")]),
+            ("fVendas", "fVendas", &[Some("number"), Some("number")]),
+        ],
+        vec![DaxRelationshipInput {
+            from_table: "fVendas".into(),
+            from_column: "RegiaoId".into(),
+            to_table: "dRegiao".into(),
+            to_column: "Id".into(),
+            cross_filter_direction: "single".into(),
+            is_active: true,
+        }],
+        vec![],
+    );
+    let r = req("column", Some("dRegiao.Nome"), &["Valor"], Some("SUM"));
+
+    // Pushdown must refuse (case collision on the grouping column) rather
+    // than silently pick the wrong label.
+    assert!(
+        try_pushdown(&model, &conn, &r, "SUM", Instant::now()).is_err(),
+        "pushdown must reject a grouping column with case-folded duplicates"
+    );
+
+    // The DAX engine folds Id 1/2/4 (Norte/norte/NORTE) into one member,
+    // labelled "Norte" (the first loaded, Id=1), summing 10+20+40=70; Sul
+    // stays separate at 5.
+    let via_conn = execute_visual_query_with_conn(&model, &r, Some(&conn)).unwrap();
+    assert_eq!(via_conn.engine, "rust-native", "falls back to the DAX engine");
+    assert_eq!(via_conn.categories, vec!["Norte", "Sul"]);
+    assert_eq!(via_conn.series[0].data, vec![Some(70.0), Some(5.0)]);
+}
+
+/// Item 2, relationship side: a fact FK "ABC" must match a dimension key
+/// "abc" (case-insensitive, like every other key comparison in this
+/// engine's `ValueKey::Text`), but accents are NOT folded ("é" stays
+/// distinct from "e") — dax.guide: DAX string comparisons are
+/// case-insensitive, culture-aware, but not accent-insensitive. Also
+/// exercises item 1 (blank member for orphans): 'é' matches no dimension
+/// key at all (it's distinct from 'e') and so sums into "Sem dados".
+#[test]
+fn relationship_key_matches_case_insensitively_but_not_accent_insensitively() {
+    let conn = open_mem();
+    conn.execute_batch(
+        "CREATE TABLE dCategoria (Codigo VARCHAR, Nome VARCHAR);
+         INSERT INTO dCategoria VALUES ('abc', 'Alfa'), ('xyz', 'Zeta'), ('e', 'Vogal E');
+         CREATE TABLE fVendas (Codigo VARCHAR, Valor DOUBLE);
+         INSERT INTO fVendas VALUES ('ABC', 10.0), ('abc', 5.0), ('XYZ', 7.0), ('é', 3.0);",
+    )
+    .expect("seed case/accent fixture");
+    let model = build_model(
+        &conn,
+        &[
+            ("dCategoria", "dCategoria", &[Some("text"), Some("text")]),
+            ("fVendas", "fVendas", &[Some("text"), Some("number")]),
+        ],
+        vec![DaxRelationshipInput {
+            from_table: "fVendas".into(),
+            from_column: "Codigo".into(),
+            to_table: "dCategoria".into(),
+            to_column: "Codigo".into(),
+            cross_filter_direction: "single".into(),
+            is_active: true,
+        }],
+        vec![],
+    );
+    let r = req("column", Some("dCategoria.Nome"), &["Valor"], Some("SUM"));
+
+    // The fact table's own "Codigo" column has both "ABC" and "abc" — a
+    // real per-table case collision on the join key — so pushdown's own
+    // guard correctly rejects this one too (consistent with the fallback
+    // tests above); the DAX engine is what's actually under test here.
+    let dax = execute_visual_query(&model, &r).unwrap();
+    // "Alfa" sums the ABC + abc fact rows (10+5=15, case-insensitive FK
+    // match); "Zeta" sums XYZ + xyz (7.0); 'é' matches NO dimension key at
+    // all (it must NOT fold onto the dimension's 'e' row — accents are
+    // never ignored) so it's a genuine orphan, summed into the dimension's
+    // blank member "Sem dados" (3.0) per item 1's blank-row behavior —
+    // "Vogal E" never gets a fact row and so never appears (no y-value).
+    assert_eq!(dax.categories, vec!["Sem dados", "Alfa", "Zeta"]);
+    assert_eq!(dax.series[0].data, vec![Some(3.0), Some(15.0), Some(7.0)]);
+    let via_conn = execute_visual_query_with_conn(&model, &r, Some(&conn)).unwrap();
+    assert_eq!(via_conn.engine, "rust-native", "pushdown must reject the case-colliding join key");
+    assert_eq!(via_conn.categories, dax.categories);
+    assert_eq!(via_conn.series[0].data, dax.series[0].data);
+}
+
+/// Item 1, generic (non-star-fast-path) engine: the per-category
+/// `collect_sorted_entries` fallback loop (exercised here via a SECOND
+/// relationship in the model, which makes `try_vectorized_star_group_agg`
+/// bail out per its own narrow-scope contract) must ALSO attribute an
+/// orphan fact row to "Sem dados", not just the star fast path/pushdown.
+#[test]
+fn generic_engine_path_also_attributes_orphans_to_blank_member() {
+    let mut model = crate::dax::DaxModel::new();
+    model.sync_from_payload(crate::dax::DaxModelSyncPayload {
+        tables: vec![
+            crate::dax::DaxTableInput {
+                name: "dCategoria".into(),
+                columns: vec!["Id".into(), "Nome".into()],
+                rows: vec![
+                    [("Id".to_string(), serde_json::json!(1)), ("Nome".to_string(), serde_json::json!("A"))]
+                        .into_iter()
+                        .collect(),
+                    [("Id".to_string(), serde_json::json!(2)), ("Nome".to_string(), serde_json::json!("B"))]
+                        .into_iter()
+                        .collect(),
+                ],
+                column_types: vec![Some("number".into()), Some("text".into())],
+                ..Default::default()
+            },
+            crate::dax::DaxTableInput {
+                name: "dOutra".into(),
+                columns: vec!["Id".into()],
+                rows: vec![[("Id".to_string(), serde_json::json!(1))].into_iter().collect()],
+                column_types: vec![Some("number".into())],
+                ..Default::default()
+            },
+            crate::dax::DaxTableInput {
+                name: "fVendas".into(),
+                columns: vec!["CategoriaId".into(), "OutraId".into(), "Valor".into()],
+                rows: vec![
+                    [
+                        ("CategoriaId".to_string(), serde_json::json!(1)),
+                        ("OutraId".to_string(), serde_json::json!(1)),
+                        ("Valor".to_string(), serde_json::json!(100.0)),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    // Orphan: CategoriaId=99 matches no dCategoria row.
+                    [
+                        ("CategoriaId".to_string(), serde_json::json!(99)),
+                        ("OutraId".to_string(), serde_json::json!(1)),
+                        ("Valor".to_string(), serde_json::json!(500.0)),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ],
+                column_types: vec![Some("number".into()), Some("number".into()), Some("number".into())],
+                ..Default::default()
+            },
+        ],
+        relationships: vec![
+            DaxRelationshipInput {
+                from_table: "fVendas".into(),
+                from_column: "CategoriaId".into(),
+                to_table: "dCategoria".into(),
+                to_column: "Id".into(),
+                cross_filter_direction: "single".into(),
+                is_active: true,
+            },
+            // A second relationship, so `try_vectorized_star_group_agg`
+            // bails out (its contract is EXACTLY one relationship) and the
+            // generic `collect_sorted_entries`/`get_visible_row_indices`
+            // path is the one actually exercised by this test.
+            DaxRelationshipInput {
+                from_table: "fVendas".into(),
+                from_column: "OutraId".into(),
+                to_table: "dOutra".into(),
+                to_column: "Id".into(),
+                cross_filter_direction: "single".into(),
+                is_active: true,
+            },
+        ],
+        measures: vec![],
+    });
+    let r = req("column", Some("dCategoria.Nome"), &["Valor"], Some("SUM"));
+    let result = execute_visual_query(&model, &r).unwrap();
+    assert_eq!(result.categories, vec!["Sem dados", "A"]);
+    assert_eq!(result.series[0].data, vec![Some(500.0), Some(100.0)]);
 }
