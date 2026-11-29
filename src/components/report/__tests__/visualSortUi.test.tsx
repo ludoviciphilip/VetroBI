@@ -9,10 +9,19 @@ import { afterEach } from 'vitest';
 vi.mock('echarts-for-react', () => ({ default: () => <div data-testid="echarts" /> }));
 
 import { useBiStore } from '../../../store/useBiStore';
+import { globalDataEngine } from '../../../engine/dataEngine';
 import { VisualCard } from '../VisualCard';
 import { VisualSortMenu } from '../VisualSortMenu';
 import { FiltersPane } from '../../panels/FiltersPane';
 import { Table, Visual } from '../../../types/bi';
+
+// v0.12 Rodada 2 Frente D2: ver o mesmo mock em `drillUi.test.tsx`.
+vi.mock('../../../bridge/tauriBridge', async () => {
+  const actual = await vi.importActual<any>('../../../bridge/tauriBridge');
+  const { nativeBridgeOverrides } = await import('../drill/__tests__/nativeBridgeStub');
+  const { globalDataEngine: engine } = await import('../../../engine/dataEngine');
+  return { ...actual, ...nativeBridgeOverrides(engine) };
+});
 
 const table: Table = {
   id: 'tv',
@@ -36,6 +45,7 @@ function seed(visual: Visual) {
   const st = useBiStore.getState();
   st.newProject('Sort UI');
   st.setTables([table]);
+  globalDataEngine.setSchema([table], [], []);
   const pageId = useBiStore.getState().activePageId;
   useBiStore.setState(s => ({
     pages: s.pages.map(p => (p.id === pageId ? { ...p, visuals: [visual] } : p)),

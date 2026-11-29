@@ -7,7 +7,7 @@
  * (`drillUi.test.tsx`), com `Regiao`/`Cidade` também nas colunas.
  */
 import React from 'react';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup, within, act } from '@testing-library/react';
 
 beforeAll(() => {
@@ -20,6 +20,14 @@ import { useBiStore } from '../../../../store/useBiStore';
 import { globalDataEngine } from '../../../../engine/dataEngine';
 import { VisualCard } from '../../VisualCard';
 import { Measure, Table, Visual } from '../../../../types/bi';
+
+// v0.12 Rodada 2 Frente D2: ver o mesmo mock em `drillUi.test.tsx`.
+vi.mock('../../../../bridge/tauriBridge', async () => {
+  const actual = await vi.importActual<any>('../../../../bridge/tauriBridge');
+  const { nativeBridgeOverrides } = await import('./nativeBridgeStub');
+  const { globalDataEngine: engine } = await import('../../../../engine/dataEngine');
+  return { ...actual, ...nativeBridgeOverrides(engine) };
+});
 
 const lojas: Table = {
   id: 'fv',

@@ -1,9 +1,9 @@
 // Testes de integração: dirty tracking + aplicar todas as consultas sujas +
-// verificação de que os dados do visual (globalDataEngine) realmente mudam
-// depois do "Fechar e Aplicar" — a reclamação original era "apliquei e os
-// visuais não mudaram". etlApply é simulado (como os demais testes de
-// store), mas o que importa aqui é o fio voltando de updateTable() até o
-// globalDataEngine que o relatório consulta — não a lógica do pipeline M.
+// verificação de que a tabela do store realmente muda depois do "Fechar e
+// Aplicar" — a reclamação original era "apliquei e os visuais não
+// mudaram". etlApply é simulado (como os demais testes de store); o caminho
+// de leitura do visual (query nativa via Rust) é coberto pelos testes de
+// VisualCard/drill, não aqui (v0.12 Rodada 2 D2 removeu o globalDataEngine).
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 const apply = vi.fn();
@@ -13,8 +13,6 @@ vi.mock('../../services/etl/etlClient', async importOriginal => {
 });
 
 const { useBiStore } = await import('../useBiStore');
-const { globalDataEngine } = await import('../../engine/dataEngine');
-import type { Visual } from '../../types/bi';
 
 const TABLE_ID = 't_vendas';
 const ALL_ROWS = [
@@ -36,25 +34,6 @@ function resetStore() {
     ],
     rows: ALL_ROWS,
   });
-}
-
-function barVisual(): Visual {
-  return {
-    id: 'v1',
-    type: 'bar',
-    title: 'Faturamento por Categoria',
-    x: 0,
-    y: 0,
-    w: 200,
-    h: 200,
-    dataConfig: {
-      tableId: TABLE_ID,
-      xAxisField: 'Categoria',
-      yAxisFields: ['Valor'],
-      aggregation: 'SUM',
-    },
-    formatConfig: {},
-  } as any;
 }
 
 describe('Power Query dirty tracking + applyAllDirtyQueries', () => {
@@ -127,35 +106,6 @@ describe('Power Query dirty tracking + applyAllDirtyQueries', () => {
     const result = await useBiStore.getState().applyAllDirtyQueries();
     expect(result).toEqual({ applied: [], errors: null });
     expect(apply).not.toHaveBeenCalled();
-  });
-
-  // ROOT CAUSE CHECK: "Fechar e Aplicar" must make the report's visual data change.
-  // This exercises the actual query engine the report reads from (globalDataEngine),
-  // not just the store's table rows, to catch cache-key/schemaVersion regressions.
-  it('end-to-end: after applying, the visual query (globalDataEngine) returns the new data', async () => {
-    globalDataEngine.setSchema(useBiStore.getState().tables, [], []);
-    const visual = barVisual();
-
-    const before = globalDataEngine.queryVisualData(visual, []);
-    expect([...before.categories].sort()).toEqual(['Eletrônicos', 'Mobiliário']);
-    expect(before.series[0].data.reduce<number>((a, b) => a + (b ?? 0), 0)).toBe(350);
-
-    apply.mockResolvedValue({
-      columns: [{ name: 'Categoria', originalName: 'Categoria', dataType: 'text' }, { name: 'Valor', originalName: 'Valor', dataType: 'number' }],
-      rows: ELETRO_ROWS,
-      totalRows: 2,
-      truncated: false,
-    });
-    const { addQueryStep, applyAllDirtyQueries } = useBiStore.getState();
-    addQueryStep(TABLE_ID, { id: 's1', name: 'Filtrado', op: 'filterRows', condition: { column: 'Categoria', op: 'eq', value: 'Eletrônicos' } });
-    const result = await applyAllDirtyQueries();
-    expect(result.errors).toBeNull();
-
-    // A tabela foi atualizada via updateTable(), que já chama globalDataEngine.setSchema() —
-    // não deveria ser preciso fazer mais nada para o visual "ver" o novo dado.
-    const after = globalDataEngine.queryVisualData(visual, []);
-    expect(after.categories).toEqual(['Eletrônicos']);
-    expect(after.series[0].data.reduce<number>((a, b) => a + (b ?? 0), 0)).toBe(150);
   });
 
   it('stops at the first failing query, reports which one/step failed, and keeps the query dirty', async () => {

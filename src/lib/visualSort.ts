@@ -286,3 +286,141 @@ export function sortCategoryLabels(
   const perm = sortPermutation(labels, l => (sortKeys && sortKeys.has(l) ? sortKeys.get(l) : l), dir);
   return perm.map(i => labels[i]);
 }
+
+// ---------------------------------------------------------------------------
+// v0.12 Rodada 2 Frente D2: `buildVisualSortSpec` is the TS-engine-free
+// replacement for `DataEngine.getVisualSortSpec` (`QueryPlanner.buildSortSpec`
+// / `buildSortSpecFor`). Every visual now has a native (Rust) query path, but
+// the native engine returns categories unsorted/unlimited — the sort+limit
+// still happens here in the frontend with the shared logic above, and that
+// logic needs a `VisualSortSpec` built purely from `tables`/`measures`
+// (the store's own model), with NO dependency on `DataEngine`/`QueryPlanner`.
+// ---------------------------------------------------------------------------
+
+/** Minimal shape needed from the model to build a sort spec (avoids importing `types/bi` here). */
+interface SortSpecColumn {
+  name: string;
+  sortByColumn?: string;
+}
+interface SortSpecTable {
+  id: string;
+  name: string;
+  columns: SortSpecColumn[];
+  rows: readonly Record<string, any>[];
+}
+interface SortSpecMeasure {
+  name: string;
+}
+interface SortSpecVisual {
+  id: string;
+  dataConfig: {
+    tableId: string;
+    xAxisField?: string;
+    legendField?: string;
+    yAxisFields?: string[];
+    sortField?: string;
+    sortOrder?: SortDirection;
+    limit?: number;
+    drillFields?: string[];
+    currentDrillLevel?: number;
+  };
+}
+
+function resolveColumnLocationPure(
+  tables: readonly SortSpecTable[],
+  baseTable: SortSpecTable,
+  rawColName: string
+): { categoryTable: SortSpecTable; cleanColName: string } {
+  let categoryTable = baseTable;
+  let cleanColName = rawColName;
+
+  if (rawColName.includes('.')) {
+    const [tPrefix, cName] = rawColName.split('.', 2);
+    const found = tables.find(t => t.name.toLowerCase() === tPrefix.toLowerCase() || t.id === tPrefix);
+    if (found) {
+      categoryTable = found;
+      cleanColName = cName;
+    }
+  } else if (!baseTable.columns.some(c => c.name.toLowerCase() === rawColName.toLowerCase())) {
+    for (const t of tables) {
+      if (t.id !== baseTable.id && t.columns.some(c => c.name.toLowerCase() === rawColName.toLowerCase())) {
+        categoryTable = t;
+        cleanColName = t.columns.find(c => c.name.toLowerCase() === rawColName.toLowerCase())!.name;
+        break;
+      }
+    }
+  }
+
+  return { categoryTable, cleanColName };
+}
+
+function resolveEffectiveXFieldPure(visual: SortSpecVisual, table: SortSpecTable): string {
+  let effectiveXField = visual.dataConfig.xAxisField || table.columns[0]?.name || 'Categoria';
+  const { drillFields, currentDrillLevel } = visual.dataConfig;
+  if (drillFields && drillFields.length > 0 && currentDrillLevel !== undefined && currentDrillLevel > 0) {
+    const drillIdx = currentDrillLevel - 1;
+    if (drillIdx < drillFields.length) effectiveXField = drillFields[drillIdx];
+  }
+  return effectiveXField;
+}
+
+/**
+ * Builds the `VisualSortSpec` for a chart/slicer visual purely from the
+ * model (`tables`/`measures`), mirroring `QueryPlanner.buildSortSpecFor`
+ * without any TS evaluation engine. Returns `null` when the visual's table
+ * can't be found (matches the old `DataEngine.getVisualSortSpec` contract).
+ */
+export function buildVisualSortSpec(
+  visual: SortSpecVisual,
+  tables: readonly SortSpecTable[],
+  measures: readonly SortSpecMeasure[] = []
+): VisualSortSpec | null {
+  const table = tables.find(t => t.id === visual.dataConfig.tableId);
+  if (!table) return null;
+
+  const effectiveXField = resolveEffectiveXFieldPure(visual, table);
+  const { categoryTable, cleanColName } = resolveColumnLocationPure(tables, table, effectiveXField);
+
+  const xColMeta = categoryTable.columns.find(c => c.name.toLowerCase() === cleanColName.toLowerCase());
+  const categorySortKeys = xColMeta?.sortByColumn
+    ? buildSortByLookup(categoryTable.rows, cleanColName, xColMeta.sortByColumn)
+    : undefined;
+
+  let legendSortKeys: Map<string, unknown> | undefined;
+  if (visual.dataConfig.legendField) {
+    const { categoryTable: legendTable, cleanColName: legendCol } = resolveColumnLocationPure(
+      tables,
+      table,
+      visual.dataConfig.legendField
+    );
+    const legendColMeta = legendTable.columns.find(c => c.name.toLowerCase() === legendCol.toLowerCase());
+    if (legendColMeta?.sortByColumn) {
+      legendSortKeys = buildSortByLookup(legendTable.rows, legendCol, legendColMeta.sortByColumn);
+    }
+  }
+
+  const yFields = visual.dataConfig.yAxisFields && visual.dataConfig.yAxisFields.length > 0
+    ? visual.dataConfig.yAxisFields
+    : [];
+  const valueFields = [...yFields];
+  for (const y of yFields) {
+    const m = measures.find(mm => mm.name.toLowerCase() === y.toLowerCase());
+    if (m) valueFields.push(m.name);
+  }
+
+  return {
+    sortField: visual.dataConfig.sortField,
+    sortOrder: visual.dataConfig.sortOrder,
+    limit: visual.dataConfig.limit,
+    categoryFields: [
+      visual.dataConfig.xAxisField || '',
+      effectiveXField,
+      cleanColName,
+      `${categoryTable.name}.${cleanColName}`,
+      `${table.name}.${cleanColName}`,
+    ].filter(Boolean),
+    valueFields,
+    categorySortKeys,
+    legendSortKeys,
+  };
+}
