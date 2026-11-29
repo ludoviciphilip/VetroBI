@@ -62,6 +62,9 @@ import { getEffectiveCanvasSize } from '../engine/shared/canvasPresets';
 import {
   isTauriRuntime,
   syncModelToRust,
+  setRlsRoles,
+  setActiveRoles,
+  setSimulatedUser,
   refreshTableNative,
   refreshPbipTables,
   dbRefreshImport,
@@ -840,6 +843,8 @@ async function pushModelToRustAsync(
         columnFormatStrings: Object.fromEntries(
           t.columns.filter(c => c.format).map(c => [c.name, c.format as string])
         ),
+        // v0.12 Frente A2: grupos de cálculo (ver `Table.calculationGroup`).
+        calculationGroup: t.calculationGroup,
       })),
       relationships: relationships.map(r => ({
         fromTable: r.fromTable,
@@ -3036,6 +3041,16 @@ export const useBiStore = create<BiState>((set, get) => {
       const foundRole = roleId ? get().rlsRoles.find(r => r.id === roleId) || null : null;
       DaxEngine.setActiveRole(foundRole);
       set({ activeRole: roleId });
+      // v0.12 Frente A2: liga "visualizar como papel" ao motor Rust -- sem
+      // isso, o filtro de RLS nunca existiu fora do motor TS (ver
+      // docs/TS_ONLY_INVENTORY.md §2). Reenvia as definições de papel (o
+      // motor Rust não as guarda via sync_model_to_rust) e o papel ativo.
+      setRlsRoles(
+        get().rlsRoles.map(r => ({
+          name: r.name,
+          tablePermissions: r.rules.map(rule => ({ table: rule.tableId, filterExpression: rule.filterExpression })),
+        }))
+      ).then(() => setActiveRoles(roleId ? [roleId] : [])).catch(() => {});
     },
     calculationGroups: [],
     setCalculationGroups: (groups) => {
@@ -3052,6 +3067,10 @@ export const useBiStore = create<BiState>((set, get) => {
     setActiveUser: (user) => {
       DaxEngine.setActiveUser(user);
       set({ activeUser: user });
+      // v0.12 Frente A2: USERPRINCIPALNAME()/USERNAME() no motor Rust usam
+      // este usuário simulado (`set_simulated_user`); o papel ativo decide
+      // SE o filtro de RLS corre, não QUEM ele enxerga.
+      setSimulatedUser(user.userPrincipalName || user.username || '').catch(() => {});
     },
 
     whatIfParameters: initialWhatIf,
