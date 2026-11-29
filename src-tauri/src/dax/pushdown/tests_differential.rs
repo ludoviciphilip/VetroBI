@@ -119,6 +119,9 @@ fn assert_parity(model: &DaxModel, conn: &Connection, r: &NativeVisualQueryReque
         assert_eq!(ps.data, ds.data, "series data differs for agg={} series={}", agg, ps.name);
     }
     assert_eq!(pd.summary_value, dax.summary_value, "summary differs for agg={}", agg);
+    // Typed keys travel with the labels on both paths, so the frontend can
+    // tell the blank member (null) from a real "Sem dados" text value.
+    assert_eq!(pd.category_keys, dax.category_keys, "category_keys differ for agg={}", agg);
     assert_eq!(pd.engine, "duckdb");
 }
 
@@ -175,6 +178,7 @@ fn real_sem_dados_text_category_stays_distinct_from_blank_member_key() {
         vec![],
     );
     let r = req("column", Some("dCategoria.Nome"), &["Valor"], Some("SUM"));
+    assert_parity(&model, &conn, &r, "SUM");
     let dax = execute_visual_query(&model, &r).unwrap();
 
     let sem_dados_positions: Vec<usize> = dax
