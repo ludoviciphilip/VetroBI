@@ -678,6 +678,7 @@ export const PowerQueryView: React.FC = () => {
       {dialog === 'groupBy' && (
         <GroupByDialog
           columns={columnNames}
+          initial={editingStep?.op === 'groupBy' ? { keys: editingStep.keys, aggregations: editingStep.aggregations } : undefined}
           onClose={() => {
             setDialog(null);
             setEditingStepId(null);
@@ -689,6 +690,17 @@ export const PowerQueryView: React.FC = () => {
         <MergeQueriesDialog
           leftColumns={columnNames}
           availableTables={otherTables}
+          initial={
+            editingStep?.op === 'mergeQueries'
+              ? {
+                  rightQuery: editingStep.rightQuery,
+                  leftKeys: editingStep.leftKeys,
+                  rightKeys: editingStep.rightKeys,
+                  joinKind: editingStep.joinKind,
+                  expand: editingStep.expand,
+                }
+              : undefined
+          }
           onClose={() => {
             setDialog(null);
             setEditingStepId(null);
@@ -755,6 +767,7 @@ export const PowerQueryView: React.FC = () => {
       )}
       {dialog === 'indexColumn' && (
         <IndexColumnDialog
+          initial={editingStep?.op === 'addIndexColumn' ? { newColumn: editingStep.newColumn, start: editingStep.start, step: editingStep.step } : undefined}
           onClose={() => {
             setDialog(null);
             setEditingStepId(null);

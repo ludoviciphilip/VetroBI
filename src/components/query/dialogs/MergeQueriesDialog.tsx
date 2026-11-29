@@ -21,14 +21,15 @@ export interface MergeQueriesResult {
 export const MergeQueriesDialog: React.FC<{
   leftColumns: string[];
   availableTables: { id: string; name: string; columns: string[] }[];
+  initial?: MergeQueriesResult;
   onClose: () => void;
   onApply: (result: MergeQueriesResult) => void;
-}> = ({ leftColumns, availableTables, onClose, onApply }) => {
-  const [rightTableName, setRightTableName] = useState(availableTables[0]?.name || '');
-  const [leftKeys, setLeftKeys] = useState<string[]>([]);
-  const [rightKeys, setRightKeys] = useState<string[]>([]);
-  const [joinKind, setJoinKind] = useState<MergeQueriesResult['joinKind']>('leftOuter');
-  const [expandCols, setExpandCols] = useState<string[]>([]);
+}> = ({ leftColumns, availableTables, initial, onClose, onApply }) => {
+  const [rightTableName, setRightTableName] = useState(initial?.rightQuery || availableTables[0]?.name || '');
+  const [leftKeys, setLeftKeys] = useState<string[]>(initial?.leftKeys ?? []);
+  const [rightKeys, setRightKeys] = useState<string[]>(initial?.rightKeys ?? []);
+  const [joinKind, setJoinKind] = useState<MergeQueriesResult['joinKind']>(initial?.joinKind ?? 'leftOuter');
+  const [expandCols, setExpandCols] = useState<string[]>(initial?.expand.map(e => e.column) ?? []);
 
   const rightTable = availableTables.find(t => t.name === rightTableName);
   const rightColumns = rightTable?.columns || [];
