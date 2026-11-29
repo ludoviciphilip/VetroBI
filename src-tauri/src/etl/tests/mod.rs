@@ -6,6 +6,7 @@
 
 mod contract;
 mod fixtures;
+mod pq_gears_dedupe;
 mod repro_refresh;
 mod rhino;
 mod round2;
