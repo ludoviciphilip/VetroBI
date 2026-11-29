@@ -382,6 +382,10 @@ interface BiState {
   rlsRoles: RlsRole[];
   activeRole: string | null;
   setActiveRole: (roleId: string | null) => void;
+  syncRlsRolesToRust: () => void;
+  addRlsRole: (role: RlsRole) => void;
+  updateRlsRole: (id: string, partial: Partial<RlsRole>) => void;
+  deleteRlsRole: (id: string) => void;
   calculationGroups: CalculationGroup[];
   setCalculationGroups: (groups: CalculationGroup[]) => void;
   activeUser: {
@@ -3112,8 +3116,70 @@ export const useBiStore = create<BiState>((set, get) => {
       ).then(() => setActiveRoles(roleId ? [roleId] : [])).catch(() => {});
     },
     calculationGroups: [],
+    // v0.12 Rodada 2 Frente D2: editor manual de RLS/calc groups pela UI
+    // (GovernanceView.tsx) passou a gravar no store e sincronizar com o
+    // Rust de verdade -- antes só existia simulação "ver como papel" com
+    // papéis fixos; não dava para criar/editar nada.
+    syncRlsRolesToRust: () => {
+      setRlsRoles(
+        get().rlsRoles.map(r => ({
+          name: r.name,
+          tablePermissions: r.rules.map(rule => ({ table: rule.tableId, filterExpression: rule.filterExpression })),
+        }))
+      )
+        .then(() => setActiveRoles(get().activeRole ? [get().activeRole as string] : []))
+        .catch(() => {});
+    },
+    addRlsRole: (role) => {
+      set({ rlsRoles: [...get().rlsRoles, role] });
+      get().syncRlsRolesToRust();
+    },
+    updateRlsRole: (id, partial) => {
+      set({ rlsRoles: get().rlsRoles.map(r => (r.id === id ? { ...r, ...partial } : r)) });
+      get().syncRlsRolesToRust();
+    },
+    deleteRlsRole: (id) => {
+      set({
+        rlsRoles: get().rlsRoles.filter(r => r.id !== id),
+        activeRole: get().activeRole === id ? null : get().activeRole,
+      });
+      get().syncRlsRolesToRust();
+    },
     setCalculationGroups: (groups) => {
-      set({ calculationGroups: groups });
+      // Cada grupo de cálculo é modelado como uma tabela sintética com
+      // `Table.calculationGroup` (mesmo formato do TMDL/.pbip -- ver
+      // `pushModelToRustAsync` e `types/bi.ts::Table.calculationGroup`),
+      // para que o motor nativo (Rust) realmente veja os itens de cálculo
+      // criados/editados aqui, não só o estado local do store.
+      const nonCalcGroupTables = get().tables.filter(t => !t.id.startsWith('cg_'));
+      const calcGroupTables: Table[] = groups.map(g => ({
+        id: `cg_${g.id}`,
+        name: g.name,
+        originalName: g.name,
+        columns: [
+          {
+            id: `cg_${g.id}_col`,
+            name: g.columnName || 'Calculation Item',
+            originalName: g.columnName || 'Calculation Item',
+            dataType: 'text',
+          },
+        ],
+        rows: [],
+        calculationGroup: {
+          precedence: g.precedence,
+          items: [...g.calculationItems]
+            .sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0))
+            .map(ci => ({
+              name: ci.name,
+              expression: ci.expression,
+              ordinal: ci.ordinal,
+              formatStringExpression: ci.formatStringExpression,
+            })),
+        },
+      }));
+      const nextTables = [...nonCalcGroupTables, ...calcGroupTables];
+      set({ calculationGroups: groups, tables: nextTables });
+      pushModelToRustAsync(nextTables, get().relationships, get().measures);
     },
     activeUser: {
       username: 'Admin',
