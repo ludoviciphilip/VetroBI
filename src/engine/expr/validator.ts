@@ -277,6 +277,19 @@ export class SemanticValidator {
           }
           tables.add(tableObj.name);
 
+          // A referência 'Tabela' sozinha (ex.: primeiro argumento de
+          // SUMX/FILTER/ALL) chega aqui como ColumnRef{table, column: ''} —
+          // o parser não tem um nó dedicado para "tabela pura" entre aspas
+          // (ver parser.ts, case 'TABLE_REF') e o avaliador já trata esse
+          // mesmo formato como referência de tabela (functions/aggregation.ts,
+          // filter.ts, utility.ts leem só `.table`, ignorando `.column`).
+          // Sem este corte, qualquer 'Tabela' sozinha validava como coluna
+          // "[]" inexistente — reproduzível com qualquer nome de tabela,
+          // acentuado ou não.
+          if (!cName) {
+            break;
+          }
+
           // Check if column exists in table
           if (tableObj.columns && tableObj.columns.length > 0) {
             const colObj = tableObj.columns.find(
