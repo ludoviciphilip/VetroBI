@@ -1,4 +1,11 @@
-import { isBlank } from '../engine/expr/types';
+/**
+ * v0.12 Rodada 2, Frente D1: copied from `src/engine/expr/types.ts` so this
+ * module never imports `src/engine/**`. Same signature/behavior: BLANK is
+ * `null`/`undefined` only (never `''` or `0`).
+ */
+export function isBlank(val: unknown): boolean {
+  return val === null || val === undefined;
+}
 
 export type SupportedLocale = 'pt-BR' | 'en-US' | 'es-ES';
 export type SupportedCurrency = 'BRL' | 'USD' | 'EUR';
