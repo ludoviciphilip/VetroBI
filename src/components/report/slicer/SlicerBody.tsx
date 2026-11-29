@@ -4,8 +4,8 @@ import { useBiStore } from '../../../store/useBiStore';
 import { useTranslation } from '../../../i18n';
 import { BetweenSlicer } from './BetweenSlicer';
 import { RelativeDateSlicer } from './RelativeDateSlicer';
-import { filterItemsBySearch } from './slicerSearch';
-import { displayCategoryLabel } from '../blankMember';
+import { normalizeSearchText } from './slicerSearch';
+import { tokenForCategory, labelForToken } from '../blankMember';
 
 const DEFAULT_RELATIVE = { anchor: 'last' as const, count: 7, unit: 'days' as const, includeToday: true };
 
@@ -30,13 +30,25 @@ const SearchBox: React.FC<{ query: string; onChange: (q: string) => void }> = ({
  * 'between'/'relative-date' to their dedicated components. All selection
  * changes go through `setSlicerSelection`, which also handles syncGroup
  * propagation to other pages.
+ *
+ * v0.12 blank-protocol: each item's SELECTION identity is a `token`
+ * (`tokenForCategory`, from `blankMember.ts`) derived from the category's
+ * TYPED key (`categoryKeys[i]`), not its label text — the membro em
+ * branco gets a dedicated, collision-proof token, so a REAL category
+ * literally named "Sem dados" (its own distinct Rust entry, with its own
+ * key) keeps its own identity and never gets merged with the blank
+ * bucket. Rendering uses `labelForToken` to translate only the blank
+ * token back into the active "(Em branco)"/"(Blank)"/"(En blanco)" text.
  */
 export const SlicerBody: React.FC<{
   visual: Visual;
   table?: Table;
   column?: Column;
   categories: string[];
-}> = ({ visual, table, column, categories }) => {
+  /** v0.12 blank-protocol: chave tipada de cada categoria (alinhada 1:1 com
+   * `categories`), quando disponível. */
+  categoryKeys?: unknown[][];
+}> = ({ visual, table, column, categories, categoryKeys }) => {
   const { t } = useTranslation();
   const setSlicerSelection = useBiStore(s => s.setSlicerSelection);
   const [query, setQuery] = useState('');
@@ -44,20 +56,29 @@ export const SlicerBody: React.FC<{
   const mode = slicerConfig?.mode || 'dropdown';
   const showSearch = Boolean(slicerConfig?.showSearch) && (mode === 'list' || mode === 'dropdown' || mode === 'tiles');
   const selected = useMemo(() => new Set((slicerConfig?.selectedValues || []).map(v => String(v))), [slicerConfig?.selectedValues]);
-  const filtered = useMemo(() => filterItemsBySearch(categories, query), [categories, query]);
 
-  const toggleValue = (val: string) => {
-    const next = selected.has(val) ? [...selected].filter(v => v !== val) : [...selected, val];
+  const items = useMemo(
+    () => categories.map((label, i) => ({ label, token: tokenForCategory(label, categoryKeys?.[i]?.[0]) })),
+    [categories, categoryKeys]
+  );
+  const filtered = useMemo(() => {
+    if (!query.trim()) return items;
+    const nq = normalizeSearchText(query);
+    return items.filter(it => normalizeSearchText(it.label).includes(nq));
+  }, [items, query]);
+
+  const toggleValue = (token: string) => {
+    const next = selected.has(token) ? [...selected].filter(v => v !== token) : [...selected, token];
     setSlicerSelection(visual.id, { selectedValues: next });
   };
 
-  const allFilteredSelected = filtered.length > 0 && filtered.every(c => selected.has(c));
+  const allFilteredSelected = filtered.length > 0 && filtered.every(it => selected.has(it.token));
   const toggleSelectAll = () => {
     if (allFilteredSelected) {
       setSlicerSelection(visual.id, { selectedValues: [] });
     } else {
       const next = new Set(selected);
-      filtered.forEach(c => next.add(c));
+      filtered.forEach(it => next.add(it.token));
       setSlicerSelection(visual.id, { selectedValues: [...next] });
     }
   };
@@ -91,11 +112,11 @@ export const SlicerBody: React.FC<{
           {t.slicer.selectAll}
         </label>
         <ul className="max-h-32 overflow-y-auto rounded border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800">
-          {filtered.map(c => (
-            <li key={c}>
+          {filtered.map(it => (
+            <li key={it.token}>
               <label className="flex items-center gap-1.5 px-1.5 py-0.5 text-[11px] cursor-pointer hover:bg-amber-50 dark:hover:bg-slate-800">
-                <input type="checkbox" checked={selected.has(c)} onChange={() => toggleValue(c)} className="accent-amber-500 w-3 h-3" />
-                <span className="truncate">{displayCategoryLabel(c, t.matrix.blank)}</span>
+                <input type="checkbox" checked={selected.has(it.token)} onChange={() => toggleValue(it.token)} className="accent-amber-500 w-3 h-3" />
+                <span className="truncate">{labelForToken(it.token, t.matrix.blank)}</span>
               </label>
             </li>
           ))}
@@ -120,20 +141,20 @@ export const SlicerBody: React.FC<{
           >
             {t.slicer.selectAll}
           </button>
-          {filtered.map(c => {
-            const isSel = selected.has(c);
+          {filtered.map(it => {
+            const isSel = selected.has(it.token);
             return (
               <button
-                key={c}
+                key={it.token}
                 type="button"
-                onClick={() => toggleValue(c)}
+                onClick={() => toggleValue(it.token)}
                 className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
                   isSel
                     ? 'bg-amber-500 text-slate-950 border-amber-500 font-bold'
                     : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-amber-400'
                 }`}
               >
-                {displayCategoryLabel(c, t.matrix.blank)}
+                {labelForToken(it.token, t.matrix.blank)}
               </button>
             );
           })}
@@ -154,9 +175,9 @@ export const SlicerBody: React.FC<{
         onChange={e => setSlicerSelection(visual.id, { selectedValues: e.target.value === 'TODOS' ? [] : [e.target.value] })}
       >
         <option value="TODOS">{t.visualCard.allRecords}</option>
-        {filtered.map(c => (
-          <option key={c} value={c}>
-            {displayCategoryLabel(c, t.matrix.blank)}
+        {filtered.map(it => (
+          <option key={it.token} value={it.token}>
+            {labelForToken(it.token, t.matrix.blank)}
           </option>
         ))}
       </select>

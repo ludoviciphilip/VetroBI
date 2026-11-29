@@ -323,3 +323,50 @@ describe('visualSort — engine integration', () => {
     expect(sortedNative.series.map(s => s.data)).toEqual([[-100], [null], [-250]]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// v0.12 blank-protocol: `categoryKeys` (typed, `null` = membro em branco)
+// must be permuted/filtered IN LOCKSTEP with `categories`/`series`, never
+// re-derived from the (possibly ambiguous) label text — see
+// `src/components/report/blankMember.ts` and `VisualCard.tsx`'s use of
+// `queryResult.categoryKeys[dataIndex]` for cross-filter/tooltip/axis.
+// ---------------------------------------------------------------------------
+describe('categoryKeys travel with categories/series through sort + limit', () => {
+  it('applyVisualSort permutes categoryKeys the same way as categories', () => {
+    const data = {
+      categories: ['B', 'A', 'Sem dados'],
+      series: [{ name: 'Valor', data: [20, 10, 500] }],
+      categoryKeys: [['B'], ['A'], [null]],
+    };
+    const sorted = applyVisualSort(data, baseSpec({ sortField: 'Categoria', sortOrder: 'asc' }));
+    expect(sorted.categories).toEqual(['A', 'B', 'Sem dados']);
+    expect(sorted.series[0].data).toEqual([10, 20, 500]);
+    // The BLANK category's key (null) stays attached to its own row, not
+    // re-matched by the "Sem dados" text (which could collide with a real
+    // category of that name — see query_planner.rs::collect_sorted_entries).
+    expect(sorted.categoryKeys).toEqual([['A'], ['B'], [null]]);
+  });
+
+  it('applyVisualSort with a value-sort permutation also carries categoryKeys', () => {
+    const data = {
+      categories: ['Sem dados', 'Real'],
+      series: [{ name: 'Valor', data: [500, 10] }],
+      categoryKeys: [[null], ['Real']],
+    };
+    const sorted = applyVisualSort(data, baseSpec({ sortField: 'Valor', sortOrder: 'desc' }));
+    expect(sorted.categories).toEqual(['Sem dados', 'Real']);
+    expect(sorted.categoryKeys).toEqual([[null], ['Real']]);
+  });
+
+  it('sortCategoryLabelsWithKeys (slicer) keeps labels and keys aligned after sorting', async () => {
+    const { sortCategoryLabelsWithKeys } = await import('../visualSort');
+    const result = sortCategoryLabelsWithKeys(['Sem dados', 'Beta', 'Sem dados'], [['Sem dados'], ['Beta'], [null]], 'asc');
+    // Two DISTINCT entries both labelled "Sem dados" (a real category and
+    // the blank bucket) stay two entries, each keeping ITS OWN key.
+    expect(result.labels).toHaveLength(3);
+    const pairs = result.labels.map((l, i) => [l, result.categoryKeys?.[i]?.[0]]);
+    expect(pairs).toContainEqual(['Sem dados', 'Sem dados']);
+    expect(pairs).toContainEqual(['Sem dados', null]);
+    expect(pairs).toContainEqual(['Beta', 'Beta']);
+  });
+});

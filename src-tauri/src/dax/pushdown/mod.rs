@@ -298,6 +298,7 @@ fn execute_single_value(
                 query_time_ms: elapsed_ms(t0),
                 engine: "duckdb".to_string(),
                 category_keys: Vec::new(),
+                legend_keys: Vec::new(),
                 matrix: None,
             });
         }
@@ -346,6 +347,7 @@ fn execute_single_value(
         query_time_ms: elapsed_ms(t0),
         engine: "duckdb".to_string(),
         category_keys: Vec::new(),
+        legend_keys: Vec::new(),
         matrix: None,
     })
 }
@@ -464,6 +466,7 @@ fn execute_grouped(
         query_time_ms: elapsed_ms(t0),
         engine: "duckdb".to_string(),
         category_keys: Vec::new(),
+        legend_keys: Vec::new(),
         matrix: None,
     })
 }

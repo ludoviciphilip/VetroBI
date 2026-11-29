@@ -825,6 +825,10 @@ export interface NativeVisualQueryResult {
   engine: 'duckdb' | 'rust-native' | string;
   /** v0.10 Frente G: chave de cada nível por categoria (alinhado com `categories`). */
   categoryKeys?: unknown[][];
+  /** v0.12 (blank-protocol): chave TIPADA de cada série de legenda (alinhado
+   * com `series`); `null` identifica o membro em branco. Vazio quando o
+   * visual não usa `legendField` (série por campo de valor). */
+  legendKeys?: unknown[];
   matrix?: {
     rows: NativeMatrixNodeDto[];
     columnTotals: (number | null)[];
