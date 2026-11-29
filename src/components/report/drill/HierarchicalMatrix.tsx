@@ -3,8 +3,8 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Filter as FilterIcon, SquareMinus, Squ
 import { Visual } from '../../../types/bi';
 import { useBiStore } from '../../../store/useBiStore';
 import { useTranslation } from '../../../i18n';
-import { globalDataEngine, formatValue, formatCurrency, formatNumber, formatPercent } from '../../../engine/dataEngine';
-import { applyVisualSort, fieldMatches, VisualSortSpec } from '../../../lib/visualSort';
+import { formatValue, formatCurrency, formatNumber, formatPercent } from '../../../lib/formatter';
+import { applyVisualSort, buildVisualSortSpec, fieldMatches, VisualSortSpec } from '../../../lib/visualSort';
 import {
   BLANK_LABEL,
   DrillLevel,
@@ -122,6 +122,7 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
   onCellHover,
 }) => {
   const measures = useBiStore(s => s.measures);
+  const tables = useBiStore(s => s.tables);
   const updateVisual = useBiStore(s => s.updateVisual);
   const setCrossFilter = useBiStore(s => s.setCrossFilter);
   const setDrillCrossFilter = useBiStore(s => s.setDrillCrossFilter);
@@ -189,7 +190,7 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
 
   const rows: FlatRow[] = useMemo(() => {
     if (!data) return [];
-    const base = globalDataEngine.getVisualSortSpec(visual);
+    const base = buildVisualSortSpec(visual, tables, measures);
     const specFor = (depth: number, nodes: MatrixNode[]): VisualSortSpec => {
       const lv = levels[depth];
       const indexKeys = new Map<string, unknown>(nodes.map((n, i) => [n.label, i]));
@@ -212,7 +213,7 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
     };
     walk(data.rows, 0, []);
     return out;
-  }, [data, visual, levels, seriesNames, dc.sortField, dc.sortOrder, dc.limit]);
+  }, [data, visual, tables, measures, levels, seriesNames, dc.sortField, dc.sortOrder, dc.limit]);
 
   if (error) {
     return (

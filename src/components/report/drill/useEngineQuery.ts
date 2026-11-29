@@ -1,36 +1,32 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 const nativeCache = new Map<string, unknown>();
 
 /**
- * Executa uma consulta de drill/matriz: no Tauri pelo motor nativo (assíncrono,
- * com cache por chave), mostrando o resultado do fallback TS enquanto a resposta
- * nativa não chega (mesmo padrão do VisualCard); fora do Tauri, só o TS.
+ * Executa uma consulta de drill/matriz pelo motor nativo (Tauri), com cache
+ * por chave e `data: null` enquanto a resposta não chega.
+ *
+ * v0.12 Rodada 2 Frente D2: o fallback TS (`runTs`) saiu — o app é só
+ * desktop, o motor nativo é o único caminho (ver `docs/V012.md` Rodada 2).
  */
 export function useEngineQuery<T>(
   key: string,
   enabled: boolean,
-  native: boolean,
-  runTs: () => T,
   runNative: () => Promise<T>
 ): { data: T | null; error: string | null } {
-  const ts = useMemo(() => {
-    if (!enabled) return { data: null as T | null, error: null as string | null };
-    try {
-      return { data: runTs(), error: null };
-    } catch (err: unknown) {
-      return { data: null, error: err instanceof Error ? err.message : String(err) };
-    }
-  }, [enabled, key]);
-
-  const [nativeData, setNativeData] = useState<{ key: string; data: T } | null>(() =>
-    enabled && native && nativeCache.has(key) ? { key, data: nativeCache.get(key) as T } : null
-  );
+  const [state, setState] = useState<{ key: string; data: T | null; error: string | null }>({
+    key: '',
+    data: null,
+    error: null,
+  });
 
   useEffect(() => {
-    if (!enabled || !native) return;
+    if (!enabled) {
+      setState({ key, data: null, error: null });
+      return;
+    }
     if (nativeCache.has(key)) {
-      setNativeData({ key, data: nativeCache.get(key) as T });
+      setState({ key, data: nativeCache.get(key) as T, error: null });
       return;
     }
     let cancelled = false;
@@ -39,16 +35,18 @@ export function useEngineQuery<T>(
         if (cancelled) return;
         if (nativeCache.size >= 250) nativeCache.clear();
         nativeCache.set(key, data);
-        setNativeData({ key, data });
+        setState({ key, data, error: null });
       })
-      .catch(() => {
-        // fallback silencioso para o resultado TS, como o VisualCard
+      .catch(err => {
+        if (cancelled) return;
+        setState({ key, data: null, error: err instanceof Error ? err.message : String(err) });
       });
     return () => {
       cancelled = true;
     };
-  }, [enabled, native, key]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, key]);
 
-  if (enabled && native && nativeData && nativeData.key === key) return { data: nativeData.data, error: null };
-  return ts;
+  if (state.key === key) return { data: state.data, error: state.error };
+  return { data: null, error: null };
 }
