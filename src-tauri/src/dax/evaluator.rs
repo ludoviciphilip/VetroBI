@@ -2,7 +2,8 @@ use crate::dax::ast::{BinaryOp, Expr, UnaryOp};
 use crate::dax::functions;
 use crate::dax::functions::try_eval_scalar_fn;
 use crate::dax::parser::parse_dax;
-use crate::dax::{DaxModel, DaxTableData, DaxValue, FilterContext, RelOverride, ValueKey, ColumnType};
+use crate::dax::{CalcGroupRuntime, DaxCalcItemInput, DaxModel, DaxTableData, DaxValue, FilterContext, RelOverride, ValueKey, ColumnType};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 // `eval_call` below is a routing table; the implementations live in one module per family.
@@ -67,6 +68,112 @@ fn enter_measure(name: &str) -> Result<MeasureDepthGuard, String> {
     Ok(MeasureDepthGuard)
 }
 
+// v0.12 Frente A2 (grupos de cálculo): quando um item de grupo de cálculo é o
+// único valor filtrado na coluna do grupo, toda referência de medida nesse
+// contexto deve ser substituída pela expressão do item, com
+// `SELECTEDMEASURE()` apontando para a medida original (docs.microsoft.com
+// "Calculation groups in Power BI Desktop", sqlbi.com "Calculation groups").
+//
+// `CALC_ITEM_GUARD` evita que a reaplicação de um grupo dispare de novo
+// quando a própria expressão do item referencia outra medida: uma vez que o
+// grupo `table_lower` está "em expansão", `pick_calc_item` pula esse grupo
+// (mas continua considerando OUTROS grupos ativos — é assim que a
+// precedência entre dois grupos simultâneos se expressa: o grupo de maior
+// precedência expande primeiro; se a expressão dele referencia `[Medida]` e
+// o outro grupo também está filtrado na sua própria coluna, o segundo grupo
+// ainda se aplica a essa referência interna).
+thread_local! {
+    static CALC_ITEM_GUARD: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// Pilha de (nome da medida, formatString) — topo = medida "selecionada"
+    /// do item de cálculo mais interno em expansão, para
+    /// `SELECTEDMEASURE`/`SELECTEDMEASURENAME`/`ISSELECTEDMEASURE`/
+    /// `SELECTEDMEASUREFORMATSTRING`.
+    static SELECTED_MEASURE_STACK: RefCell<Vec<(String, Option<String>)>> = RefCell::new(Vec::new());
+}
+
+struct CalcItemGuard(String);
+impl Drop for CalcItemGuard {
+    fn drop(&mut self) {
+        CALC_ITEM_GUARD.with(|g| {
+            g.borrow_mut().remove(&self.0);
+        });
+        SELECTED_MEASURE_STACK.with(|s| {
+            s.borrow_mut().pop();
+        });
+    }
+}
+
+/// Picks the highest-precedence active calculation item: the calc group
+/// (sorted by `precedence` descending) whose own column has *exactly one*
+/// value selected in `ctx`, skipping groups currently mid-expansion (see
+/// `CALC_ITEM_GUARD` above). `None` means "no substitution" — either no
+/// group is filtered to a single item, or every filtered group is already
+/// expanding (so the plain measure formula is used, breaking the loop).
+fn pick_calc_item<'a>(model: &'a DaxModel, ctx: &FilterContext) -> Option<(&'a CalcGroupRuntime, &'a DaxCalcItemInput)> {
+    if model.calc_groups.is_empty() {
+        return None;
+    }
+    let mut groups: Vec<&CalcGroupRuntime> = model.calc_groups.iter().collect();
+    groups.sort_by(|a, b| b.precedence.cmp(&a.precedence));
+    for g in groups {
+        let guarded = CALC_ITEM_GUARD.with(|s| s.borrow().contains(&g.table));
+        if guarded {
+            continue;
+        }
+        let Some(allowed) = ctx.filters.get(&g.table).and_then(|cols| cols.get(&g.column)) else {
+            continue;
+        };
+        if allowed.len() != 1 {
+            continue;
+        }
+        if let Some(ValueKey::Text(v)) = allowed.iter().next() {
+            if let Some(item) = g.items.iter().find(|it| it.name.eq_ignore_ascii_case(v)) {
+                return Some((g, item));
+            }
+        }
+    }
+    None
+}
+
+/// Evaluates `measure_name`'s value as substituted by `item` (the active
+/// calculation item of `group`): parses+evaluates `item.expression` in
+/// `ctx`, with `SELECTEDMEASURE()` bound to `measure_name`'s own formula for
+/// the duration (see `eval_call`'s `"SELECTEDMEASURE"` arm).
+fn eval_calc_item(
+    model: &DaxModel,
+    ctx: &FilterContext,
+    measure_name: &str,
+    group: &CalcGroupRuntime,
+    item: &DaxCalcItemInput,
+) -> Result<DaxValue, String> {
+    CALC_ITEM_GUARD.with(|g| {
+        g.borrow_mut().insert(group.table.clone());
+    });
+    let format_string = model.get_measure(measure_name).and_then(|m| m.format_string.clone());
+    SELECTED_MEASURE_STACK.with(|s| {
+        s.borrow_mut().push((measure_name.to_string(), format_string));
+    });
+    let _guard = CalcItemGuard(group.table.clone());
+    let parsed = parse_dax(&item.expression)?;
+    evaluate_ast(&parsed, model, ctx, &[], &HashMap::new())
+}
+
+/// `SELECTEDMEASURE()`: inside a calculation item's expression, resolves to
+/// the original measure being substituted (re-enters the normal `[Medida]`
+/// resolution path, so a dynamic measure group with `ISSELECTEDMEASURE`
+/// still works, and a *different*, still-active calc group may apply to it —
+/// just not the same one that's already expanding, see `pick_calc_item`).
+/// Outside any calc item expansion, DAX itself would raise an error; we
+/// return `BLANK` instead of hard-failing a whole visual.
+fn eval_selectedmeasure(model: &DaxModel, ctx: &FilterContext) -> Result<DaxValue, String> {
+    let name = SELECTED_MEASURE_STACK.with(|s| s.borrow().last().map(|(n, _)| n.clone()));
+    match name {
+        Some(n) => evaluate_ast(&Expr::BracketRef(n), model, ctx, &[], &HashMap::new()),
+        None => Ok(DaxValue::Blank),
+    }
+}
+
+
 /// Evaluates a top-level DAX **table** expression (CALENDAR, CALENDARAUTO,
 /// SUMMARIZE, SUMMARIZECOLUMNS, ADDCOLUMNS, UNION, FILTER, DISTINCT,
 /// DATATABLE, ...) into a materialized, owned `DaxTableData` — used by
@@ -125,6 +232,11 @@ pub fn evaluate_ast(
             if let Some(measure) = model.get_measure(name) {
                 let _guard = enter_measure(name)?;
                 let effective_ctx = apply_context_transition(model, ctx, row_stack);
+                // v0.12 Frente A2: calculation group substitution (see
+                // `pick_calc_item`/`eval_calc_item` above).
+                if let Some((group, item)) = pick_calc_item(model, &effective_ctx) {
+                    return eval_calc_item(model, &effective_ctx, name, group, item);
+                }
                 let parsed = parse_dax(&measure.formula)?;
                 return evaluate_ast(&parsed, model, &effective_ctx, &[], &HashMap::new());
             }
@@ -370,6 +482,36 @@ fn eval_call(
         "CALCULATE" => filter::eval_calculate(args, model, ctx, row_stack, vars),
         "SELECTEDVALUE" => filter::eval_selectedvalue(args, model, ctx, row_stack, vars),
         "NAMEOF" => scalar::eval_nameof(args, model),
+        // v0.12 Frente A2 (grupos de cálculo): ver `pick_calc_item`/`eval_calc_item`.
+        "SELECTEDMEASURE" => eval_selectedmeasure(model, ctx),
+        "SELECTEDMEASURENAME" => Ok(SELECTED_MEASURE_STACK
+            .with(|s| s.borrow().last().map(|(n, _)| n.clone()))
+            .map(DaxValue::Text)
+            .unwrap_or(DaxValue::Blank)),
+        "SELECTEDMEASUREFORMATSTRING" => Ok(SELECTED_MEASURE_STACK
+            .with(|s| s.borrow().last().and_then(|(_, f)| f.clone()))
+            .map(DaxValue::Text)
+            .unwrap_or(DaxValue::Blank)),
+        "ISSELECTEDMEASURE" => {
+            let current = SELECTED_MEASURE_STACK.with(|s| s.borrow().last().map(|(n, _)| n.clone()));
+            let Some(current) = current else { return Ok(DaxValue::Boolean(false)) };
+            for a in args {
+                // Arguments are measure *names*, used as identifiers (e.g.
+                // `ISSELECTEDMEASURE([Faturamento], [Custo])`), not evaluated —
+                // mirrors `NAMEOF`'s own `Expr::BracketRef` handling above.
+                let candidate = match a {
+                    Expr::BracketRef(n) => Some(n.clone()),
+                    Expr::Ident(n) => Some(n.clone()),
+                    _ => evaluate_ast(a, model, ctx, row_stack, vars).ok().map(|v| v.as_display_string()),
+                };
+                if candidate.is_some_and(|c| c.eq_ignore_ascii_case(&current)) {
+                    return Ok(DaxValue::Boolean(true));
+                }
+            }
+            Ok(DaxValue::Boolean(false))
+        }
+        // v0.12 Frente A2 (RLS): usuário simulado configurável (`set_simulated_user`).
+        "USERPRINCIPALNAME" | "USERNAME" => Ok(DaxValue::Text(model.simulated_user.clone())),
         "HASONEVALUE" | "HASONEFILTER" => filter::eval_hasonevalue(&fname, args, model, ctx),
         "ISFILTERED" => filter::eval_isfiltered(args, ctx),
         "ISCROSSFILTERED" => filter::eval_iscrossfiltered(args, model, ctx),
@@ -461,10 +603,10 @@ mod tests {
 
         model.sync_from_payload(DaxModelSyncPayload {
             tables: vec![
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(), name: "fLançamentos".into(), columns: vec!["Data".into(), "Valor".into(), "Categoria".into(), "Tipo".into()], rows: f_rows, is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(), name: "dCategorias".into(), columns: vec!["Categoria".into(), "Grupo DRE".into(), "DRE".into()], rows: cat_rows, is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(), name: "dEstrutura".into(), columns: vec!["Linha".into(), "Ordem".into()], rows: est_rows, is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(), name: "dCalendario".into(), columns: vec!["Data".into(), "Mês".into()], rows: cal_rows, is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(), name: "fLançamentos".into(), columns: vec!["Data".into(), "Valor".into(), "Categoria".into(), "Tipo".into()], rows: f_rows, is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(), name: "dCategorias".into(), columns: vec!["Categoria".into(), "Grupo DRE".into(), "DRE".into()], rows: cat_rows, is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(), name: "dEstrutura".into(), columns: vec!["Linha".into(), "Ordem".into()], rows: est_rows, is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(), name: "dCalendario".into(), columns: vec!["Data".into(), "Mês".into()], rows: cal_rows, is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
             ],
             relationships: vec![
                 DaxRelationshipInput {
@@ -530,7 +672,7 @@ mod tests {
 
         model.sync_from_payload(DaxModelSyncPayload {
             tables: vec![
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "dCal".into(),
                     columns: vec!["Data".into()],
                     rows: vec![
@@ -541,7 +683,7 @@ mod tests {
                         make_cal_row("2026-03-05"),
                     ], is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
                 },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "fVendas".into(),
                     columns: vec!["Data".into(), "Valor".into()],
                     rows: vec![
@@ -625,7 +767,7 @@ mod tests {
         let tables_input: Vec<DaxTableInput> = summary
             .loaded_tables
             .iter()
-            .map(|t| DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+            .map(|t| DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                 name: t.table_name.clone(),
                 columns: t.columns.iter().map(|c| c.name.clone()).collect(),
                 rows: t.rows.clone(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
@@ -772,12 +914,12 @@ mod tests {
 
         model.sync_from_payload(DaxModelSyncPayload {
             tables: vec![
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "dCalendario".into(),
                     columns: vec!["Data".into(), "Mês/Ano".into()],
                     rows: cal_rows, is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
                 },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "fLanc".into(),
                     columns: vec!["Data".into(), "Valor".into()],
                     rows: fact_rows, is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
@@ -846,7 +988,7 @@ mod tests {
 
         model.sync_from_payload(DaxModelSyncPayload {
             tables: vec![
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "dCal".into(),
                     columns: vec!["Data".into(), "Ano".into(), "Mes".into()],
                     rows: vec![
@@ -855,7 +997,7 @@ mod tests {
                         cal_row("2026-03-20", 2026, 3),
                     ], is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
                 },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "fVendas".into(),
                     columns: vec!["Data".into(), "Valor".into()],
                     rows: vec![
@@ -864,7 +1006,7 @@ mod tests {
                         sale_row("2026-03-20", 65606.32),
                     ], is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
                 },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "fAberturas".into(),
                     columns: vec!["Data".into(), "Saldo".into()],
                     // Only day 1 of month exists in fAberturas
@@ -907,7 +1049,7 @@ mod tests {
         let mut model = DaxModel::new();
         model.sync_from_payload(DaxModelSyncPayload {
             tables: vec![
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "dCal".into(),
                     columns: vec!["Data".into(), "Trimestre".into()],
                     rows: vec![
@@ -917,7 +1059,7 @@ mod tests {
                         serde_json::from_value(json!({"Data": "2026-04-30", "Trimestre": "T2"})).unwrap(),
                     ], is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
                 },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "dClientes".into(),
                     columns: vec!["Id".into(), "Nome".into()],
                     rows: vec![
@@ -925,7 +1067,7 @@ mod tests {
                         serde_json::from_value(json!({"Id": 2, "Nome": "Beta"})).unwrap(),
                     ], is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
                 },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "fPedidos".into(),
                     columns: vec!["DataPedido".into(), "DataEntrega".into(), "ClienteId".into(), "Valor".into()],
                     rows: vec![
@@ -1030,7 +1172,7 @@ mod tests {
         let mut model = DaxModel::new();
         model.sync_from_payload(DaxModelSyncPayload {
             tables: vec![
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "f".into(),
                     columns: vec!["ProdID".into(), "Valor".into()],
                     rows: rows(json!([
@@ -1038,7 +1180,7 @@ mod tests {
                         {"ProdID": 2, "Valor": 20}, {"ProdID": 3, "Valor": 40}
                     ])), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
                 },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "p".into(),
                     columns: vec!["ProdID".into(), "Cat".into(), "GrupoID".into(), "Preco".into()],
                     rows: rows(json!([
@@ -1047,7 +1189,7 @@ mod tests {
                         {"ProdID": 3, "Cat": "B", "GrupoID": 2, "Preco": 2}
                     ])), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
                 },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "g".into(),
                     columns: vec!["GrupoID".into(), "Grupo".into()],
                     rows: rows(json!([{"GrupoID": 1, "Grupo": "G1"}, {"GrupoID": 2, "Grupo": "G2"}])), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
@@ -1221,7 +1363,7 @@ mod tests {
         let mut model = DaxModel::new();
         model.sync_from_payload(DaxModelSyncPayload {
             tables: vec![
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "fVendas".into(),
                     columns: vec!["Cat".into(), "Valor".into()],
                     rows: vec![
@@ -1230,7 +1372,7 @@ mod tests {
                         serde_json::json!({"Cat": "C", "Valor": 400}).as_object().unwrap().clone(),
                     ], is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
                 },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "dGrupo".into(),
                     columns: vec!["Nome".into()],
                     rows: vec![
@@ -1295,7 +1437,7 @@ mod tests {
         let mut model = DaxModel::new();
         model.sync_from_payload(DaxModelSyncPayload {
             tables: vec![
-                DaxTableInput { column_format_strings: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
                     duckdb_table: None,
                     column_types: vec![Some("text".into()), Some("date".into()), Some("number".into())],
                     sort_by_columns: Default::default(),

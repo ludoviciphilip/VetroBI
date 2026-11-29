@@ -83,6 +83,7 @@ pub fn open_pbix_file(path: &Path) -> Result<PbiProjectSummary, String> {
         power_query_scripts,
         loaded_tables: Vec::new(),
         warnings,
+        roles: Vec::new(),
     })
 }
 
