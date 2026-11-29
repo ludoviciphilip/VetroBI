@@ -192,12 +192,24 @@ pub fn try_pushdown(
     if cat_tbl.sort_by_columns.contains_key(&cat_col.to_lowercase()) {
         return Err("coluna de categoria com sortByColumn não suportado no pushdown (round 1)".to_string());
     }
-    // Re-base the FROM onto the category's own table *before* resolving
-    // filters/measures, so they land on the right side (`b0`/`b1`) — see
-    // `join::Joiner::set_base_table` for why the join direction must follow
-    // the category, not always the fact table.
-    joiner.set_base_table(&cat_tbl.name.to_lowercase())?;
+    // v0.12 Frente B: category resolved through the normal (fact-driven)
+    // `col_ref` now — see `join::Joiner`'s module doc for why that's also
+    // what gives orphan fact rows a "Sem dados" home for free.
     let cat_col_sql = joiner.col_ref(&cat_tbl.name.to_lowercase(), &cat_col)?;
+    // v0.12 Frente B (item 2): a case-insensitive GROUP BY would need a
+    // `LOWER()` fold, but DAX's label is the first value LOADED, not the
+    // alphabetically smallest — a guarantee plain SQL can't give without
+    // extra bookkeeping. When there's no case collision in this column,
+    // case-sensitive and case-insensitive grouping produce the identical
+    // result, so no fold is needed; when there IS one, reject and fall back
+    // to the always-correct DAX engine instead of guessing a label.
+    if cat_ct == ColumnType::Text && joiner.text_case_collision(&cat_tbl.name.to_lowercase(), &cat_col) {
+        return Err(format!(
+            "coluna de categoria '{}.{}' tem valores de texto que diferem só em maiúsculas/minúsculas \
+             (ex.: 'ABC'/'abc') — agrupamento sem diferenciar caixa não garantido no pushdown, cai para o motor DAX",
+            cat_tbl.name, cat_col
+        ));
+    }
 
     let mut wheres: Vec<String> = Vec::new();
     for f in &req.filters {

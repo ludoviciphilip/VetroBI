@@ -806,20 +806,31 @@ fn try_vectorized_group_agg(
 ///   (not necessarily blank — the relationship key and the category column
 ///   can differ).
 /// - An orphan fact row (FK matches no VISIBLE dimension row at all — no
-///   key, blank or otherwise, equals it) is DROPPED, never surfacing as a
-///   category — not even "Sem dados". This matches the engine's existing,
-///   already-tested baseline for the generic per-category loop and the
-///   pushdown SQL translation it must agree with
-///   (`dax::pushdown::tests_differential::grouped_sum_matches_dax_with_blanks_blank_member_and_orphan_fk`:
-///   "the orphan Valor never appears"); a dimension row with a genuinely
-///   BLANK *category* value, by contrast, groups under "Sem dados" like any
-///   other blank category value. Filtering the dimension also drops any
-///   fact row whose matching dim row got filtered out, for the same reason
-///   (it no longer appears in `dim_key_to_row`) — this falls out for free
-///   because `get_visible_row_indices(fact, ctx)` already excludes a fact
-///   row whose key isn't among the FILTERED dimension's allowed keys
-///   whenever the dimension itself carries a direct/range/tuple filter —
-///   see that function's dimension->fact propagation step.
+///   key, blank or otherwise, equals it) sums into the dimension's
+///   **blank member** ("Sem dados"), together with any dimension row that
+///   has a genuinely BLANK *category* value — this is VertiPaq's real
+///   behavior for an invalid/unmatched 1:N relationship key: the row isn't
+///   dropped, it's attributed to the dimension's virtual blank row, so a
+///   visual's total still matches the unfiltered measure (see SQLBI,
+///   "Handling blank rows in Power BI" and "Propagate filters using the
+///   blank row", and dax.guide's notes on `ALLNOBLANKROW`/invalid
+///   relationships: "a blank row is added to the 'one' side of the
+///   relationship... to accommodate for those rows"). `v0.12` Frente B:
+///   corrects the OLD behavior this function used to have (silently
+///   dropping the orphan) — see `docs/V012.md` item 1 and the differential
+///   test `dax::pushdown::tests_differential::grouped_sum_matches_dax_with_blanks_blank_member_and_orphan_fk`,
+///   updated alongside this change. Gated by
+///   `DaxModel::blank_member_visible`: filtering the dimension to specific
+///   named values (not including blank) also hides the orphan bucket, the
+///   same way VertiPaq's blank row disappears from a slicer selection that
+///   excludes "(Blank)".
+/// - Filtering the dimension also drops any fact row whose matching dim row
+///   got filtered out, for the same reason (it no longer appears in
+///   `dim_key_to_row`) — this falls out for free because
+///   `get_visible_row_indices(fact, ctx)` already excludes a fact row whose
+///   key isn't among the FILTERED dimension's allowed keys whenever the
+///   dimension itself carries a direct/range/tuple filter — see that
+///   function's dimension->fact propagation step.
 /// - Filters on EITHER table (direct column, range, or tuple) are honored
 ///   because both the dimension's and the fact's visible-row sets come
 ///   from the model's own `get_visible_row_indices`, not reimplemented here.
@@ -892,6 +903,14 @@ fn try_vectorized_star_group_agg(
         }
     }
 
+    // v0.12 Frente B: pulled out of the hot per-row loop and marked
+    // `#[cold]` so the common case (no orphans — every star schema without
+    // a data-quality problem) doesn't pay for building this tuple.
+    #[cold]
+    fn orphan_blank_group() -> (ValueKey, String, ValueKey) {
+        (ValueKey::Blank, String::new(), ValueKey::Blank)
+    }
+
     // Pass 1: visible dimension rows -> key(relationship column) -> row index.
     let visible_dim = model.get_visible_row_indices(&dim_tbl.name, base_ctx);
     let mut dim_key_to_row: HashMap<ValueKey, usize> = HashMap::with_capacity(visible_dim.len());
@@ -910,19 +929,36 @@ fn try_vectorized_star_group_agg(
 
     for r_idx in visible_fact {
         let fk_key = fact_tbl.rows[r_idx][fact_fk_cidx].value_key();
-        // Orphan FK (matches no visible dimension row, by normalized key —
-        // a literal BLANK FK matching a dimension row whose key is ITSELF
-        // BLANK is a real match, not an orphan, and falls through to the
-        // `Some` arm below): dropped, never surfaces as a category, not even
-        // "Sem dados" — matches the engine's already-tested baseline
-        // (`dax::pushdown::tests_differential::grouped_sum_matches_dax_with_blanks_blank_member_and_orphan_fk`:
-        // "the orphan Valor never appears"). Only a dimension row with a
-        // genuinely BLANK *category* value groups under "Sem dados".
-        let Some(&dr) = dim_key_to_row.get(&fk_key) else { continue };
-        let v = &dim_tbl.rows[dr][cat_cidx];
-        let group_key = v.value_key();
-        let disp = v.as_display_string();
-        let sort_key = row_sort_key_opt(dim_tbl, cat_cidx, dr).unwrap_or_else(|| group_key.clone());
+        // v0.12 Frente B (paridade de agrupamento): uma chave de FK órfã
+        // (não casa com NENHUMA linha visível da dimensão — um FK
+        // literalmente BLANK que casa com uma linha cuja própria chave é
+        // BLANK É um match real, cai no `if let` abaixo, não é órfão) soma
+        // no membro em branco da dimensão (grupo "Sem dados"), a mesma
+        // linha "(Em branco)" que o VertiPaq soma para relações 1:N com
+        // chaves sem correspondência — ver SQLBI "Handling blank rows in
+        // Power BI" / dax.guide "ALLNOBLANKROW"/"invalid relationships".
+        // `get_visible_row_indices` já garante que esse fato só chega aqui
+        // quando o membro em branco está visível (nenhum filtro na
+        // dimensão o exclui); quando a dimensão É filtrada para valores
+        // específicos, a propagação já o removeu de `visible_fact` antes
+        // mesmo deste laço, então nenhum check extra é necessário aqui.
+        //
+        // Written as an `if let` (hot path first, orphan handled in a
+        // `#[cold]` helper) rather than a `match` returning a tuple, so the
+        // common "every FK matches a dimension row" case — the only one a
+        // star schema without data-quality problems ever hits — compiles
+        // to the exact same code as before this change (measured: a
+        // `match` building a 3-tuple on both arms cost ~10% on the 1M-row
+        // release bench, see this function's module-level perf note).
+        let (group_key, disp, sort_key);
+        if let Some(&dr) = dim_key_to_row.get(&fk_key) {
+            let v = &dim_tbl.rows[dr][cat_cidx];
+            group_key = v.value_key();
+            disp = v.as_display_string();
+            sort_key = row_sort_key_opt(dim_tbl, cat_cidx, dr).unwrap_or_else(|| group_key.clone());
+        } else {
+            (group_key, disp, sort_key) = orphan_blank_group();
+        }
 
         let gidx = *groups.entry(group_key).or_insert_with(|| {
             let idx = labels.len();
@@ -1152,9 +1188,11 @@ fn execute_visual_query_dax(
     // 4. Grouped visuals & matrix
     let raw_cat = req.x_axis_field.as_deref().unwrap_or("");
     let (cat_tbl_name, cat_col) = resolve_table_and_col(model, &req.table_id, raw_cat);
-    let cat_entries = collect_sorted_entries(model, &cat_tbl_name, &cat_col, &base_ctx, true);
 
     if let Some(ref leg_raw) = req.legend_field.as_ref().filter(|s| !s.trim().is_empty()) {
+        // v0.12 Frente B: computed here (not above, unconditionally) — see
+        // the perf note on the fast-path `else` branch below for why.
+        let cat_entries = collect_sorted_entries(model, &cat_tbl_name, &cat_col, &base_ctx, true);
         let (leg_tbl_name, leg_col) = resolve_table_and_col(model, &req.table_id, leg_raw);
         let leg_entries = collect_sorted_entries(model, &leg_tbl_name, &leg_col, &base_ctx, false);
         let primary_y = req.y_axis_fields.first().map(String::as_str).unwrap_or("");
@@ -1222,6 +1260,14 @@ fn execute_visual_query_dax(
     {
         fast
     } else {
+        // v0.12 Frente B: `cat_entries` (and its `relationship_orphans_exist`
+        // scan of the FACT table, O(fact rows)) is only computed HERE, in
+        // the slow fallback that actually needs it — not unconditionally
+        // before the fast-path attempts above, which would pay that scan
+        // even on the common star-schema path that never looks at it
+        // (measured ~10% regression on the 1M-row release bench before
+        // this was made lazy).
+        let cat_entries = collect_sorted_entries(model, &cat_tbl_name, &cat_col, &base_ctx, true);
         let mut kept_cats: Vec<String> = Vec::with_capacity(cat_entries.len());
         let mut grid: Vec<Vec<Option<f64>>> = Vec::with_capacity(cat_entries.len());
         for (cat_label, cat_key) in &cat_entries {
@@ -1385,6 +1431,41 @@ fn row_sort_key_opt(tbl: &crate::dax::DaxTableData, col_idx: usize, r_idx: usize
     }
 }
 
+/// v0.12 Frente B: true when some active, single-direction relationship
+/// pointing AT `dim_name` has at least one visible fact row (under `ctx`,
+/// the base context the category column hasn't been restricted in yet)
+/// whose key matches NO row of `dim_name` at all — a genuine orphan, per
+/// SQLBI "Handling blank rows in Power BI" / dax.guide "invalid
+/// relationships": these rows are summed into the dimension's blank member,
+/// not dropped.
+pub(crate) fn relationship_orphans_exist(model: &DaxModel, ctx: &FilterContext, dim_name: &str) -> bool {
+    let Some(dim_tbl) = model.get_table(dim_name) else {
+        return false;
+    };
+    model.relationships.iter().any(|rel| {
+        if !rel.is_active || rel.cross_filter_direction.eq_ignore_ascii_case("both") {
+            return false;
+        }
+        if !rel.to_table.eq_ignore_ascii_case(&dim_tbl.name) {
+            return false;
+        }
+        let Some(dim_key_cidx) = dim_tbl.get_col_idx(&rel.to_column) else {
+            return false;
+        };
+        let Some(fact_tbl) = model.get_table(&rel.from_table) else {
+            return false;
+        };
+        let Some(fk_cidx) = fact_tbl.get_col_idx(&rel.from_column) else {
+            return false;
+        };
+        let dim_keys: HashSet<ValueKey> = dim_tbl.rows.iter().map(|r| r[dim_key_cidx].value_key()).collect();
+        model
+            .get_visible_row_indices(&fact_tbl.name, ctx)
+            .into_iter()
+            .any(|r| !dim_keys.contains(&fact_tbl.rows[r][fk_cidx].value_key()))
+    })
+}
+
 fn collect_sorted_entries(
     model: &DaxModel,
     tbl_name: &str,
@@ -1412,6 +1493,19 @@ fn collect_sorted_entries(
         if entry.0.is_none() && sb_key.is_some() {
             entry.0 = sb_key;
         }
+    }
+    // v0.12 Frente B: no dimension row has a literal blank category value,
+    // but an orphan fact row exists (a FK with no matching dimension row at
+    // all) and the blank member itself isn't filtered out — synthesize the
+    // "Sem dados" bucket so the orphan's value (now included by
+    // `DaxModel::get_visible_row_indices`'s propagation fix) has a visible
+    // home and the visual's total matches the unfiltered measure.
+    if keep_blank_as_sem_dados
+        && !map.contains_key("Sem dados")
+        && model.blank_member_visible(&tbl.name.to_lowercase(), ctx)
+        && relationship_orphans_exist(model, ctx, &tbl.name)
+    {
+        map.insert("Sem dados".to_string(), (None, ValueKey::Blank));
     }
     let mut vec: Vec<(ValueKey, String, ValueKey)> = map
         .into_iter()
@@ -2018,16 +2112,17 @@ mod tests {
     ///   dropped-orphan case below).
     /// - dim row 4 has a BLANK category value (Categoria=null) — groups
     ///   under "Sem dados".
-    /// - fact row 4 (CatID=999) matches NO dim row at all — a true orphan,
-    ///   and must be DROPPED entirely (never surfaces as a category, not
-    ///   even "Sem dados" — matches the engine's existing, already-tested
-    ///   baseline in `dax::pushdown::tests_differential::grouped_sum_matches_dax_with_blanks_blank_member_and_orphan_fk`).
+    /// - fact row 4 (CatID=999) matches NO dim row at all — a true orphan;
+    ///   v0.12 Frente B: sums into the SAME "Sem dados" blank-member bucket
+    ///   as dim row 4 (VertiPaq attributes an unmatched 1:N key to the
+    ///   dimension's virtual blank row — see
+    ///   `try_vectorized_star_group_agg`'s doc comment for the SQLBI/
+    ///   dax.guide citations), not dropped as it used to be.
     /// - fact row 6 has a BLANK `Valor` (must not count toward
     ///   SUM/COUNT/MIN/MAX/AVG, must not break DISTINCTCOUNT) while its
     ///   `Qtd` is present — exercises the per-cell BLANK handling the
-    ///   no-relationship fast path already covers, inside the "Sem dados"
-    ///   group (dim row 4's blank category; row 6 is its ONLY member once
-    ///   the orphan row 4 is correctly dropped).
+    ///   no-relationship fast path already covers, now alongside the
+    ///   orphan row 4 inside the same "Sem dados" group.
     fn star_model_for_fastpath_diff() -> DaxModel {
         use serde_json::json;
         let row_map = |pairs: &[(&str, serde_json::Value)]| -> serde_json::Map<String, serde_json::Value> {
@@ -2111,21 +2206,31 @@ mod tests {
 
         let visible_dim = model.get_visible_row_indices(dim_name, base_ctx);
         let visible_fact = model.get_visible_row_indices(fact_name, base_ctx);
+        // v0.12 Frente B: full (unmasked) dim keys to tell a true orphan
+        // (no dim row anywhere has this key) from a dim row merely filtered
+        // out — only the former goes to the blank member; the latter's
+        // fact rows are already excluded from `visible_fact` upstream.
+        let full_dim_keys: std::collections::HashSet<ValueKey> =
+            dim.rows.iter().map(|r| r[dim_key_cidx].value_key()).collect();
 
         let mut by_label: HashMap<String, Vec<Vec<f64>>> = HashMap::new();
         let mut by_label_distinct: HashMap<String, Vec<HashSet<ValueKey>>> = HashMap::new();
         for &fr in &visible_fact {
             let fk_key = fact.rows[fr][fk_cidx].value_key();
             // Linear scan (no hashmap) for the matching visible dim row.
-            // Orphan (no match at all) -> drop the row entirely, same
-            // correction as the fast path: matches the engine's existing
-            // tested baseline (orphan fact rows never surface, not even
-            // under "Sem dados"; only a genuinely blank dim CATEGORY does).
-            let Some(&dr) = visible_dim.iter().find(|&&dr| dim.rows[dr][dim_key_cidx].value_key() == fk_key) else {
-                continue;
+            // v0.12 Frente B: a true orphan (no dim row at all shares this
+            // key) sums into "Sem dados", the same blank member a literal
+            // blank dim category groups under — VertiPaq's documented
+            // behavior for an unmatched 1:N relationship key (see
+            // `try_vectorized_star_group_agg`'s doc comment).
+            let label = match visible_dim.iter().find(|&&dr| dim.rows[dr][dim_key_cidx].value_key() == fk_key) {
+                Some(&dr) => {
+                    let disp = dim.rows[dr][cat_cidx].as_display_string();
+                    if disp.is_empty() { "Sem dados".to_string() } else { disp }
+                }
+                None if !full_dim_keys.contains(&fk_key) => "Sem dados".to_string(),
+                None => continue, // matches a dim row that exists but got filtered out: stays dropped
             };
-            let disp = dim.rows[dr][cat_cidx].as_display_string();
-            let label = if disp.is_empty() { "Sem dados".to_string() } else { disp };
             let nums = by_label.entry(label.clone()).or_insert_with(|| vec![Vec::new(); y_cidx.len()]);
             let distincts = by_label_distinct.entry(label).or_insert_with(|| vec![HashSet::new(); y_cidx.len()]);
             for (yi, &cidx) in y_cidx.iter().enumerate() {

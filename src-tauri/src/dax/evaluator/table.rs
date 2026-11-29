@@ -945,6 +945,19 @@ fn eval_summarizecolumns<'a>(
                 tuples.push(tup);
             }
         }
+        // v0.12 Frente B: a fact row whose relationship key matches NO row
+        // of `tname` at all (an orphan) attributes to the dimension's
+        // blank member — same correction as `query_planner::collect_sorted_entries`
+        // — so SUMMARIZECOLUMNS must show an all-BLANK tuple for this
+        // table too, unless one already exists (e.g. a literal blank
+        // group-by value) or the blank member itself is filtered out.
+        let all_blank_already_present = tuples.iter().any(|t| t.iter().all(DaxValue::is_blank));
+        if !all_blank_already_present
+            && model.blank_member_visible(&tname.to_lowercase(), &eval_ctx)
+            && super::super::query_planner::relationship_orphans_exist(model, &eval_ctx, tname)
+        {
+            tuples.push(vec![DaxValue::Blank; cidxs.len()]);
+        }
         per_table_tuples.push((orig_positions, tuples));
     }
 
