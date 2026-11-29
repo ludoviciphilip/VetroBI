@@ -53,11 +53,9 @@ export interface ApplyAllQueriesResult {
 }
 import { tableToEtlSource } from '../services/etl/etlSource';
 import { getSampleDatasets, generateCalendarTable } from '../data/sampleDatasets';
-import { globalDataEngine } from '../engine/dataEngine';
-import { DaxEngine } from '../engine/daxEngine';
+import { renameMeasureReferences } from '../lib/model/dependencyGraph';
 import { saveProjectToStorage, loadProjectFromStorage, ProjectState, ensureProjectId, buildTableCacheMetas } from '../lib/storage';
 import { migrateProjectState, syncWhatIfWithModel } from '../lib/migrations';
-import { globalDuckDb } from '../engine/duckdbEngine';
 import { getEffectiveCanvasSize } from '../lib/canvasPresets';
 import {
   isTauriRuntime,
@@ -70,6 +68,7 @@ import {
   dbRefreshImport,
   projectCacheSave,
   projectCacheLoad,
+  queryDuckDbNative,
   NativeImportedTable,
   UpdateCheckResult,
 } from '../bridge/tauriBridge';
@@ -1021,7 +1020,6 @@ function clonePagesSnapshot(pages: Page[]): Page[] {
 export const useBiStore = create<BiState>((set, get) => {
   const initialData = getSampleDatasets();
   const initialSynced = syncWhatIfWithModel(initialWhatIf, initialData.tables, initialData.measures);
-  globalDataEngine.setSchema(initialSynced.tables, initialData.relationships, initialSynced.measures);
 
   const pushPagesHistory = (nextPages: Page[], extra: Partial<BiState> = {}) => {
     const past = [...get().historyPast, clonePagesSnapshot(get().pages)].slice(-MAX_CANVAS_HISTORY);
@@ -1079,8 +1077,6 @@ export const useBiStore = create<BiState>((set, get) => {
 
     setTables: (tables) => {
       set(s => ({ tables, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(tables, get().relationships, get().measures);
-      tables.forEach(t => globalDuckDb.registerTable(t));
       pushModelToRustAsync(tables, get().relationships, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1089,8 +1085,6 @@ export const useBiStore = create<BiState>((set, get) => {
     addTable: (table) => {
       const newTables = [...get().tables, table];
       set(s => ({ tables: newTables, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(newTables, get().relationships, get().measures);
-      globalDuckDb.registerTable(table);
       pushModelToRustAsync(newTables, get().relationships, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1099,8 +1093,6 @@ export const useBiStore = create<BiState>((set, get) => {
     addTables: (newTbls) => {
       const newTables = [...get().tables, ...newTbls];
       set(s => ({ tables: newTables, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(newTables, get().relationships, get().measures);
-      newTbls.forEach(t => globalDuckDb.registerTable(t));
       pushModelToRustAsync(newTables, get().relationships, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1109,9 +1101,7 @@ export const useBiStore = create<BiState>((set, get) => {
     updateTable: (id, partial) => {
       const newTables = get().tables.map(t => (t.id === id ? { ...t, ...partial } : t));
       set(s => ({ tables: newTables, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(newTables, get().relationships, get().measures);
       const updated = newTables.find(t => t.id === id);
-      if (updated) globalDuckDb.registerTable(updated);
       pushModelToRustAsync(newTables, get().relationships, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1125,7 +1115,6 @@ export const useBiStore = create<BiState>((set, get) => {
         r => !matchNames.has(r.fromTable) && !matchNames.has(r.toTable)
       );
       set(s => ({ tables: newTables, relationships: newRels, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(newTables, newRels, get().measures);
       pushModelToRustAsync(newTables, newRels, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1232,9 +1221,7 @@ export const useBiStore = create<BiState>((set, get) => {
         dataVersion: s.dataVersion + 1,
       }));
 
-      globalDataEngine.setSchema(newTables, newRels, newMeasures);
       const renamedTable = newTables.find(t => t.id === trimmed);
-      if (renamedTable) globalDuckDb.registerTable(renamedTable);
       pushModelToRustAsync(newTables, newRels, newMeasures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1281,9 +1268,7 @@ export const useBiStore = create<BiState>((set, get) => {
       );
 
       set(s => ({ tables: newTables, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(newTables, get().relationships, get().measures);
       const updatedTable = newTables.find(t => t.id === target.id);
-      if (updatedTable) globalDuckDb.registerTable(updatedTable);
       pushModelToRustAsync(newTables, get().relationships, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1585,8 +1570,6 @@ export const useBiStore = create<BiState>((set, get) => {
         const latestTables = get().tables;
         const latestRels = get().relationships;
         const latestMeasures = get().measures;
-        globalDataEngine.setSchema(latestTables, latestRels, latestMeasures);
-        latestTables.forEach(t => globalDuckDb.registerTable(t));
         await withTimeout(pushModelToRustAsync(latestTables, latestRels, latestMeasures), 'Sincronizar modelo');
         set(s => ({ dataVersion: s.dataVersion + 1 }));
 
@@ -1672,7 +1655,6 @@ export const useBiStore = create<BiState>((set, get) => {
     addRelationship: (rel) => {
       const newRels = [...get().relationships, rel];
       set(s => ({ relationships: newRels, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(get().tables, newRels, get().measures);
       pushModelToRustAsync(get().tables, newRels, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1681,7 +1663,6 @@ export const useBiStore = create<BiState>((set, get) => {
     deleteRelationship: (id) => {
       const newRels = get().relationships.filter(r => r.id !== id);
       set(s => ({ relationships: newRels, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(get().tables, newRels, get().measures);
       pushModelToRustAsync(get().tables, newRels, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1690,7 +1671,6 @@ export const useBiStore = create<BiState>((set, get) => {
     addMeasure: (measure) => {
       const newMeasures = [...get().measures, measure];
       set(s => ({ measures: newMeasures, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(get().tables, get().relationships, newMeasures);
       pushModelToRustAsync(get().tables, get().relationships, newMeasures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1702,7 +1682,7 @@ export const useBiStore = create<BiState>((set, get) => {
         const oldName = target.name.trim();
         const newName = partial.name.trim();
         const allVisuals = get().pages.flatMap(p => p.visuals);
-        const { updatedMeasures, updatedVisuals } = DaxEngine.renameMeasure(oldName, newName, get().measures, allVisuals);
+        const { updatedMeasures, updatedVisuals } = renameMeasureReferences(oldName, newName, get().measures, allVisuals);
         const finalMeasures = updatedMeasures.map(m => (m.id === id ? { ...m, ...partial, name: newName } : m));
 
         const updatedPages = get().pages.map(p => ({
@@ -1711,7 +1691,6 @@ export const useBiStore = create<BiState>((set, get) => {
         }));
 
         set(s => ({ measures: finalMeasures, pages: updatedPages, dataVersion: s.dataVersion + 1 }));
-        globalDataEngine.setSchema(get().tables, get().relationships, finalMeasures);
         pushModelToRustAsync(get().tables, get().relationships, finalMeasures, () =>
           set(s => ({ dataVersion: s.dataVersion + 1 }))
         );
@@ -1720,7 +1699,6 @@ export const useBiStore = create<BiState>((set, get) => {
 
       const newMeasures = get().measures.map(m => (m.id === id ? { ...m, ...partial } : m));
       set(s => ({ measures: newMeasures, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(get().tables, get().relationships, newMeasures);
       pushModelToRustAsync(get().tables, get().relationships, newMeasures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1729,7 +1707,6 @@ export const useBiStore = create<BiState>((set, get) => {
     deleteMeasure: (id) => {
       const newMeasures = get().measures.filter(m => m.id !== id);
       set(s => ({ measures: newMeasures, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(get().tables, get().relationships, newMeasures);
       pushModelToRustAsync(get().tables, get().relationships, newMeasures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -3122,7 +3099,6 @@ export const useBiStore = create<BiState>((set, get) => {
     activeRole: null,
     setActiveRole: (roleId) => {
       const foundRole = roleId ? get().rlsRoles.find(r => r.id === roleId) || null : null;
-      DaxEngine.setActiveRole(foundRole);
       set({ activeRole: roleId });
       // v0.12 Frente A2: liga "visualizar como papel" ao motor Rust -- sem
       // isso, o filtro de RLS nunca existiu fora do motor TS (ver
@@ -3137,7 +3113,6 @@ export const useBiStore = create<BiState>((set, get) => {
     },
     calculationGroups: [],
     setCalculationGroups: (groups) => {
-      DaxEngine.setCalculationGroups(groups);
       set({ calculationGroups: groups });
     },
     activeUser: {
@@ -3148,7 +3123,6 @@ export const useBiStore = create<BiState>((set, get) => {
       customData: '',
     },
     setActiveUser: (user) => {
-      DaxEngine.setActiveUser(user);
       set({ activeUser: user });
       // v0.12 Frente A2: USERPRINCIPALNAME()/USERNAME() no motor Rust usam
       // este usuário simulado (`set_simulated_user`); o papel ativo decide
@@ -3165,7 +3139,6 @@ export const useBiStore = create<BiState>((set, get) => {
         tables: synced.tables,
         measures: synced.measures,
       });
-      globalDataEngine.setSchema(synced.tables, get().relationships, synced.measures);
     },
 
     addWhatIfParameter: (param) => {
@@ -3176,7 +3149,6 @@ export const useBiStore = create<BiState>((set, get) => {
         tables: synced.tables,
         measures: synced.measures,
       });
-      globalDataEngine.setSchema(synced.tables, get().relationships, synced.measures);
     },
 
     // User Defined Functions (UDF)
@@ -3201,22 +3173,18 @@ export const useBiStore = create<BiState>((set, get) => {
       },
     ],
     setUserDefinedFunctions: (udfs) => {
-      DaxEngine.setUserDefinedFunctions(udfs);
       set({ userDefinedFunctions: udfs });
     },
     addUserDefinedFunction: (udf) => {
       const updated = [...get().userDefinedFunctions.filter(u => u.name.toLowerCase() !== udf.name.toLowerCase()), udf];
-      DaxEngine.setUserDefinedFunctions(updated);
       set({ userDefinedFunctions: updated });
     },
     updateUserDefinedFunction: (id, partial) => {
       const updated = get().userDefinedFunctions.map(u => (u.id === id ? { ...u, ...partial } : u));
-      DaxEngine.setUserDefinedFunctions(updated);
       set({ userDefinedFunctions: updated });
     },
     deleteUserDefinedFunction: (id) => {
       const updated = get().userDefinedFunctions.filter(u => u.id !== id);
-      DaxEngine.setUserDefinedFunctions(updated);
       set({ userDefinedFunctions: updated });
     },
 
@@ -3397,14 +3365,15 @@ export const useBiStore = create<BiState>((set, get) => {
         lastSavedAt: null,
       };
       set(blankState);
-      globalDataEngine.setSchema([], [], []);
+      pushModelToRustAsync([], [], []);
       try {
         localStorage.removeItem('insighthub_project_backup');
       } catch {}
     },
 
     executeDuckDbQuery: async (sql: string) => {
-      return await globalDuckDb.query(sql);
+      const res = await queryDuckDbNative(sql);
+      return res.rows;
     },
 
     // Lifecycle & Persistence
@@ -3423,8 +3392,6 @@ export const useBiStore = create<BiState>((set, get) => {
         sourcePbipPath: null,
         dataVersion: s.dataVersion + 1,
       }));
-      globalDataEngine.setSchema(sample.tables, sample.relationships, sample.measures);
-      sample.tables.forEach(t => globalDuckDb.registerTable(t));
       pushModelToRustAsync(sample.tables, sample.relationships, sample.measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -3438,7 +3405,6 @@ export const useBiStore = create<BiState>((set, get) => {
       } else {
         get().addTable(cal);
       }
-      globalDuckDb.registerTable(cal);
     },
 
     getProjectState: () => {
@@ -3525,7 +3491,6 @@ export const useBiStore = create<BiState>((set, get) => {
       }
 
       const udfs = state.userDefinedFunctions || [];
-      DaxEngine.setUserDefinedFunctions(udfs);
 
       const daxQueries = (state.daxQueries && state.daxQueries.length > 0) ? state.daxQueries : get().daxQueries;
 
@@ -3570,8 +3535,6 @@ export const useBiStore = create<BiState>((set, get) => {
         appliedQuerySnapshot: state.appliedQuerySnapshot || {},
         lastSavedAt: new Date().toLocaleTimeString('pt-BR'),
       }));
-      globalDataEngine.setSchema(state.tables || [], state.relationships || [], state.measures || []);
-      (state.tables || []).forEach(t => globalDuckDb.registerTable(t));
       get().recalculateRelativeDateFilters();
       pushModelToRustAsync(state.tables || [], state.relationships || [], state.measures || [], () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
