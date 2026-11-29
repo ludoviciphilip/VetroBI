@@ -55,7 +55,7 @@ fn seed_star_schema(conn: &Connection, n: i64) {
 fn sync_payload() -> DaxModelSyncPayload {
     DaxModelSyncPayload {
         tables: vec![
-            DaxTableInput {
+            DaxTableInput { calculation_group: None, 
                 name: "dim_cat".into(),
                 columns: vec!["CatID".into(), "Categoria".into()],
                 rows: vec![],
@@ -64,7 +64,7 @@ fn sync_payload() -> DaxModelSyncPayload {
                 sort_by_columns: Default::default(),
                 ..Default::default()
             },
-            DaxTableInput {
+            DaxTableInput { calculation_group: None, 
                 name: "fact_star".into(),
                 columns: vec!["FatoID".into(), "CatID".into(), "Valor".into()],
                 rows: vec![],

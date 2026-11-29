@@ -33,7 +33,7 @@ use serde_json::json;
 
 fn model() -> DaxModel {
     let mut m = DaxModel::new();
-    let d_calendario = DaxTableInput {
+    let d_calendario = DaxTableInput { calculation_group: None, 
         name: "dCalendario".into(),
         columns: vec!["Data".into(), "Ano".into()],
         rows: vec![
@@ -43,7 +43,7 @@ fn model() -> DaxModel {
         column_types: vec![Some("date".into()), Some("number".into())],
         ..Default::default()
     };
-    let d_categorias = DaxTableInput {
+    let d_categorias = DaxTableInput { calculation_group: None, 
         name: "dCategorias".into(),
         columns: vec!["Categoria".into(), "Grupo".into()],
         rows: vec![
@@ -53,7 +53,7 @@ fn model() -> DaxModel {
         column_types: vec![Some("text".into()), Some("text".into())],
         ..Default::default()
     };
-    let f_fato = DaxTableInput {
+    let f_fato = DaxTableInput { calculation_group: None, 
         name: "fFato".into(),
         columns: vec!["Data".into(), "Categoria".into(), "Valor".into(), "Tipo".into()],
         rows: vec![
@@ -144,7 +144,7 @@ fn faturamento_alone_in_summarizecolumns_groups_by_year() {
 /// `formatNumber` ("2.026" and "1.986.738", no cents).
 fn model_with_format_strings() -> DaxModel {
     let mut m = DaxModel::new();
-    let d_calendario = DaxTableInput {
+    let d_calendario = DaxTableInput { calculation_group: None, 
         name: "dCalendario".into(),
         columns: vec!["Data".into(), "Ano".into()],
         rows: vec![
@@ -155,7 +155,7 @@ fn model_with_format_strings() -> DaxModel {
         column_format_strings: [("Ano".to_string(), "0".to_string())].into_iter().collect(),
         ..Default::default()
     };
-    let d_categorias = DaxTableInput {
+    let d_categorias = DaxTableInput { calculation_group: None, 
         name: "dCategorias".into(),
         columns: vec!["Categoria".into(), "Grupo".into()],
         rows: vec![
@@ -165,7 +165,7 @@ fn model_with_format_strings() -> DaxModel {
         column_types: vec![Some("text".into()), Some("text".into())],
         ..Default::default()
     };
-    let f_fato = DaxTableInput {
+    let f_fato = DaxTableInput { calculation_group: None, 
         name: "fFato".into(),
         columns: vec!["Data".into(), "Categoria".into(), "Valor".into(), "Tipo".into()],
         rows: vec![

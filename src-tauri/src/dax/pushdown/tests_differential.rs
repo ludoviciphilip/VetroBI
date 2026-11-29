@@ -36,7 +36,7 @@ fn build_model(
         let data = super::super::duckdb_load::load_table_from_duckdb(conn, duckdb_name, &decl)
             .unwrap_or_else(|e| panic!("load '{}': {}", duckdb_name, e));
         freshly.insert(duckdb_name.to_lowercase(), (1u64, data));
-        inputs.push(DaxTableInput {
+        inputs.push(DaxTableInput { calculation_group: None, 
             name: dax_name.to_string(),
             columns: vec![],
             rows: vec![],
@@ -751,7 +751,7 @@ fn generic_engine_path_also_attributes_orphans_to_blank_member() {
     let mut model = crate::dax::DaxModel::new();
     model.sync_from_payload(crate::dax::DaxModelSyncPayload {
         tables: vec![
-            crate::dax::DaxTableInput {
+            crate::dax::DaxTableInput { calculation_group: None, 
                 name: "dCategoria".into(),
                 columns: vec!["Id".into(), "Nome".into()],
                 rows: vec![
@@ -765,14 +765,14 @@ fn generic_engine_path_also_attributes_orphans_to_blank_member() {
                 column_types: vec![Some("number".into()), Some("text".into())],
                 ..Default::default()
             },
-            crate::dax::DaxTableInput {
+            crate::dax::DaxTableInput { calculation_group: None, 
                 name: "dOutra".into(),
                 columns: vec!["Id".into()],
                 rows: vec![[("Id".to_string(), serde_json::json!(1))].into_iter().collect()],
                 column_types: vec![Some("number".into())],
                 ..Default::default()
             },
-            crate::dax::DaxTableInput {
+            crate::dax::DaxTableInput { calculation_group: None, 
                 name: "fVendas".into(),
                 columns: vec!["CategoriaId".into(), "OutraId".into(), "Valor".into()],
                 rows: vec![

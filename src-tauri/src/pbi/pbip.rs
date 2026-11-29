@@ -31,6 +31,7 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
     let mut pages = Vec::new();
     let mut power_query_scripts = Vec::new();
     let mut warnings = Vec::new();
+    let mut roles = Vec::new();
 
     if let Some(sem_dir) = &semantic_dir {
         let def_dir = sem_dir.join("definition");
@@ -78,6 +79,23 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
                                 && !r.to_table.starts_with("DateTableTemplate_")
                         })
                         .collect();
+                }
+            }
+            // v0.12 Frente A2 (RLS): standard Power BI TMDL, `definition/roles/*.tmdl`.
+            let roles_dir = def_dir.join("roles");
+            if roles_dir.is_dir() {
+                for entry in WalkDir::new(&roles_dir).max_depth(1).into_iter().flatten() {
+                    if entry.path().extension().and_then(|s| s.to_str()) == Some("tmdl") {
+                        if let Ok(content) = fs::read_to_string(entry.path()) {
+                            match tmdl::parse_role_tmdl(&content) {
+                                Some(role) => roles.push(role),
+                                None => warnings.push(format!(
+                                    "TMDL de papel '{}' sem declaração 'role'.",
+                                    entry.path().file_name().and_then(|s| s.to_str()).unwrap_or("")
+                                )),
+                            }
+                        }
+                    }
                 }
             }
         } else {
@@ -130,6 +148,7 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
         power_query_scripts,
         loaded_tables,
         warnings,
+        roles,
     })
 }
 

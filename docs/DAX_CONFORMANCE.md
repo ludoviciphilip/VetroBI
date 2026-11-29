@@ -3,10 +3,11 @@
 > Gerado por `scripts/dax-conformance-report.mjs` a partir de `tests/dax-corpus/`. Não edite à mão.
 > Cada caso tem resultado esperado conferido de forma independente dos motores.
 
-**Casos:** 427 · **Rust (principal):** 427/427 (100.0%) · **TypeScript (legado):** 364/427 (85.2%)
+**Casos:** 440 · **Rust (principal):** 440/440 (100.0%) · **TypeScript (legado):** 368/440 (83.6%)
 
 | Categoria | Casos | Rust | TS |
 | :--- | ---: | ---: | ---: |
+| calcgroups_rls | 13 | 13 (100.0%) | 4 (30.8%) |
 | calculated | 9 | 9 (100.0%) | 0 (0.0%) |
 | core | 52 | 52 (100.0%) | 50 (96.2%) |
 | filter | 92 | 92 (100.0%) | 61 (66.3%) |
@@ -15,10 +16,16 @@
 | time | 69 | 69 (100.0%) | 69 (100.0%) |
 | window | 20 | 20 (100.0%) | 7 (35.0%) |
 
-## Casos com falha (63)
+## Casos com falha (72)
 
 | Caso | Rust | TS |
 | :--- | :--- | :--- |
+| `calcgroups.isselectedmeasure_qtd_total` | ✅ | ❌ 3 |
+| `calcgroups.isselectedmeasure_total_vendas` | ✅ | ❌ 174 |
+| `calcgroups.precedence_two_groups` | ✅ | ❌ 174 |
+| `calcgroups.py` | ✅ | ❌ 174 |
+| `calcgroups.yoy_pct` | ✅ | ❌ 174 |
+| `calcgroups.ytd` | ✅ | ❌ 174 |
 | `calculated.column.earlier_cheaper_in_category` | ✅ | ❌ null |
 | `calculated.column.related_category_filters_sales` | ✅ | ❌ null |
 | `calculated.measure.sum_over_calculated_table` | ✅ | ❌ null |
@@ -61,6 +68,9 @@
 | `filter.tuple.summarize_bare_as_filter` | ✅ | ❌ 215 |
 | `filter.tuple.treatas_pair_restricts_combo` | ✅ | ❌ 215 |
 | `filter.values.countrows_table_no_dedup` | ✅ | ❌ 0 |
+| `rls.curitiba_propagates_to_fact` | ✅ | ❌ 1135 |
+| `rls.curitiba_restricts_dimension` | ✅ | ❌ 3 |
+| `rls.userprincipalname_dynamic_filter` | ✅ | ❌ 3 |
 | `scalar.date.arithmetic.subtract_one_crosses_month_end` | ✅ | ❌ erro: Não foi possível converter o texto "2024-03-01" em número |
 | `scalar.info.isblank.empty_string_is_false` | ✅ | ❌ true |
 | `scalar.info.nameof.column` | ✅ | ❌ "Valor" |

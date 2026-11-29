@@ -1,6 +1,7 @@
 use crate::pbi::{
-    map_tmsl_datatype, PbiColumnMeta, PbiMeasureMeta, PbiPartitionMeta, PbiRelationshipMeta,
-    PbiTableMeta,
+    map_tmsl_datatype, PbiCalculationGroupMeta, PbiCalculationItemMeta, PbiColumnMeta,
+    PbiMeasureMeta, PbiPartitionMeta, PbiRelationshipMeta, PbiRoleMeta,
+    PbiRoleTablePermissionMeta, PbiTableMeta,
 };
 
 /// Parses a TMDL table file (`definition/tables/*.tmdl`).
@@ -12,6 +13,9 @@ pub fn parse_table_tmdl(content: &str) -> Result<PbiTableMeta, String> {
     let mut columns = Vec::new();
     let mut measures = Vec::new();
     let mut partitions = Vec::new();
+    let mut calc_group_precedence: i32 = 0;
+    let mut calc_group_seen = false;
+    let mut calc_items: Vec<PbiCalculationItemMeta> = Vec::new();
 
     let mut i = 0;
     while i < lines.len() {
@@ -34,6 +38,133 @@ pub fn parse_table_tmdl(content: &str) -> Result<PbiTableMeta, String> {
         if trimmed == "isHidden" && indent <= 1 {
             is_hidden = true;
             i += 1;
+            continue;
+        }
+
+        if trimmed == "calculationGroup" {
+            calc_group_seen = true;
+            let cg_indent = indent;
+            i += 1;
+            while i < lines.len() {
+                let sub = lines[i];
+                let sub_trim = sub.trim();
+                if sub_trim.is_empty() {
+                    i += 1;
+                    continue;
+                }
+                if leading_indent(sub) <= cg_indent {
+                    break;
+                }
+                if let Some(p) = sub_trim.strip_prefix("precedence:") {
+                    calc_group_precedence = p.trim().parse().unwrap_or(0);
+                }
+                i += 1;
+            }
+            continue;
+        }
+
+        if let Some(after_item) = trimmed.strip_prefix("calculationItem ") {
+            let ci_indent = indent;
+            let (raw_name, inline_expr) = split_tmdl_assignment(after_item);
+            let name = unquote_tmdl_name(raw_name);
+            let mut expr_lines: Vec<String> = Vec::new();
+            let mut in_code_fence = false;
+            let mut fsd_lines: Vec<String> = Vec::new();
+            let mut in_fsd = false;
+            let mut in_fsd_fence = false;
+
+            if let Some(first) = inline_expr {
+                let ftrim = first.trim();
+                if ftrim == "```" {
+                    in_code_fence = true;
+                } else if !ftrim.is_empty() {
+                    expr_lines.push(ftrim.to_string());
+                }
+            }
+
+            let mut ordinal: i32 = 0;
+
+            i += 1;
+            while i < lines.len() {
+                let sub = lines[i];
+                let sub_trim = sub.trim();
+                if sub_trim.is_empty() {
+                    if in_code_fence || in_fsd_fence {
+                        if in_fsd {
+                            fsd_lines.push(String::new());
+                        } else {
+                            expr_lines.push(String::new());
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
+                let sub_indent = leading_indent(sub);
+                if sub_indent <= ci_indent && !in_code_fence && !in_fsd_fence {
+                    break;
+                }
+
+                if in_code_fence {
+                    if sub_trim == "```" {
+                        in_code_fence = false;
+                    } else {
+                        expr_lines.push(sub_trim.to_string());
+                    }
+                    i += 1;
+                    continue;
+                }
+                if in_fsd_fence {
+                    if sub_trim == "```" {
+                        in_fsd_fence = false;
+                    } else {
+                        fsd_lines.push(sub_trim.to_string());
+                    }
+                    i += 1;
+                    continue;
+                }
+
+                if sub_indent <= ci_indent {
+                    break;
+                }
+
+                if let Some(o) = sub_trim.strip_prefix("ordinal:") {
+                    ordinal = o.trim().parse().unwrap_or(0);
+                } else if let Some(fsd_rest) = sub_trim.strip_prefix("formatStringDefinition =") {
+                    in_fsd = true;
+                    let r = fsd_rest.trim();
+                    if r == "```" {
+                        in_fsd_fence = true;
+                    } else if !r.is_empty() {
+                        fsd_lines.push(r.to_string());
+                    }
+                } else if sub_trim.starts_with("lineageTag:") || sub_trim.starts_with("annotation ") {
+                    // metadata property
+                } else if sub_trim == "```" {
+                    if in_fsd {
+                        in_fsd_fence = true;
+                    } else {
+                        in_code_fence = true;
+                    }
+                } else if !sub_trim.contains(':') || expr_lines.is_empty() || sub_indent >= ci_indent + 2 {
+                    if in_fsd {
+                        fsd_lines.push(sub_trim.to_string());
+                    } else {
+                        expr_lines.push(sub_trim.to_string());
+                    }
+                }
+                i += 1;
+            }
+
+            calc_items.push(PbiCalculationItemMeta {
+                name,
+                expression: expr_lines.join("\n").trim().to_string(),
+                ordinal,
+                format_string_expression: if fsd_lines.is_empty() {
+                    None
+                } else {
+                    Some(fsd_lines.join("\n").trim().to_string())
+                },
+            });
             continue;
         }
 
@@ -236,6 +367,14 @@ pub fn parse_table_tmdl(content: &str) -> Result<PbiTableMeta, String> {
         partitions,
         is_calculated: is_calculated_table,
         is_hidden,
+        calculation_group: if calc_group_seen {
+            Some(PbiCalculationGroupMeta {
+                precedence: calc_group_precedence,
+                items: calc_items,
+            })
+        } else {
+            None
+        },
     })
 }
 
@@ -319,6 +458,62 @@ pub fn parse_relationships_tmdl(content: &str) -> Vec<PbiRelationshipMeta> {
     out
 }
 
+/// v0.12 Frente A2 (RLS): parses `definition/roles/<Nome>.tmdl`.
+/// Standard Power BI TMDL grammar:
+/// ```text
+/// role 'Nome do Papel'
+///     modelPermission: read
+///     tablePermission 'Tabela' = [Coluna] = "Valor"
+/// ```
+pub fn parse_role_tmdl(content: &str) -> Option<PbiRoleMeta> {
+    let lines: Vec<&str> = content.lines().collect();
+    let mut role_name = String::new();
+    let mut model_permission = "read".to_string();
+    let mut table_permissions = Vec::new();
+    let mut i = 0;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("///") {
+            i += 1;
+            continue;
+        }
+        let indent = leading_indent(line);
+
+        if indent == 0 && trimmed.starts_with("role ") {
+            let rest = trimmed.trim_start_matches("role ").trim();
+            role_name = unquote_tmdl_name(rest);
+            i += 1;
+            continue;
+        }
+
+        if let Some(p) = trimmed.strip_prefix("modelPermission:") {
+            model_permission = p.trim().to_string();
+            i += 1;
+            continue;
+        }
+
+        if let Some(after) = trimmed.strip_prefix("tablePermission ") {
+            let (raw_name, rhs) = split_tmdl_assignment(after);
+            let table = unquote_tmdl_name(raw_name);
+            let filter_expression = rhs.unwrap_or_default().trim().to_string();
+            if !table.is_empty() && !filter_expression.is_empty() {
+                table_permissions.push(PbiRoleTablePermissionMeta { table, filter_expression });
+            }
+            i += 1;
+            continue;
+        }
+
+        i += 1;
+    }
+
+    if role_name.is_empty() {
+        return None;
+    }
+    Some(PbiRoleMeta { name: role_name, model_permission, table_permissions })
+}
+
 fn leading_indent(line: &str) -> usize {
     line.chars().take_while(|c| *c == '\t' || *c == ' ').count()
 }
@@ -367,6 +562,76 @@ fn parse_tmdl_column_ref(raw: &str) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_table_tmdl_calculation_group() {
+        // v0.12 Frente A2: standard Power BI TMDL grammar (docs.microsoft.com
+        // "Calculation groups in Power BI Desktop" / sqlbi.com).
+        let sample = r#"table 'Time Intelligence'
+	lineageTag: abc-123
+
+	calculationGroup
+		precedence: 10
+
+	calculationItem Current =
+			```
+			SELECTEDMEASURE()
+			```
+		ordinal: 0
+
+	calculationItem 'YTD' =
+			```
+			CALCULATE(SELECTEDMEASURE(), DATESYTD('Date'[Date]))
+			```
+		ordinal: 1
+		formatStringDefinition =
+				```
+				SELECTEDMEASUREFORMATSTRING()
+				```
+
+	column 'Name'
+		dataType: string
+		isHidden
+
+	partition 'Time Intelligence' = calculationGroup
+"#;
+        let tbl = parse_table_tmdl(sample).expect("parse tmdl");
+        assert_eq!(tbl.name, "Time Intelligence");
+        let cg = tbl.calculation_group.expect("calculation group");
+        assert_eq!(cg.precedence, 10);
+        assert_eq!(cg.items.len(), 2);
+        assert_eq!(cg.items[0].name, "Current");
+        assert_eq!(cg.items[0].expression, "SELECTEDMEASURE()");
+        assert_eq!(cg.items[0].ordinal, 0);
+        assert_eq!(cg.items[1].name, "YTD");
+        assert!(cg.items[1].expression.contains("DATESYTD"));
+        assert_eq!(cg.items[1].ordinal, 1);
+        assert_eq!(cg.items[1].format_string_expression.as_deref(), Some("SELECTEDMEASUREFORMATSTRING()"));
+        // The grouping column (`DaxModel::calc_groups` picks the table's own
+        // column) still parses normally, unaffected by the calc group block.
+        assert_eq!(tbl.columns.len(), 1);
+        assert_eq!(tbl.columns[0].name, "Name");
+    }
+
+    #[test]
+    fn test_parse_role_tmdl_single_table_permission() {
+        let sample = r#"role 'Gerente Regional'
+	modelPermission: read
+
+	tablePermission 'd_Cliente' = [Cidade] = "Curitiba"
+"#;
+        let role = parse_role_tmdl(sample).expect("parse role");
+        assert_eq!(role.name, "Gerente Regional");
+        assert_eq!(role.model_permission, "read");
+        assert_eq!(role.table_permissions.len(), 1);
+        assert_eq!(role.table_permissions[0].table, "d_Cliente");
+        assert_eq!(role.table_permissions[0].filter_expression, "[Cidade] = \"Curitiba\"");
+    }
+
+    #[test]
+    fn test_parse_role_tmdl_without_role_declaration_returns_none() {
+        assert!(parse_role_tmdl("modelPermission: read\n").is_none());
+    }
 
     #[test]
     fn test_parse_table_tmdl_with_measures_and_partition() {
