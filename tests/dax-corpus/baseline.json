@@ -177,6 +177,8 @@
     "scalar.info.isnumber.true",
     "scalar.info.isodd.true",
     "scalar.info.istext.true",
+    "scalar.info.nameof.column",
+    "scalar.info.nameof.measure",
     "scalar.logical.and_operator",
     "scalar.logical.coalesce.first_non_blank",
     "scalar.logical.if.true_branch",

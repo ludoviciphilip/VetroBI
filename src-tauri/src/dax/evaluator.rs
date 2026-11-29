@@ -369,6 +369,7 @@ fn eval_call(
         "LOOKUPVALUE" => filter::eval_lookupvalue(args, model, ctx, row_stack, vars),
         "CALCULATE" => filter::eval_calculate(args, model, ctx, row_stack, vars),
         "SELECTEDVALUE" => filter::eval_selectedvalue(args, model, ctx, row_stack, vars),
+        "NAMEOF" => scalar::eval_nameof(args, model),
         "HASONEVALUE" | "HASONEFILTER" => filter::eval_hasonevalue(&fname, args, model, ctx),
         "ISFILTERED" => filter::eval_isfiltered(args, ctx),
         "ISCROSSFILTERED" => filter::eval_iscrossfiltered(args, model, ctx),
