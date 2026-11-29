@@ -3,19 +3,19 @@
 > Gerado por `scripts/dax-conformance-report.mjs` a partir de `tests/dax-corpus/`. Não edite à mão.
 > Cada caso tem resultado esperado conferido de forma independente dos motores.
 
-**Casos:** 415 · **Rust (principal):** 415/415 (100.0%) · **TypeScript (legado):** 362/415 (87.2%)
+**Casos:** 417 · **Rust (principal):** 417/417 (100.0%) · **TypeScript (legado):** 362/417 (86.8%)
 
 | Categoria | Casos | Rust | TS |
 | :--- | ---: | ---: | ---: |
 | calculated | 9 | 9 (100.0%) | 0 (0.0%) |
 | core | 52 | 52 (100.0%) | 50 (96.2%) |
 | filter | 82 | 82 (100.0%) | 59 (72.0%) |
-| scalar | 110 | 110 (100.0%) | 106 (96.4%) |
+| scalar | 112 | 112 (100.0%) | 106 (94.6%) |
 | stats | 73 | 73 (100.0%) | 71 (97.3%) |
 | time | 69 | 69 (100.0%) | 69 (100.0%) |
 | window | 20 | 20 (100.0%) | 7 (35.0%) |
 
-## Casos com falha (53)
+## Casos com falha (55)
 
 | Caso | Rust | TS |
 | :--- | :--- | :--- |
@@ -55,6 +55,8 @@
 | `filter.values.countrows_table_no_dedup` | ✅ | ❌ 0 |
 | `scalar.date.arithmetic.subtract_one_crosses_month_end` | ✅ | ❌ erro: Não foi possível converter o texto "2024-03-01" em número |
 | `scalar.info.isblank.empty_string_is_false` | ✅ | ❌ true |
+| `scalar.info.nameof.column` | ✅ | ❌ "Valor" |
+| `scalar.info.nameof.measure` | ✅ | ❌ "Total Vendas" |
 | `scalar.text.format.month_abbrev` | ✅ | ❌ "2024-03-05" |
 | `scalar.text.format.thousands_pattern` | ✅ | ❌ "1.234.567" |
 | `stats.rankx.blank_target_ranks_as_zero` | ✅ | ❌ null |

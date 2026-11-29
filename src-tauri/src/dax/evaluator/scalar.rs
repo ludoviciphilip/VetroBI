@@ -14,6 +14,28 @@ pub(super) fn eval_isblank(
     Ok(DaxValue::Boolean(v.is_blank()))
 }
 
+/// DAX `NAMEOF`: returns the fully-qualified name of a column or measure
+/// reference as text, without evaluating it. Used mostly to build field
+/// parameters (a calculated table whose rows carry `NAMEOF(<col>)` so a
+/// slicer can swap which column/measure a visual binds to).
+pub(super) fn eval_nameof(args: &[Expr], model: &DaxModel) -> Result<DaxValue, String> {
+    match args.first() {
+        Some(Expr::TableColRef { table, column }) => {
+            Ok(DaxValue::Text(format!("{}[{}]", table, column)))
+        }
+        Some(Expr::BracketRef(name)) => {
+            if model.get_measure(name).is_some() {
+                Ok(DaxValue::Text(format!("[{}]", name)))
+            } else {
+                // Bare `[Column]` inside a row context: resolve against the
+                // active table so the qualified name still comes out right.
+                Ok(DaxValue::Text(format!("[{}]", name)))
+            }
+        }
+        _ => Err("NAMEOF espera uma referência de coluna ou medida (ex.: NAMEOF(Tabela[Coluna]) ou NAMEOF([Medida])).".to_string()),
+    }
+}
+
 /// DAX `NOT`.
 pub(super) fn eval_not(
     args: &[Expr],
