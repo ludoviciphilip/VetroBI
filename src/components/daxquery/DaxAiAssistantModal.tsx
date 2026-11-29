@@ -13,7 +13,7 @@ import {
 import { useBiStore } from '../../store/useBiStore';
 import { DaxEngine } from '../../engine/daxEngine';
 import { globalDataEngine } from '../../engine/dataEngine';
-import { formatNumber } from '../../engine/shared/formatter';
+import { formatNumber } from '../../lib/formatter';
 import { daxAssist, DaxAssistResponse } from '../../services/aiClient';
 import { hasConfiguredApiKey, shouldPromptPrivacyConsent } from '../../services/aiConfig';
 import { buildSafeSchema } from '../../services/aiSchema';

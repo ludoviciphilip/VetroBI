@@ -1,10 +1,10 @@
 import { Table, Column, DataType, Relationship, Filter, Measure, Visual } from '../types/bi';
 import { DaxEngine, applyRlsRoleToFilterContext } from './daxEngine';
-import { ModelAccess } from './model/modelAccess';
+import { ModelAccess } from '../lib/model/modelAccess';
 import { globalColumnStore } from './model/columnStore';
 import { filterContextFromUIFilters } from './model/filterContext';
 import { QueryPlanner } from './query/planner';
-import { VisualSortSpec } from './visualSort';
+import { VisualSortSpec } from '../lib/visualSort';
 import {
   formatValue,
   formatCurrency,
@@ -16,7 +16,7 @@ import {
   getGlobalCurrency,
   setGlobalCurrency,
   getCurrencySymbol,
-} from './shared/formatter';
+} from '../lib/formatter';
 
 export {
   formatValue,

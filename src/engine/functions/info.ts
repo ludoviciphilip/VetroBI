@@ -1,5 +1,5 @@
 import { FunctionDefinition } from '../expr/registry';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 import { toDaxTable } from './table';
 import { DaxTableValue } from '../expr/types';
 import { Table, Measure, Relationship, RlsRole, CalculationGroup } from '../../types/bi';

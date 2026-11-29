@@ -1,7 +1,7 @@
 import { FunctionDefinition } from '../expr/registry';
 import { daxToNumber, daxToString, isBlank, DAX_BLANK } from '../expr/types';
-import { DaxError } from '../shared/errors';
-import { parseDate } from '../shared/valueParser';
+import { DaxError } from '../../lib/errors';
+import { parseDate } from '../../lib/valueParser';
 
 export function parseDateArg(val: any): Date | null {
   if (isBlank(val)) return null;

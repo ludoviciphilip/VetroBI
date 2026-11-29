@@ -1,5 +1,5 @@
-import { DaxError } from '../shared/errors';
-import { parseNumber } from '../shared/valueParser';
+import { DaxError } from '../../lib/errors';
+import { parseNumber } from '../../lib/valueParser';
 
 export type DaxScalar = number | string | boolean | null;
 

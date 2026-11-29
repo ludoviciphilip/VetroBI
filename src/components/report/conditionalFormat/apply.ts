@@ -6,7 +6,7 @@
  * ou em dados do ECharts.
  */
 import type { CSSProperties } from 'react';
-import { computeCellFormat, type FormatResult } from '../../../engine/conditionalFormat';
+import { computeCellFormat, type FormatResult } from '../../../lib/conditionalFormat';
 import type { ConditionalFormat, Visual } from '../../../types/bi';
 
 /** Resolve o valor (e os valores visíveis) de um campo `basedOn` dentro de um conjunto de linhas. */

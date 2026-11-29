@@ -55,10 +55,10 @@ import { tableToEtlSource } from '../services/etl/etlSource';
 import { getSampleDatasets, generateCalendarTable } from '../data/sampleDatasets';
 import { globalDataEngine } from '../engine/dataEngine';
 import { DaxEngine } from '../engine/daxEngine';
-import { saveProjectToStorage, loadProjectFromStorage, ProjectState, ensureProjectId, buildTableCacheMetas } from '../engine/storage';
-import { migrateProjectState, syncWhatIfWithModel } from '../engine/migrations';
+import { saveProjectToStorage, loadProjectFromStorage, ProjectState, ensureProjectId, buildTableCacheMetas } from '../lib/storage';
+import { migrateProjectState, syncWhatIfWithModel } from '../lib/migrations';
 import { globalDuckDb } from '../engine/duckdbEngine';
-import { getEffectiveCanvasSize } from '../engine/shared/canvasPresets';
+import { getEffectiveCanvasSize } from '../lib/canvasPresets';
 import {
   isTauriRuntime,
   syncModelToRust,
@@ -111,7 +111,7 @@ import {
   SupportedCurrency,
   setGlobalLocale,
   setGlobalCurrency,
-} from '../engine/shared/formatter';
+} from '../lib/formatter';
 import {
   ThemeMode,
   getStoredThemeMode,

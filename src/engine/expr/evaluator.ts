@@ -34,9 +34,9 @@ import {
   DaxTableValue,
   isDaxTable,
 } from './types';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 import { Table, Measure, Filter, Column, Relationship, RlsRole, CalculationGroup, UserDefinedFunction } from '../../types/bi';
-import { ModelAccess } from '../model/modelAccess';
+import { ModelAccess } from '../../lib/model/modelAccess';
 import { FilterContext } from '../model/filterContext';
 import { RowContextStack } from '../model/rowContext';
 import { toDaxTable } from '../functions/table';
@@ -54,7 +54,7 @@ import { computeXNPV, computeXIRR, FINANCIAL_FUNCTIONS } from '../functions/fina
 import { parseDateArg } from '../functions/dateTime';
 import { computePathForRow } from '../functions/parentChild';
 import { getInfoMetadataTable } from '../functions/info';
-import { UdfManager } from '../model/udfManager';
+import { UdfManager } from '../../lib/model/udfManager';
 import { globalDaxLruCache } from '../perf/lruCache';
 
 export interface EvalContext {

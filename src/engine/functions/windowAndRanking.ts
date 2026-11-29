@@ -1,5 +1,5 @@
 import { FunctionDefinition } from '../expr/registry';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 import {
   DAX_BLANK,
   isBlank,
@@ -8,7 +8,7 @@ import {
   daxCompare,
   DaxTableValue,
 } from '../expr/types';
-import { ModelAccess } from '../model/modelAccess';
+import { ModelAccess } from '../../lib/model/modelAccess';
 import { FilterContext } from '../model/filterContext';
 import { toDaxTable } from './table';
 

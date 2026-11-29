@@ -16,8 +16,8 @@ import {
   DAX_CATALOG_GENERATED,
   DAX_CONFORMANCE_SUMMARY,
   DaxGeneratedItem,
-} from '../../engine/compliance/daxCatalog.generated';
-import { DAX_GUIDE_INDEX_FETCHED_AT } from '../../engine/compliance/daxGuideIndex';
+} from '../../lib/compliance/daxCatalog.generated';
+import { DAX_GUIDE_INDEX_FETCHED_AT } from '../../lib/compliance/daxGuideIndex';
 import { APP_VERSION } from '../../version';
 import { DaxEngine } from '../../engine/daxEngine';
 import { useBiStore } from '../../store/useBiStore';

@@ -9,7 +9,7 @@ import {
   sortValueList,
   VisualSortSpec,
 } from '../visualSort';
-import { DataEngine } from '../dataEngine';
+import { DataEngine } from '../../engine/dataEngine';
 import { Visual, Table } from '../../types/bi';
 
 const baseSpec = (over: Partial<VisualSortSpec> = {}): VisualSortSpec => ({

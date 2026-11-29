@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { evaluateExpression } from '../../expr/evaluator';
 import { createMockDataset } from '../../__tests__/fixtures/mockDataset';
-import { DaxError } from '../../shared/errors';
+import { DaxError } from '../../../lib/errors';
 
 describe('V0.2 Scalar Functions Catalog (per dax.guide)', () => {
   const dataset = createMockDataset();

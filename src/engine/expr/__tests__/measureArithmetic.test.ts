@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { DaxEngine } from '../../daxEngine';
 import { createMockDataset } from '../../__tests__/fixtures/mockDataset';
 import { Measure } from '../../../types/bi';
-import { DaxError } from '../../shared/errors';
+import { DaxError } from '../../../lib/errors';
 
 describe('V0.2 Measure-to-Measure Arithmetic in DAX Engine', () => {
   const dataset = createMockDataset();

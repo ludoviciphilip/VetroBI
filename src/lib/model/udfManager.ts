@@ -1,9 +1,9 @@
 import { UserDefinedFunction } from '../../types/bi';
-import { DaxError } from '../shared/errors';
-import { Evaluator, EvaluationContext } from '../expr/evaluator';
-import { Parser } from '../expr/parser';
-import { Lexer } from '../expr/lexer';
-import { ASTNode } from '../expr/ast';
+import { DaxError } from '../errors';
+import { Evaluator, EvaluationContext } from '../../engine/expr/evaluator';
+import { Parser } from '../../engine/expr/parser';
+import { Lexer } from '../../engine/expr/lexer';
+import { ASTNode } from '../../engine/expr/ast';
 
 /**
  * Manages User Defined Functions (UDFs) in InsightHub.

@@ -1,5 +1,5 @@
 import { Token, SourcePosition } from './tokens';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 
 export interface LexerOptions {
   dialect?: 'dax' | 'column';

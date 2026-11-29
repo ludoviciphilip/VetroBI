@@ -3,7 +3,7 @@ import { DataEngine } from '../dataEngine';
 import { DaxEngine } from '../daxEngine';
 import { FilterContext, filterContextFromUIFilters } from '../model/filterContext';
 import { RelationshipGraph } from '../model/relationships';
-import { InMemoryModelAccess } from '../model/modelAccess';
+import { InMemoryModelAccess } from '../../lib/model/modelAccess';
 import { QueryPlanner } from '../query/planner';
 import { createMockDataset } from './fixtures/mockDataset';
 import { Filter, Visual, Table, Relationship, Measure } from '../../types/bi';

@@ -1,6 +1,6 @@
 import { FunctionDefinition } from '../expr/registry';
 import { daxToNumber, isBlank, DAX_BLANK } from '../expr/types';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 
 function gcdTwo(a: number, b: number): number {
   a = Math.abs(Math.trunc(a));

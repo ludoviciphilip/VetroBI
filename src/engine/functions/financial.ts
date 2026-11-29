@@ -1,5 +1,5 @@
 import { FunctionDefinition } from '../expr/registry';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 import { DAX_BLANK, isBlank, daxToNumber, daxToBoolean } from '../expr/types';
 import { parseDateArg, formatDateISO, calcYearFrac } from './dateTime';
 

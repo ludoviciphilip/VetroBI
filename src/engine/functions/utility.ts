@@ -1,5 +1,5 @@
 import { FunctionDefinition } from '../expr/registry';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 import { DAX_BLANK, isBlank, isDaxTable } from '../expr/types';
 import { toDaxTable } from './table';
 

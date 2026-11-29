@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { DaxEngine, applyRlsRoleToFilterContext } from '../daxEngine';
-import { InMemoryModelAccess } from '../model/modelAccess';
+import { InMemoryModelAccess } from '../../lib/model/modelAccess';
 import { createMockDataset } from './fixtures/mockDataset';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 import { Table, Measure, RlsRole, CalculationGroup } from '../../types/bi';
 import { FilterContext } from '../model/filterContext';
 import { Evaluator } from '../expr/evaluator';

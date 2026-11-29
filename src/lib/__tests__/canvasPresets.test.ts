@@ -5,8 +5,8 @@ import {
   DEFAULT_CANVAS_HEIGHT,
   getEffectiveCanvasSize,
 } from '../canvasPresets';
-import { Page, CanvasSizeConfig } from '../../../types/bi';
-import { useBiStore } from '../../../store/useBiStore';
+import { Page, CanvasSizeConfig } from '../../types/bi';
+import { useBiStore } from '../../store/useBiStore';
 
 describe('Canvas Presets & Sizing', () => {
   it('defines default canvas dimensions as 1240x820', () => {

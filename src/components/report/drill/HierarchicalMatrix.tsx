@@ -4,7 +4,7 @@ import { Visual } from '../../../types/bi';
 import { useBiStore } from '../../../store/useBiStore';
 import { useTranslation } from '../../../i18n';
 import { globalDataEngine, formatValue, formatCurrency, formatNumber, formatPercent } from '../../../engine/dataEngine';
-import { applyVisualSort, fieldMatches, VisualSortSpec } from '../../../engine/visualSort';
+import { applyVisualSort, fieldMatches, VisualSortSpec } from '../../../lib/visualSort';
 import {
   BLANK_LABEL,
   DrillLevel,
@@ -13,7 +13,7 @@ import {
   describeDrillFilterSpecs,
   isMatrixPathExpanded,
   toggleMatrixPath,
-} from '../../../engine/drill';
+} from '../../../lib/drill';
 import { patchForHeaderClick } from '../visualSortOptions';
 import { getFieldFormat, activeFormats, styleForTotalCell } from '../conditionalFormat/apply';
 import { FormattedCell } from '../conditionalFormat/FormattedCell';

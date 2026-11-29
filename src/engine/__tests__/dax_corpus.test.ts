@@ -12,7 +12,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DaxEngine } from '../daxEngine';
-import { InMemoryModelAccess } from '../model/modelAccess';
+import { InMemoryModelAccess } from '../../lib/model/modelAccess';
 import { FilterContext } from '../model/filterContext';
 import type { Table, Relationship, Measure, DataType } from '../../types/bi';
 

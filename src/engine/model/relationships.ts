@@ -1,6 +1,6 @@
 import { Relationship } from '../../types/bi';
-import { DaxError } from '../shared/errors';
-import { ModelAccess } from './modelAccess';
+import { DaxError } from '../../lib/errors';
+import { ModelAccess } from '../../lib/model/modelAccess';
 
 export interface RelationshipOverride {
   relationshipId?: string;

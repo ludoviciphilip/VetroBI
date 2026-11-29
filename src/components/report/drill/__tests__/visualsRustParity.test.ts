@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { InMemoryModelAccess } from '../../../../engine/model/modelAccess';
+import { InMemoryModelAccess } from '../../../../lib/model/modelAccess';
 import { Measure, Table, Visual } from '../../../../types/bi';
 import { QueryPlanner } from '../../../../engine/query/planner';
 

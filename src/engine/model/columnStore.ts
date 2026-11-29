@@ -1,5 +1,5 @@
 import { Table } from '../../types/bi';
-import { parseNumber, parseDate } from '../shared/valueParser';
+import { parseNumber, parseDate } from '../../lib/valueParser';
 
 export type ColumnVectorType = 'string' | 'number' | 'date' | 'boolean';
 

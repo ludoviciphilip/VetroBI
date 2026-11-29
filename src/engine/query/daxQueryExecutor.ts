@@ -1,10 +1,10 @@
-import { ModelAccess, InMemoryModelAccess } from '../model/modelAccess';
+import { ModelAccess, InMemoryModelAccess } from '../../lib/model/modelAccess';
 import { DaxQueryParser, DaxQueryAST, DaxDefinition, DaxOrderByItem } from '../expr/daxStatements';
 import { Evaluator, EvaluationContext } from '../expr/evaluator';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 import { DaxTable, isDaxTable, daxToString, daxCompare, DAX_BLANK } from '../expr/types';
 import { Table, Measure, UserDefinedFunction, DaxQueryExecutionResult, DaxQueryResultItem, DaxQueryExecutionStage, CalculationGroup } from '../../types/bi';
-import { UdfManager } from '../model/udfManager';
+import { UdfManager } from '../../lib/model/udfManager';
 
 export interface DaxQueryExecutionOptions {
   activeUser?: {

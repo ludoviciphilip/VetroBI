@@ -1,5 +1,5 @@
 import { Table, Relationship, Measure } from '../types/bi';
-import { validateDateTable } from '../engine/model/dateTable';
+import { validateDateTable } from '../lib/model/dateTable';
 
 export function generateCalendarTable(
   startDate = '2025-01-01',

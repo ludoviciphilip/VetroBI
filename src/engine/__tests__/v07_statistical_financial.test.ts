@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { DaxEngine } from '../daxEngine';
-import { InMemoryModelAccess } from '../model/modelAccess';
+import { InMemoryModelAccess } from '../../lib/model/modelAccess';
 import { createMockDataset } from './fixtures/mockDataset';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 import { generateQuickMeasure } from '../expr/quickMeasures';
 import { Table } from '../../types/bi';
 

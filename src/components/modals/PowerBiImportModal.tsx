@@ -21,9 +21,9 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { useBiStore } from '../../store/useBiStore';
 import { Filter, Measure, Page, Relationship, Table, Visual, VisualType } from '../../types/bi';
-import { CURRENT_ENGINE_VERSION } from '../../engine/migrations';
+import { CURRENT_ENGINE_VERSION } from '../../lib/migrations';
 import { drillConfigFromPbiMeta } from '../report/drill/pbiImport';
-import { conditionalFormatsFromPbiMeta } from '../../engine/conditionalFormat';
+import { conditionalFormatsFromPbiMeta } from '../../lib/conditionalFormat';
 
 interface PowerBiImportModalProps {
   isOpen: boolean;

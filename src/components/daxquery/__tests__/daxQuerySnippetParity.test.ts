@@ -14,9 +14,9 @@
  */
 import { describe, it, expect } from 'vitest';
 import { DaxEngine } from '../../../engine/daxEngine';
-import { InMemoryModelAccess } from '../../../engine/model/modelAccess';
-import { DAX_SNIPPETS } from '../../../engine/shared/intellisense';
-import { buildModelParts, resolveDaxSnippet } from '../../../engine/shared/snippetResolver';
+import { InMemoryModelAccess } from '../../../lib/model/modelAccess';
+import { DAX_SNIPPETS } from '../../../lib/intellisense';
+import { buildModelParts, resolveDaxSnippet } from '../../../lib/snippetResolver';
 import type { Table, Relationship, Measure } from '../../../types/bi';
 
 /** Same daily calendar generator used by `dax_corpus.test.ts`, for Ano. */

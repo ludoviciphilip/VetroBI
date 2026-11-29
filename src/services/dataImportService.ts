@@ -1,7 +1,7 @@
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import { Column, DataType } from '../types/bi';
-import { parseDate, parseNumber } from '../engine/shared/valueParser';
+import { parseDate, parseNumber } from '../lib/valueParser';
 
 /**
  * Converts Excel numeric serial date (e.g., 46113, 46114) or string date to ISO 'YYYY-MM-DD'

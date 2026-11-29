@@ -1,4 +1,4 @@
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 import {
   daxToBoolean,
   daxToNumber,
@@ -6,7 +6,7 @@ import {
   isBlank,
   DAX_BLANK,
 } from './types';
-import { parseDate } from '../shared/valueParser';
+import { parseDate } from '../../lib/valueParser';
 import { ALL_SCALAR_FUNCTIONS } from '../functions';
 
 function toDate(val: any): Date | null {

@@ -19,7 +19,7 @@ import {
   SUPPORTED_LANGUAGES,
   SUPPORTED_CURRENCIES,
   SupportedLanguage,
-} from '../../../i18n';
+} from '../../i18n';
 
 describe('i18n & Multi-Currency System', () => {
   beforeEach(() => {

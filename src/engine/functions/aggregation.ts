@@ -1,8 +1,8 @@
 import { FunctionDefinition } from '../expr/registry';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 import { DAX_BLANK, isBlank, daxToNumber } from '../expr/types';
 import { FilterContext } from '../model/filterContext';
-import { ModelAccess } from '../model/modelAccess';
+import { ModelAccess } from '../../lib/model/modelAccess';
 
 /**
  * Extracts column values from model respecting active FilterContext

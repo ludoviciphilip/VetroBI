@@ -24,7 +24,7 @@ import { useBiStore } from '../../store/useBiStore';
 import { VisualCard, SnapGuide } from './VisualCard';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
 import { useTranslation } from '../../i18n';
-import { getEffectiveCanvasSize } from '../../engine/shared/canvasPresets';
+import { getEffectiveCanvasSize } from '../../lib/canvasPresets';
 import { visiblePagesForPresentation } from './tooltipPage';
 
 export const ReportView: React.FC = () => {

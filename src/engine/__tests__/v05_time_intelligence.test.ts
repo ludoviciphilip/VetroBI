@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { Evaluator } from '../expr/evaluator';
 import { Table, Measure, Relationship } from '../../types/bi';
-import { ModelAccess } from '../model/modelAccess';
+import { ModelAccess } from '../../lib/model/modelAccess';
 import { FilterContext } from '../model/filterContext';
 import { isDaxTable, isBlank, DAX_BLANK } from '../expr/types';
-import { validateDateTable } from '../model/dateTable';
+import { validateDateTable } from '../../lib/model/dateTable';
 import { generateQuickMeasure } from '../expr/quickMeasures';
 import { DaxEngine } from '../daxEngine';
 

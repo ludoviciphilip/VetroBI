@@ -1,9 +1,9 @@
 import { Visual, Filter, Table, Measure } from '../../types/bi';
-import { ModelAccess } from '../model/modelAccess';
+import { ModelAccess } from '../../lib/model/modelAccess';
 import { FilterContext, filterContextFromUIFilters } from '../model/filterContext';
 import { RelationshipGraph } from '../model/relationships';
 import { DaxEngine } from '../daxEngine';
-import { parseNumber } from '../shared/valueParser';
+import { parseNumber } from '../../lib/valueParser';
 import { isBlank, DAX_BLANK } from '../expr/types';
 import { Evaluator } from '../expr/evaluator';
 import {
@@ -13,7 +13,7 @@ import {
   sortCategoryLabels,
   sortRows,
   VisualSortSpec,
-} from '../visualSort';
+} from '../../lib/visualSort';
 
 export interface VisualQueryResult {
   categories: string[];

@@ -4,7 +4,7 @@
 // filtra pela PARTE da data (via `datePartValue`), não pelo valor cru da coluna.
 import { describe, it, expect } from 'vitest';
 import { filterContextFromUIFilters } from '../filterContext';
-import { InMemoryModelAccess } from '../modelAccess';
+import { InMemoryModelAccess } from '../../../lib/model/modelAccess';
 import { Filter, Table } from '../../../types/bi';
 
 const fVendas: Table = {

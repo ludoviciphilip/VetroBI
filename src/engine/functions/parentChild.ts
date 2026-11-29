@@ -1,5 +1,5 @@
 import { FunctionDefinition } from '../expr/registry';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 import { DAX_BLANK, isBlank, daxToString, daxToNumber } from '../expr/types';
 
 export function computePathForRow(

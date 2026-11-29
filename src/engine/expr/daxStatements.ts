@@ -2,7 +2,7 @@ import { Token, TokenType } from './tokens';
 import { Lexer } from './lexer';
 import { Parser } from './parser';
 import { ASTNode } from './ast';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 
 export type DaxDefinitionKind =
   | 'MEASURE'

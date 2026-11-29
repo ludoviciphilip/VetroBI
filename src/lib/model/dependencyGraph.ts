@@ -1,5 +1,5 @@
 import { Table, Measure, Column, Visual, UserDefinedFunction } from '../../types/bi';
-import { Lexer } from '../expr/lexer';
+import { Lexer } from '../../engine/expr/lexer';
 
 export interface DependencyNode {
   id: string;

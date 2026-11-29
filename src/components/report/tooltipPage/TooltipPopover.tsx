@@ -1,8 +1,8 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Filter as BiFilter, Page } from '../../../types/bi';
-import type { DrillFilterSpec } from '../../../engine/drill';
-import { getEffectiveCanvasSize } from '../../../engine/shared/canvasPresets';
+import type { DrillFilterSpec } from '../../../lib/drill';
+import { getEffectiveCanvasSize } from '../../../lib/canvasPresets';
 import { computePopoverPosition } from './position';
 import { TooltipPageRenderer } from './TooltipPageRenderer';
 

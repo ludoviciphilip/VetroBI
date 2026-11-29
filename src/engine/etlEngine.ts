@@ -1,7 +1,7 @@
 import { Table, Column, PowerQueryStep } from '../types/bi';
 import { formatToDateIso } from '../services/dataImportService';
 import { PowerBiColumnEngine } from './powerBiColumnEngine';
-import { parseNumber, parseDate } from './shared/valueParser';
+import { parseNumber, parseDate } from '../lib/valueParser';
 
 export interface ColumnProfile {
   columnName: string;

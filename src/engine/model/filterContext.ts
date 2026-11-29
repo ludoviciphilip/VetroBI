@@ -1,9 +1,9 @@
 import { Filter } from '../../types/bi';
-import { ModelAccess } from './modelAccess';
+import { ModelAccess } from '../../lib/model/modelAccess';
 import { RelationshipGraph, RelationshipOverride } from './relationships';
-import { parseNumber, parseDate } from '../shared/valueParser';
+import { parseNumber, parseDate } from '../../lib/valueParser';
 import { DAX_BLANK, isBlank } from '../expr/types';
-import { datePartValue } from '../drill';
+import { datePartValue } from '../../lib/drill';
 
 export interface ColumnFilter {
   tableId: string;

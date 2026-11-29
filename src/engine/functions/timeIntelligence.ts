@@ -1,5 +1,5 @@
 import { FunctionDefinition } from '../expr/registry';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 import {
   isBlank,
   daxToNumber,
@@ -7,8 +7,8 @@ import {
   DaxTableValue,
   isDaxTable,
 } from '../expr/types';
-import { parseDate } from '../shared/valueParser';
-import { ModelAccess } from '../model/modelAccess';
+import { parseDate } from '../../lib/valueParser';
+import { ModelAccess } from '../../lib/model/modelAccess';
 import { FilterContext } from '../model/filterContext';
 
 /**

@@ -17,7 +17,7 @@ import { Table, Measure, Column } from '../../types/bi';
 import { FUNCTION_REGISTRY, getAllFunctionNames, POWER_BI_FUNCTIONS, FunctionDoc } from '../../engine/expr/registry';
 import { validateDax, DaxValidationResult } from '../../engine/expr/validator';
 import { PowerBiColumnEngine } from '../../engine/powerBiColumnEngine';
-import { UdfManager } from '../../engine/model/udfManager';
+import { UdfManager } from '../../lib/model/udfManager';
 
 export interface FormulaEditorProps {
   value: string;

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { evaluateExpression } from '../evaluator';
-import { DaxError } from '../../shared/errors';
+import { DaxError } from '../../../lib/errors';
 
 describe('V0.1 DAX Logical & Information Functions', () => {
   describe('Logical Functions & Short-Circuit Evaluation', () => {

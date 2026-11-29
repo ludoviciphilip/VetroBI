@@ -10,13 +10,13 @@
  *   contexto de filtro; nada é somado a partir das linhas filhas.
  */
 import { Filter, Table, Visual } from '../../../types/bi';
-import { ModelAccess } from '../../../engine/model/modelAccess';
+import { ModelAccess } from '../../../lib/model/modelAccess';
 import { FilterContext, filterContextFromUIFilters } from '../../../engine/model/filterContext';
 import { DaxEngine } from '../../../engine/daxEngine';
 import { normalizeNativeFilterValues } from '../blankMember';
 import { isBlank } from '../../../engine/expr/types';
-import { parseNumber } from '../../../engine/shared/valueParser';
-import { buildSortByLookup, sortPermutation } from '../../../engine/visualSort';
+import { parseNumber } from '../../../lib/valueParser';
+import { buildSortByLookup, sortPermutation } from '../../../lib/visualSort';
 import {
   COLLAPSED_MATRIX,
   DrillFilterSpec,
@@ -26,7 +26,7 @@ import {
   datePartValue,
   isMatrixPathExpanded,
   levelValueLabel,
-} from '../../../engine/drill';
+} from '../../../lib/drill';
 import type { NativeVisualQueryRequest, NativeVisualQueryResult, NativeMatrixNodeDto } from '../../../bridge/tauriBridge';
 
 export interface LevelQueryResult {

@@ -22,7 +22,7 @@
  *    human-readable `disabledReason` for the UI to show in a tooltip
  *    instead of silently inserting something broken.
  */
-import { Table, Measure, Column } from '../../types/bi';
+import { Table, Measure, Column } from '../types/bi';
 
 export interface ModelSnippetParts {
   factTable: Table | null;

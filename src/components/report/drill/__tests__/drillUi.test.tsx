@@ -48,7 +48,7 @@ import { useBiStore } from '../../../../store/useBiStore';
 import { globalDataEngine } from '../../../../engine/dataEngine';
 import { VisualCard } from '../../VisualCard';
 import { Measure, Table, Visual } from '../../../../types/bi';
-import { isDrillAll } from '../../../../engine/drill';
+import { isDrillAll } from '../../../../lib/drill';
 
 const pedidos: Table = {
   id: 'fp',

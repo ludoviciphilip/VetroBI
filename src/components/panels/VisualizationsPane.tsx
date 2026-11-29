@@ -31,7 +31,7 @@ import { SlicerSyncPanel } from '../report/slicer';
 import { ActionButtonBookmarkConfig } from '../report/bookmarks';
 import { PageTooltipSettings, TooltipCard } from '../report/tooltipPage';
 import { DrillLevelsEditor } from '../report/drill/DrillLevelsEditor';
-import { DRILLABLE_VISUAL_TYPES } from '../../engine/drill';
+import { DRILLABLE_VISUAL_TYPES } from '../../lib/drill';
 
 const visualTypes: { type: VisualType; label: string; icon: any }[] = [
   { type: 'column', label: 'Colunas', icon: BarChart },

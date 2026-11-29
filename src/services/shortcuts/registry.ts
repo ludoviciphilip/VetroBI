@@ -4,7 +4,7 @@
  */
 
 import { useBiStore } from '../../store/useBiStore';
-import { exportProjectToFile } from '../../engine/storage';
+import { exportProjectToFile } from '../../lib/storage';
 import { getTranslation } from '../../i18n';
 import { showShortcutToast } from './toastBus';
 import { emitShortcutAction } from './actionBus';

@@ -4,7 +4,7 @@ import { useBiStore } from '../../../store/useBiStore';
 import { globalDataEngine } from '../../../engine/dataEngine';
 import { queryVisualNative } from '../../../bridge/tauriBridge';
 import { useTranslation } from '../../../i18n';
-import { applyVisualSort, fieldMatches, VisualSortSpec } from '../../../engine/visualSort';
+import { applyVisualSort, fieldMatches, VisualSortSpec } from '../../../lib/visualSort';
 import {
   COLLAPSED_MATRIX,
   DRILLABLE_VISUAL_TYPES,
@@ -28,7 +28,7 @@ import {
   resolveDrillLevels,
   resolveMatrixColumnLevels,
   resolveMatrixRowLevels,
-} from '../../../engine/drill';
+} from '../../../lib/drill';
 import {
   baseNativeRequest,
   levelsFromNative,

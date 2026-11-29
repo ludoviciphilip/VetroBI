@@ -3,7 +3,7 @@ import { Sigma, CheckCircle2, AlertCircle, Sparkles, BookOpen, Trash2 } from 'lu
 import { useShallow } from 'zustand/react/shallow';
 import { useBiStore } from '../../store/useBiStore';
 import { DaxEngine } from '../../engine/daxEngine';
-import { validateDaxFormula, UnifiedDaxValidationResult } from '../../engine/nativeDax';
+import { validateDaxFormula, UnifiedDaxValidationResult } from '../../bridge/nativeDax';
 import { Measure } from '../../types/bi';
 import { formatValue, formatCurrency, formatPercent, formatNumber } from '../../engine/dataEngine';
 import { FormulaEditor } from '../shared/FormulaEditor';

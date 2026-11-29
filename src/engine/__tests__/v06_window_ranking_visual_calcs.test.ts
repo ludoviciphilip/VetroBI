@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { Evaluator } from '../expr/evaluator';
 import { Table, Measure, Relationship, Visual } from '../../types/bi';
-import { ModelAccess } from '../model/modelAccess';
+import { ModelAccess } from '../../lib/model/modelAccess';
 import { FilterContext } from '../model/filterContext';
 import { isBlank, DAX_BLANK, isDaxTable } from '../expr/types';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 import { QueryPlanner } from '../query/planner';
 
 // Mock ModelAccess for testing

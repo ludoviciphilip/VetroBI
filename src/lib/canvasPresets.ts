@@ -1,4 +1,4 @@
-import { CanvasSizeConfig, CanvasSizePreset, Page } from '../../types/bi';
+import { CanvasSizeConfig, CanvasSizePreset, Page } from '../types/bi';
 
 export const DEFAULT_CANVAS_WIDTH = 1240;
 export const DEFAULT_CANVAS_HEIGHT = 820;

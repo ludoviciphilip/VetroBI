@@ -1,18 +1,18 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { DaxEngine } from '../daxEngine';
-import { InMemoryModelAccess } from '../model/modelAccess';
+import { InMemoryModelAccess } from '../../lib/model/modelAccess';
 import { Table, Measure, UserDefinedFunction, Visual } from '../../types/bi';
 import { DaxQueryParser } from '../expr/daxStatements';
 import { DaxQueryExecutor } from '../query/daxQueryExecutor';
-import { UdfManager } from '../model/udfManager';
+import { UdfManager } from '../../lib/model/udfManager';
 import {
   extractFormulaDependencies,
   renameMeasureReferences,
   buildModelDependencyGraph,
   findDefinition,
-} from '../model/dependencyGraph';
-import { DaxError } from '../shared/errors';
-import { getSignatureHelpAtOffset, getDaxGuideUrl } from '../shared/intellisense';
+} from '../../lib/model/dependencyGraph';
+import { DaxError } from '../../lib/errors';
+import { getSignatureHelpAtOffset, getDaxGuideUrl } from '../../lib/intellisense';
 
 describe('V0.9 - DAX Statements, User Defined Functions (UDF), and Refactoring', () => {
   // Test Model

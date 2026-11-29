@@ -1,5 +1,5 @@
 import { Table, Column } from '../../types/bi';
-import { parseDate } from '../shared/valueParser';
+import { parseDate } from '../valueParser';
 
 export interface CalendarDiagnostics {
   isValid: boolean;

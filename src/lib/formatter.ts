@@ -1,4 +1,4 @@
-import { isBlank } from '../expr/types';
+import { isBlank } from '../engine/expr/types';
 
 export type SupportedLocale = 'pt-BR' | 'en-US' | 'es-ES';
 export type SupportedCurrency = 'BRL' | 'USD' | 'EUR';

@@ -15,7 +15,7 @@
  *   filtro (Rust: `build_filter_context`; TS: `FilterContext`), nunca no React.
  */
 import { DataType, VisualDataConfig } from '../types/bi';
-import { parseDate } from './shared/valueParser';
+import { parseDate } from './valueParser';
 
 export type DatePart = 'year' | 'quarter' | 'month' | 'day';
 export const DATE_PARTS: DatePart[] = ['year', 'quarter', 'month', 'day'];

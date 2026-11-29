@@ -1,7 +1,7 @@
 import { Table, Column } from '../../types/bi';
-import { ModelAccess } from './modelAccess';
+import { ModelAccess } from '../../lib/model/modelAccess';
 import { FilterContext } from './filterContext';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 
 export interface RowContext {
   tableId: string;

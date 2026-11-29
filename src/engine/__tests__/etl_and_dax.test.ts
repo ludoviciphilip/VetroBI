@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { EtlEngine } from '../etlEngine';
 import { DaxEngine } from '../daxEngine';
-import { InMemoryModelAccess } from '../model/modelAccess';
+import { InMemoryModelAccess } from '../../lib/model/modelAccess';
 import { Table, PowerQueryStep } from '../../types/bi';
 import { createMockDataset } from './fixtures/mockDataset';
 

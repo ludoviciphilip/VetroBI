@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { DAX_GUIDE_INDEX, TOTAL_DAX_GUIDE_FUNCTIONS } from '../daxGuideIndex';
 import { DAX_CATALOG_GENERATED, DAX_CONFORMANCE_SUMMARY } from '../daxCatalog.generated';
-import { FUNCTION_REGISTRY } from '../../expr/registry';
+import { FUNCTION_REGISTRY } from '../../../engine/expr/registry';
 
 describe('DAX Catalog Conformance and Freshness', () => {
   it('covers all functions from the canonical dax.guide index', () => {

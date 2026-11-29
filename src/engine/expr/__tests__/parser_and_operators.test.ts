@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { parseExpression } from '../parser';
 import { evaluateExpression } from '../evaluator';
-import { DaxError } from '../../shared/errors';
+import { DaxError } from '../../../lib/errors';
 
 describe('V0.1 DAX Pratt Parser & Operator Precedence', () => {
   it('correctly evaluates power operator (^) with higher precedence than multiplication and right-associativity', () => {

@@ -1,8 +1,8 @@
 import { Table, Measure, Filter, RlsRole, CalculationGroup, UserDefinedFunction, Visual, DaxQueryExecutionResult } from '../types/bi';
-import { ModelAccess, InMemoryModelAccess } from './model/modelAccess';
+import { ModelAccess, InMemoryModelAccess } from '../lib/model/modelAccess';
 import { FilterContext, filterContextFromUIFilters } from './model/filterContext';
-import { parseNumber } from './shared/valueParser';
-import { DaxError } from './shared/errors';
+import { parseNumber } from '../lib/valueParser';
+import { DaxError } from '../lib/errors';
 import { validateDax } from './expr/validator';
 import type { DaxValidationResult } from './expr/validator';
 import { generateQuickMeasure } from './expr/quickMeasures';
@@ -10,8 +10,8 @@ import type { QuickMeasureType, QuickMeasureResult } from './expr/quickMeasures'
 import { evaluateExpression, Evaluator } from './expr/evaluator';
 import { isBlank, DAX_BLANK } from './expr/types';
 import { DaxQueryExecutor, DaxQueryExecutionOptions } from './query/daxQueryExecutor';
-import { UdfManager } from './model/udfManager';
-import { renameMeasureReferences } from './model/dependencyGraph';
+import { UdfManager } from '../lib/model/udfManager';
+import { renameMeasureReferences } from '../lib/model/dependencyGraph';
 
 export type { DaxValidationResult, QuickMeasureType, QuickMeasureResult, DaxQueryExecutionOptions };
 

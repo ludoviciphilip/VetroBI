@@ -1,7 +1,7 @@
 import { FunctionDefinition } from '../expr/registry';
 import { daxToNumber, daxToString, isBlank, DAX_BLANK } from '../expr/types';
-import { DaxError } from '../shared/errors';
-import { formatValue } from '../shared/formatter';
+import { DaxError } from '../../lib/errors';
+import { formatValue } from '../../lib/formatter';
 
 function wildcardToRegExp(pattern: string): RegExp {
   let regexStr = '^';

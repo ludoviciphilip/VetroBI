@@ -16,7 +16,7 @@ import { askData, summarize, daxAssist } from '../../services/aiClient';
 import { shouldPromptPrivacyConsent, hasConfiguredApiKey } from '../../services/aiConfig';
 import { buildSafeSchema } from '../../services/aiSchema';
 import { AiPrivacyModal } from './AiPrivacyModal';
-import { evaluateMeasureDax } from '../../engine/nativeDax';
+import { evaluateMeasureDax } from '../../bridge/nativeDax';
 
 export const AiAssistantModal: React.FC = () => {
   const {

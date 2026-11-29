@@ -24,13 +24,13 @@ import { useBiStore } from '../../store/useBiStore';
 import { DaxEngine } from '../../engine/daxEngine';
 import { globalDataEngine } from '../../engine/dataEngine';
 import { DaxQueryExecutionResult, DaxQueryTab, DaxQueryHistoryItem } from '../../types/bi';
-import { DAX_SNIPPETS, getSignatureHelpAtOffset, getDaxGuideUrl } from '../../engine/shared/intellisense';
-import { buildModelParts, resolveDaxSnippet } from '../../engine/shared/snippetResolver';
+import { DAX_SNIPPETS, getSignatureHelpAtOffset, getDaxGuideUrl } from '../../lib/intellisense';
+import { buildModelParts, resolveDaxSnippet } from '../../lib/snippetResolver';
 import { UdfLibraryModal } from './UdfLibraryModal';
 import { DependencyGraphModal } from './DependencyGraphModal';
 import { DaxAiAssistantModal } from './DaxAiAssistantModal';
 import { DaxImportModal } from './DaxImportModal';
-import { formatNumber, formatValue, getGlobalLocale } from '../../engine/shared/formatter';
+import { formatNumber, formatValue, getGlobalLocale } from '../../lib/formatter';
 import { daxQueryExecuteNative, isTauriRuntime, NativeDaxQueryResultSet, NativeDaxQueryColumn } from '../../bridge/tauriBridge';
 
 export const DaxQueryView: React.FC = () => {

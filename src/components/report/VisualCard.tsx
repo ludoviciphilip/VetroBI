@@ -29,8 +29,8 @@ import { isTauriRuntime, queryVisualNative, queryTableNative, queryScatterNative
 import { ErrorBoundary } from '../shared/ErrorBoundary';
 import { VisualCalculationModal } from '../modals/VisualCalculationModal';
 import { useTranslation } from '../../i18n';
-import { getEffectiveCanvasSize } from '../../engine/shared/canvasPresets';
-import { applyVisualSort, fieldMatches, sortCategoryLabels } from '../../engine/visualSort';
+import { getEffectiveCanvasSize } from '../../lib/canvasPresets';
+import { applyVisualSort, fieldMatches, sortCategoryLabels } from '../../lib/visualSort';
 import { VisualSortMenu } from './VisualSortMenu';
 import { SlicerBody } from './slicer';
 import {
@@ -51,7 +51,7 @@ import {
 import { resolveTooltipPage, buildTemporaryFilters, useTooltipHover, TooltipPopover } from './tooltipPage';
 import { useVisualDrill } from './drill';
 import { toNativeFilters } from './drill/engineQuery';
-import type { DrillFilterSpec } from '../../engine/drill';
+import type { DrillFilterSpec } from '../../lib/drill';
 
 export interface SnapGuide {
   orientation: 'v' | 'h';

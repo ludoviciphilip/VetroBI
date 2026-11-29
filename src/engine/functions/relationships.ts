@@ -1,7 +1,7 @@
 import { FunctionDefinition } from '../expr/registry';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 import { DAX_BLANK } from '../expr/types';
-import { ModelAccess } from '../model/modelAccess';
+import { ModelAccess } from '../../lib/model/modelAccess';
 import { RelationshipGraph } from '../model/relationships';
 
 export const RELATIONSHIP_FUNCTIONS: Record<string, FunctionDefinition> = {

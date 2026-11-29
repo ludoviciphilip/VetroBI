@@ -12,14 +12,14 @@
  * lista completa do que ainda chama o motor TS neste território.
  */
 import { Table, Measure } from '../types/bi';
-import { DaxEngine } from './daxEngine';
-import type { DaxValidationResult } from './expr/validator';
+import { DaxEngine } from '../engine/daxEngine';
+import type { DaxValidationResult } from '../engine/expr/validator';
 import {
   isTauriRuntime,
   daxValidateNative,
   NativeDaxValidateContext,
   NativeDaxDiagnostic,
-} from '../bridge/tauriBridge';
+} from './tauriBridge';
 
 export interface UnifiedDaxValidationResult extends DaxValidationResult {
   /** Posição (1-based) do primeiro diagnóstico, quando disponível (motor nativo). */
@@ -44,7 +44,7 @@ export interface UnifiedDaxValidationResult extends DaxValidationResult {
 export async function evaluateMeasureDax(formula: string, tables: Table[], measures: Measure[]): Promise<any> {
   if (!isTauriRuntime()) {
     // Fallback TS: somente modo navegador sem Tauri.
-    return DaxEngine.evaluateWithContext(formula, (await import('./dataEngine')).globalDataEngine);
+    return DaxEngine.evaluateWithContext(formula, (await import('../engine/dataEngine')).globalDataEngine);
   }
   const native = await daxValidateNative(formula, 'measure');
   if (!native.ok) {

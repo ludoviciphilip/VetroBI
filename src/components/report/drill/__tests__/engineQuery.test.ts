@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { InMemoryModelAccess } from '../../../../engine/model/modelAccess';
+import { InMemoryModelAccess } from '../../../../lib/model/modelAccess';
 import { Filter, Measure, Table, Visual } from '../../../../types/bi';
 import { queryLevelsTs, queryMatrixTs, MatrixNode } from '../engineQuery';
-import { DrillLevel, COLLAPSED_MATRIX, expandAllMatrix, toggleMatrixPath } from '../../../../engine/drill';
+import { DrillLevel, COLLAPSED_MATRIX, expandAllMatrix, toggleMatrixPath } from '../../../../lib/drill';
 
 // Mesmas fixtures dos testes Rust (src-tauri/src/dax/tests_drill.rs); valores derivados à mão.
 const stores: Table = {

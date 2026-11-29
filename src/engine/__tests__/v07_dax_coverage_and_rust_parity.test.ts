@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { DaxEngine } from '../daxEngine';
-import { InMemoryModelAccess } from '../model/modelAccess';
-import { DAX_CONFORMANCE_SUMMARY } from '../compliance/daxCatalog.generated';
+import { InMemoryModelAccess } from '../../lib/model/modelAccess';
+import { DAX_CONFORMANCE_SUMMARY } from '../../lib/compliance/daxCatalog.generated';
 import { getSampleDatasets } from '../../data/sampleDatasets';
 
 describe('v0.7.0 DAX Coverage & Expanded Functions', () => {

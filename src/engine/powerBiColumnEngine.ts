@@ -1,6 +1,6 @@
 import { Column } from '../types/bi';
 import { evaluateExpression } from './expr/evaluator';
-import { DaxError } from './shared/errors';
+import { DaxError } from '../lib/errors';
 export type { FunctionDoc } from './expr/registry';
 export {
   POWER_BI_FUNCTIONS,

@@ -1,5 +1,5 @@
 import { Table, Relationship, Measure, Filter } from '../../types/bi';
-import { filterContextFromUIFilters } from './filterContext';
+import { filterContextFromUIFilters } from '../../engine/model/filterContext';
 
 /**
  * Decoupled data model access interface for DAX and analytical query engines.

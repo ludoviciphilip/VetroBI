@@ -9,7 +9,7 @@ import {
   BinaryOperator,
   NodeLocation,
 } from './ast';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 
 enum Precedence {
   Lowest = 0,

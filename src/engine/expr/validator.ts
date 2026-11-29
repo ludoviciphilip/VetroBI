@@ -2,7 +2,7 @@ import { ASTNode } from './ast';
 import { parseExpression } from './parser';
 import { lookupFunction, getAllFunctionNames } from './registry';
 import { Table, Measure } from '../../types/bi';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 
 export interface DaxValidationResult {
   isValid: boolean;

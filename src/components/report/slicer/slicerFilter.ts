@@ -1,5 +1,5 @@
 import { Page, Table, Visual, VisualDataConfig } from '../../../types/bi';
-import { resolveRelativeDate } from '../../../engine/relativeDate';
+import { resolveRelativeDate } from '../../../lib/relativeDate';
 
 export type SlicerFilterValue = {
   tableId: string;

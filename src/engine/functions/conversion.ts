@@ -1,7 +1,7 @@
 import { FunctionDefinition } from '../expr/registry';
 import { daxToBoolean, daxToNumber, daxToString, isBlank, DAX_BLANK } from '../expr/types';
-import { DaxError } from '../shared/errors';
-import { parseDate } from '../shared/valueParser';
+import { DaxError } from '../../lib/errors';
+import { parseDate } from '../../lib/valueParser';
 
 export const CONVERSION_FUNCTIONS: Record<string, FunctionDefinition> = {
   CONVERT: {

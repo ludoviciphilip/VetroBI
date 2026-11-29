@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { X, Network, Search, Layers, Table as TableIcon, FileCode, ArrowRight, CornerDownRight } from 'lucide-react';
 import { useBiStore } from '../../store/useBiStore';
-import { buildModelDependencyGraph, DependencyNode } from '../../engine/model/dependencyGraph';
+import { buildModelDependencyGraph, DependencyNode } from '../../lib/model/dependencyGraph';
 
 interface DependencyGraphModalProps {
   isOpen: boolean;

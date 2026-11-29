@@ -1,6 +1,6 @@
-import { ALL_SCALAR_FUNCTIONS } from '../functions';
-import { Table, Measure, UserDefinedFunction, DaxSnippet } from '../../types/bi';
-import { UdfManager } from '../model/udfManager';
+import { ALL_SCALAR_FUNCTIONS } from '../engine/functions';
+import { Table, Measure, UserDefinedFunction, DaxSnippet } from '../types/bi';
+import { UdfManager } from './model/udfManager';
 import { buildModelParts, resolveDaxSnippet } from './snippetResolver';
 
 export interface CompletionItem {

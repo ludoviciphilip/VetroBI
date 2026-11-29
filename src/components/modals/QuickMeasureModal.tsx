@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Zap, CheckCircle2, AlertCircle, Code, Calendar, HelpCircle } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBiStore } from '../../store/useBiStore';
-import { validateDaxFormula } from '../../engine/nativeDax';
+import { validateDaxFormula } from '../../bridge/nativeDax';
 import { Measure } from '../../types/bi';
 import { QuickMeasureType, generateQuickMeasure } from '../../engine/expr/quickMeasures';
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { useBiStore } from '../useBiStore';
-import { migrateProjectState } from '../../engine/migrations';
+import { migrateProjectState } from '../../lib/migrations';
 
 describe('visual sort persistence (.insight round-trip)', () => {
   it('sortField/sortOrder survive save -> .insight JSON -> load', () => {

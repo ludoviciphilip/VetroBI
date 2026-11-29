@@ -41,13 +41,13 @@ import {
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBiStore } from '../../store/useBiStore';
-import { exportProjectToFile } from '../../engine/storage';
+import { exportProjectToFile } from '../../lib/storage';
 import { useTranslation } from '../../i18n';
-import { getEffectiveCanvasSize } from '../../engine/shared/canvasPresets';
+import { getEffectiveCanvasSize } from '../../lib/canvasPresets';
 import { subscribeShortcutAction, getShortcutHint } from '../../services/shortcuts/registry';
 import { PowerBiImportModal } from '../modals/PowerBiImportModal';
 import { etlToM } from '../../services/etl/etlClient';
-import { conditionalFormatsToExportPayload } from '../../engine/conditionalFormat';
+import { conditionalFormatsToExportPayload } from '../../lib/conditionalFormat';
 import {
   isTauriRuntime,
   pickFolderDialog,

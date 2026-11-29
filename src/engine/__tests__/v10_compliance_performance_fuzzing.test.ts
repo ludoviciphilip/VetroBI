@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { DAX_CATALOG, getDaxCatalogStats } from '../compliance/daxCatalog';
+import { DAX_CATALOG, getDaxCatalogStats } from '../../lib/compliance/daxCatalog';
 import { BitSet } from '../perf/experimental/bitSet';
 import { NumericColumnBuffer } from '../perf/experimental/typedColumnBuffers';
 import { DaxLruCache, hashFilterContext, globalDaxLruCache } from '../perf/lruCache';
@@ -8,9 +8,9 @@ import { PerformanceAnalyzer } from '../perf/experimental/perfAnalyzer';
 import { DaxEngine } from '../daxEngine';
 import { Evaluator } from '../expr/evaluator';
 import { FilterContext } from '../model/filterContext';
-import { InMemoryModelAccess } from '../model/modelAccess';
+import { InMemoryModelAccess } from '../../lib/model/modelAccess';
 import { DAX_BLANK } from '../expr/types';
-import { DaxError } from '../shared/errors';
+import { DaxError } from '../../lib/errors';
 import { Table, Measure } from '../../types/bi';
 
 describe('V1.0 - DAX Compliance, High Performance & Fuzzing Suite', () => {
