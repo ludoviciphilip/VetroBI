@@ -1,16 +1,19 @@
 # Corpus de conformidade DAX
 
-Casos DAX com **resultado esperado conhecido**, executados nos dois motores:
+Casos DAX com **resultado esperado conhecido**, executados no motor Rust:
 
 | Motor | Harness | Comando |
 | :--- | :--- | :--- |
-| TypeScript (legado, InsightHub) | `src/engine/__tests__/dax_corpus.test.ts` | `pnpm vitest run dax_corpus` |
-| Rust (principal) | `src-tauri/tests/dax_corpus.rs` | `cargo test --test dax_corpus -- --nocapture` |
+| Rust (único, desde a v0.12) | `src-tauri/tests/dax_corpus.rs` | `cargo test --test dax_corpus -- --nocapture` |
 
-Cada execução grava `.report-ts.json` / `.report-rust.json` (ignorados pelo git) e
-`node scripts/dax-conformance-report.mjs` junta os dois em `docs/DAX_CONFORMANCE.md`.
+Cada execução grava `.report-rust.json` (ignorado pelo git) e
+`node scripts/dax-conformance-report.mjs` converte em `docs/DAX_CONFORMANCE.md`.
 **Esse é o número de conformidade que vale**: casos com resultado conferido, não
 entradas marcadas como "complete" no catálogo.
+
+> Até a v0.11 havia um segundo harness em TypeScript (motor legado, removido
+> na v0.12 Rodada 2) rodando os mesmos casos para comparação. Os casos e o
+> formato abaixo não mudaram — só o motor TS saiu.
 
 ## Catraca (`baseline.json`)
 
@@ -18,12 +21,8 @@ entradas marcadas como "complete" no catálogo.
 deles **regredir**. Quando um caso novo passar, registre-o:
 
 ```bash
-UPDATE_DAX_BASELINE=1 pnpm vitest run dax_corpus
 (cd src-tauri && UPDATE_DAX_BASELINE=1 cargo test --test dax_corpus)
 ```
-
-Migrar uma função para Rust = fazer os casos dela passarem em `rust` e
-atualizar a baseline no mesmo commit.
 
 ## Formato
 
