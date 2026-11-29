@@ -26,7 +26,7 @@ import {
   CanvasSizeConfig,
 } from '../types/bi';
 import { EtlQuery, EtlStep, EtlSource } from '../types/etl';
-import { etlApply, etlFromM, etlLoadRaw, setBrowserRawProvider } from '../services/etl/etlClient';
+import { etlApply, etlFromM, etlLoadRaw } from '../services/etl/etlClient';
 import { uniqueStepName, dedupeImportedSteps } from '../services/etl/stepNaming';
 import {
   buildSlicerFilterValue,
@@ -3653,18 +3653,4 @@ if (typeof window !== 'undefined') {
       useBiStore.setState({ isDarkMode: isSystemDark });
     }
   });
-
-  // Expõe as tabelas atuais do modelo ao fallback de ETL do navegador
-  // (usado quando o app não roda dentro do Tauri).
-  setBrowserRawProvider((name) => {
-    const table = useBiStore
-      .getState()
-      .tables.find(t => t.originalName === name || t.name === name || t.id === name);
-    if (!table) return undefined;
-    return {
-      columns: table.columns.map(c => ({ name: c.name, type: c.dataType })),
-      rows: table.rows,
-    };
-  });
 }
-

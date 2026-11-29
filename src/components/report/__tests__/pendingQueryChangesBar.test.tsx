@@ -14,6 +14,24 @@ vi.mock('echarts-for-react', () => ({ default: () => <div data-testid="echarts" 
     disconnect() {}
   };
 
+// v0.12 Rodada 2 (passo final): etlApply agora exige o Tauri de verdade
+// (saiu o motor ETL de fallback do navegador) — mocka igual aos demais
+// testes de store (`applyAllDirtyQueries.test.ts`), simulando o filtro
+// `Categoria == 'A'` que o teste aplica.
+vi.mock('../../../services/etl/etlClient', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../services/etl/etlClient')>();
+  return {
+    ...actual,
+    etlApply: async () => ({
+      tableName: 'Vendas',
+      columns: [{ name: 'Categoria', originalName: 'Categoria', dataType: 'text' }],
+      rows: [{ Categoria: 'A' }],
+      totalRows: 1,
+      truncated: false,
+    }),
+  };
+});
+
 import { useBiStore } from '../../../store/useBiStore';
 import { ReportView } from '../ReportView';
 import { Table } from '../../../types/bi';

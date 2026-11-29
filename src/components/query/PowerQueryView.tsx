@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Filter as FilterIcon } from 'lucide-react';
 import { useBiStore } from '../../store/useBiStore';
 import { EtlStep, EtlPreviewResult, Cond, DistributiveOmit, EtlType } from '../../types/etl';
-import { etlPreview, etlToM, etlFromM, etlStepM, etlLoadRaw, ETL_BROWSER_FALLBACK_NOTICE } from '../../services/etl/etlClient';
+import { etlPreview, etlToM, etlFromM, etlStepM, etlLoadRaw } from '../../services/etl/etlClient';
 import { editStepFormula, FormulaBarEditError } from '../../services/etl/formulaBarEdit';
 import { isTauriRuntime, pickDataFile } from '../../bridge/tauriBridge';
 import { ColumnTypeIcon, etlTypeFromDuckType } from './ColumnTypeIcon';
@@ -496,11 +496,6 @@ export const PowerQueryView: React.FC = () => {
         </div>
       )}
 
-      {!isTauriRuntime() && (
-        <div className="px-3 py-1 bg-amber-50 dark:bg-amber-900/30 text-amber-800 dark:text-amber-200 text-[11px] border-b border-amber-200 dark:border-amber-800">
-          {ETL_BROWSER_FALLBACK_NOTICE}
-        </div>
-      )}
 
       {applyError && (
         <div

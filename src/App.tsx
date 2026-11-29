@@ -31,6 +31,7 @@ import { AiSettingsModal } from './components/modals/AiSettingsModal';
 import { CanvasSizeModal } from './components/modals/CanvasSizeModal';
 import { UpdateModal } from './components/modals/UpdateModal';
 import { WelcomeScreen } from './components/welcome/WelcomeScreen';
+import { DesktopOnlyScreen } from './components/welcome/DesktopOnlyScreen';
 import { ErrorBoundary } from './components/shared/ErrorBoundary';
 import { ShortcutToast } from './components/shared/ShortcutToast';
 import { KeyboardShortcutsModal } from './components/modals/KeyboardShortcutsModal';
@@ -40,6 +41,10 @@ import { APP_VERSION } from './version';
 import { useUiPrefs } from './store/useUiPrefs';
 
 export default function App() {
+  if (!isTauriRuntime()) {
+    return <DesktopOnlyScreen />;
+  }
+
   const activeView = useBiStore(s => s.activeView);
   const showWelcomeScreen = useBiStore(s => s.showWelcomeScreen);
   const isPresentationMode = useBiStore(s => s.isPresentationMode);
