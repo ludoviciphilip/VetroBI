@@ -155,6 +155,12 @@ export function sortRows<T extends Record<string, any>>(
 export interface CategorySeriesData {
   categories: string[];
   series: { name: string; data: (number | null)[] }[];
+  /** v0.12 blank-protocol: chave TIPADA de cada categoria (alinhado 1:1 com
+   * `categories`), quando disponível. Permutada/filtrada em paralelo com
+   * `categories`/`series` por `applyVisualSort` — nunca RE-derivada do
+   * rótulo, para que o membro em branco (`key === null`) continue
+   * identificável pela chave depois de ordenar/limitar. */
+  categoryKeys?: unknown[][];
 }
 
 export interface VisualSortSpec {
@@ -245,6 +251,7 @@ export function applyVisualSort<T extends CategorySeriesData>(data: T, spec: Vis
     ...workingData,
     categories: perm.map(i => categories[i]),
     series: series.map(s => ({ ...s, data: perm.map(i => s.data[i]) })),
+    categoryKeys: data.categoryKeys ? perm.map(i => data.categoryKeys![i]) : undefined,
   };
 }
 
@@ -285,6 +292,24 @@ export function sortCategoryLabels(
 ): string[] {
   const perm = sortPermutation(labels, l => (sortKeys && sortKeys.has(l) ? sortKeys.get(l) : l), dir);
   return perm.map(i => labels[i]);
+}
+
+/** Same sort as `sortCategoryLabels`, but also permutes a parallel
+ * `categoryKeys` array (one typed key per label, v0.12 blank-protocol) so
+ * the segmentador keeps knowing which sorted item is the BLANK member
+ * (`key === null`) by KEY, never by re-matching the (possibly re-ordered)
+ * label text. */
+export function sortCategoryLabelsWithKeys(
+  labels: readonly string[],
+  categoryKeys: readonly unknown[][] | undefined,
+  dir: SortDirection = 'asc',
+  sortKeys?: Map<string, unknown>
+): { labels: string[]; categoryKeys?: unknown[][] } {
+  const perm = sortPermutation(labels, l => (sortKeys && sortKeys.has(l) ? sortKeys.get(l) : l), dir);
+  return {
+    labels: perm.map(i => labels[i]),
+    categoryKeys: categoryKeys ? perm.map(i => categoryKeys[i]) : undefined,
+  };
 }
 
 // ---------------------------------------------------------------------------

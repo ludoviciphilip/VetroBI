@@ -30,7 +30,7 @@ import { ErrorBoundary } from '../shared/ErrorBoundary';
 import { VisualCalculationModal } from '../modals/VisualCalculationModal';
 import { useTranslation } from '../../i18n';
 import { getEffectiveCanvasSize } from '../../lib/canvasPresets';
-import { applyVisualSort, buildVisualSortSpec, fieldMatches, sortCategoryLabels } from '../../lib/visualSort';
+import { applyVisualSort, buildVisualSortSpec, fieldMatches, sortCategoryLabelsWithKeys, CategorySeriesData } from '../../lib/visualSort';
 import { VisualSortMenu } from './VisualSortMenu';
 import { SlicerBody } from './slicer';
 import {
@@ -45,6 +45,9 @@ import { getFieldFormat, cellStyleFromFormat, buildBarSeriesData, resolverFromRo
 import { FormattedCell } from './conditionalFormat/FormattedCell';
 import {
   NO_DATA_PLACEHOLDER,
+  isBlankKey,
+  labelForKey,
+  filterValueForKey,
   displayCategoryLabel,
   filterValueForCategoryLabel,
 } from './blankMember';
@@ -714,17 +717,25 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
     if (supportsNativeRustQuery && asyncNativeResult) {
       // The native engine returns categories unsorted and without TopN; apply the
       // exact same shared sort (+ limit after sort) as the JS QueryPlanner.
-      let nativeData = { categories: asyncNativeResult.categories, series: asyncNativeResult.series };
+      // v0.12 blank-protocol: `categoryKeys` (typed, `null` = membro em
+      // branco) is carried through sort/limit IN LOCKSTEP with
+      // `categories`/`series` (same permutation, never re-derived from the
+      // label), so every consumer below can keep deciding "em branco" by
+      // KEY instead of by matching the rendered text.
+      let nativeData: CategorySeriesData = {
+        categories: asyncNativeResult.categories,
+        series: asyncNativeResult.series,
+        categoryKeys: asyncNativeResult.categoryKeys,
+      };
       if (visual.type === 'slicer') {
         const slicerSpec = buildVisualSortSpec(visual, tables, measures);
-        nativeData = {
-          ...nativeData,
-          categories: sortCategoryLabels(
-            nativeData.categories,
-            visual.dataConfig.sortOrder === 'desc' ? 'desc' : 'asc',
-            slicerSpec?.categorySortKeys
-          ),
-        };
+        const sorted = sortCategoryLabelsWithKeys(
+          nativeData.categories,
+          nativeData.categoryKeys,
+          visual.dataConfig.sortOrder === 'desc' ? 'desc' : 'asc',
+          slicerSpec?.categorySortKeys
+        );
+        nativeData = { ...nativeData, categories: sorted.labels, categoryKeys: sorted.categoryKeys };
       } else if (sortMenuKind(visual) === 'fields' && visual.dataConfig.xAxisField) {
         const spec = buildVisualSortSpec(visual, tables, measures);
         if (spec) nativeData = applyVisualSort(nativeData, spec);
@@ -732,6 +743,8 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
       return {
         categories: nativeData.categories,
         series: nativeData.series,
+        categoryKeys: nativeData.categoryKeys,
+        legendKeys: asyncNativeResult.legendKeys,
         summaryValue: asyncNativeResult.summaryValue ?? undefined,
         queryTimeMs: asyncNativeResult.queryTimeMs,
         rawRows,
@@ -784,21 +797,26 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
     if (!params) return;
     if (drill.handlePointClick(params)) return;
     const catName = params.name || params.data?.name;
-    // v0.12 (membro em branco): o placeholder interno de "sem dados" nunca
-    // filtra nada; o membro em branco ("Sem dados", sentinela do motor)
-    // agora filtra de verdade, com `null` (BLANK real) em vez da string —
-    // ver `blankMember.ts` para a ressalva de ambiguidade com uma string
-    // real "Sem dados" nos dados.
-    if (catName === NO_DATA_PLACEHOLDER) return;
+    // v0.12 blank-protocol: decide "em branco" pela CHAVE TIPADA
+    // (`categoryKeys[dataIndex]`, `null` = membro em branco), nunca pelo
+    // TEXTO do rótulo — uma categoria real chamada "Sem dados" tem uma
+    // chave própria (ela mesma), não `null`, e filtra normalmente. Sem
+    // chave disponível (resposta antiga/caminho sem chave), cai no texto
+    // bruto (`catName`), NUNCA tratado como em branco.
+    const catKey: unknown = Array.isArray(params.dataIndex)
+      ? undefined
+      : (queryResult as { categoryKeys?: unknown[][] }).categoryKeys?.[params.dataIndex]?.[0];
+    const placeholderCandidate = catKey === undefined ? catName : undefined;
+    if (placeholderCandidate === NO_DATA_PLACEHOLDER) return;
     if (catName && visual.dataConfig.xAxisField) {
-      const filterValue = filterValueForCategoryLabel(catName);
+      const filterValue = catKey !== undefined ? filterValueForKey(catName, catKey) : filterValueForCategoryLabel(catName);
       setCrossFilter(visual.dataConfig.tableId, visual.dataConfig.xAxisField, filterValue);
       setDrillPop({
         field: visual.dataConfig.xAxisField,
         value: filterValue,
       });
     }
-  }, [visual.dataConfig.tableId, visual.dataConfig.xAxisField, setCrossFilter, drill.handlePointClick]);
+  }, [visual.dataConfig.tableId, visual.dataConfig.xAxisField, setCrossFilter, drill.handlePointClick, queryResult]);
 
   // Report Page Tooltip (v0.10 Rodada 2, frente F): resolve a página de dica
   // (Padrão/Página do relatório/Automático) e, no hover, abre um popover com
@@ -890,10 +908,19 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
       '#f59e0b', '#3b82f6', '#10b981', '#8b5cf6', '#ec4899', '#06b6d4', '#64748b'
     ];
 
-    // v0.12 (membro em branco): eixo de categoria — troca o sentinela do
-    // motor ("Sem dados") pela tradução ativa, sem alterar `categories`
+    // v0.12 blank-protocol: eixo de categoria — decide "em branco" pela
+    // CHAVE tipada (`queryResult.categoryKeys[idx]`, `null` = membro em
+    // branco) quando disponível (índice do ECharts = índice em
+    // `categories`/`categoryKeys`, sempre a mesma permutação — ver o
+    // `useMemo` de `queryResult`); sem chave (resposta antiga/caminho sem
+    // chave), cai no texto (sinal fraco, nunca confunde um dado real com o
+    // membro em branco quando a chave existe). `categories` nunca muda
     // (usada intacta para clique/filtro/ordenação).
-    const axisCategoryLabel = (val: string) => displayCategoryLabel(val, t.matrix.blank);
+    const categoryKeysForAxis = (queryResult as { categoryKeys?: unknown[][] }).categoryKeys;
+    const axisCategoryLabel = (val: string, idx?: number) => {
+      const key = idx !== undefined ? categoryKeysForAxis?.[idx]?.[0] : undefined;
+      return key !== undefined ? labelForKey(val, key, t.matrix.blank) : displayCategoryLabel(val, t.matrix.blank);
+    };
 
     const isYCurrency = isCurrencyField(visual.dataConfig.yAxisFields?.[0] || '');
 
@@ -933,7 +960,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
             axisPointer: { type: 'shadow' },
             formatter: (params: any[]) => {
               if (!params || !params[0]) return '';
-              const cat = displayCategoryLabel(params[0].name, t.matrix.blank);
+              const cat = axisCategoryLabel(params[0].name, params[0].dataIndex);
               let html = `<div style="font-weight:600;color:${tooltipTitleColor};margin-bottom:4px;">${cat}</div>`;
               params.forEach(p => {
                 const formattedVal = isYCurrency || isCurrencyField(p.seriesName) ? formatCurrency(p.value) : formatNumber(p.value);
@@ -996,7 +1023,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
             axisPointer: { type: 'shadow' },
             formatter: (params: any[]) => {
               if (!params || !params[0]) return '';
-              const cat = displayCategoryLabel(params[0].name, t.matrix.blank);
+              const cat = axisCategoryLabel(params[0].name, params[0].dataIndex);
               let html = `<div class="font-semibold mb-1" style="color:${tooltipTitleColor}">${cat}</div>`;
               params.forEach(p => {
                 const formattedVal = isYCurrency || isCurrencyField(p.seriesName) ? formatCurrency(p.value) : formatNumber(p.value);
@@ -1051,7 +1078,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
             trigger: 'axis',
             formatter: (params: any[]) => {
               if (!params || !params[0]) return '';
-              const cat = displayCategoryLabel(params[0].name, t.matrix.blank);
+              const cat = axisCategoryLabel(params[0].name, params[0].dataIndex);
               let html = `<div class="font-semibold mb-1" style="color:${tooltipTitleColor}">${cat}</div>`;
               params.forEach(p => {
                  const formattedVal = isYCurrency || isCurrencyField(p.seriesName) ? formatCurrency(p.value) : formatNumber(p.value);
@@ -2021,7 +2048,13 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
                     </button>
                   )}
                 </div>
-                <SlicerBody visual={visual} table={targetTableObj} column={slicerColumn} categories={queryResult.categories} />
+                <SlicerBody
+                  visual={visual}
+                  table={targetTableObj}
+                  column={slicerColumn}
+                  categories={queryResult.categories}
+                  categoryKeys={(queryResult as { categoryKeys?: unknown[][] }).categoryKeys}
+                />
               </div>
             );
           })()
