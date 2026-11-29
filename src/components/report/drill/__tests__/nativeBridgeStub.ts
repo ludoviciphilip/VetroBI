@@ -24,6 +24,8 @@ import type {
   NativeVisualQueryRequest,
   NativeVisualQueryResult,
   NativeMatrixNodeDto,
+  NativeTableQueryRequest,
+  NativeTableQueryResult,
 } from '../../../../bridge/tauriBridge';
 
 interface DrillLevelLike {
@@ -236,7 +238,7 @@ function queryLevels(
         continue;
       }
       const vals = series.values(cc);
-      if (vals.every(v => v === null)) continue;
+      if (vals.length > 0 && vals.every(v => v === null)) continue;
       count++;
       out.categories.push(path.map(String).join(' '));
       out.categoryKeys.push(path);
@@ -387,7 +389,7 @@ function queryMatrix(
   };
 }
 
-function filtersFromNative(req: NativeVisualQueryRequest): Filter[] {
+function filtersFromNative(req: { filters?: { tableId: string; column: string; values: unknown[]; operator?: string }[] }): Filter[] {
   return (req.filters || []).map((f, i) => ({
     id: `__mock_f${i}`,
     level: 'report',
@@ -503,14 +505,21 @@ function computeQueryVisualNative(model: ModelAccess, req: NativeVisualQueryRequ
   }
 
   // Caminho simples (sem hierarquia): mesmo agrupamento de 1 nível pelo xAxisField.
+  // v0.12 Rodada 2 Frente D2: mesmo caso especial do Rust (query_planner.rs §3)
+  // — um segmentador exclui o próprio filtro de coluna (mesma tabela+coluna do
+  // seu `xAxisField`), senão selecionar um item escondia os outros da lista.
+  const slicerFilters =
+    req.visualType === 'slicer'
+      ? filters.filter(f => !(f.tableId === req.tableId && f.column.toLowerCase() === (req.xAxisField || '').toLowerCase()))
+      : filters;
   const level: DrillLevelLike = { field: req.xAxisField || '' };
   const lv = req.xAxisField
-    ? queryLevels(model, visual, filters, [level], [])
+    ? queryLevels(model, visual, slicerFilters, [level], [])
     : { categories: [], categoryKeys: [], series: [] };
   const grand = (() => {
     const base = model.getTable(req.tableId);
     if (!base) return null;
-    const ctx = filterContextFromUIFilters(filters, model, req.visualId);
+    const ctx = filterContextFromUIFilters(slicerFilters, model, req.visualId);
     const se = seriesEval(model, visual, base, ctx);
     return se.names.length ? se.values(ctx)[0] ?? null : null;
   })();
@@ -528,9 +537,52 @@ export function makeQueryVisualNative(model: ModelAccess) {
   return (req: NativeVisualQueryRequest) => syncThenable(() => computeQueryVisualNative(model, req));
 }
 
+function computeQueryTableNative(model: ModelAccess, req: NativeTableQueryRequest): NativeTableQueryResult {
+  const table = model.getTable(req.tableId);
+  const fields = req.rawFields && req.rawFields.length > 0 ? req.rawFields : table?.columns.map(c => c.name) ?? [];
+  if (!table) {
+    return { columns: fields, rows: [], totalRowCount: 0, queryTimeMs: 0, engine: 'rust-native' };
+  }
+  const uiFilters = filtersFromNative(req);
+  const ctx = filterContextFromUIFilters(uiFilters, model, req.tableId);
+  let rows = ctx.getFilteredRows(table.id, model);
+
+  const sortField = req.sortByColumn || req.sortField;
+  if (sortField) {
+    const dir = req.sortOrder === 'desc' ? -1 : 1;
+    rows = [...rows].sort((a, b) => compareKeys(a[sortField], b[sortField]) * dir);
+  }
+  if (req.topN && req.topN > 0) rows = rows.slice(0, req.topN);
+
+  const totalRowCount = rows.length;
+  const offset = req.offset || 0;
+  const limit = req.limit ?? totalRowCount;
+  const page = rows.slice(offset, offset + limit);
+
+  const columnMinMax: Record<string, [number, number]> = {};
+  for (const f of fields) {
+    const nums = rows.map(r => Number(r[f])).filter(n => Number.isFinite(n));
+    if (nums.length) columnMinMax[f] = [Math.min(...nums), Math.max(...nums)];
+  }
+
+  return {
+    columns: fields,
+    rows: page.map(r => ({ values: fields.map(f => r[f] ?? null) })),
+    totalRowCount,
+    columnMinMax,
+    queryTimeMs: 0,
+    engine: 'rust-native',
+  };
+}
+
+export function makeQueryTableNative(model: ModelAccess) {
+  return (req: NativeTableQueryRequest) => syncThenable(() => computeQueryTableNative(model, req));
+}
+
 export function nativeBridgeOverrides(model: ModelAccess) {
   return {
     isTauriRuntime: () => true,
     queryVisualNative: makeQueryVisualNative(model),
+    queryTableNative: makeQueryTableNative(model),
   };
 }
