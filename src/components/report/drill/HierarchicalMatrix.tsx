@@ -18,6 +18,7 @@ import { patchForHeaderClick } from '../visualSortOptions';
 import { getFieldFormat, activeFormats, styleForTotalCell } from '../conditionalFormat/apply';
 import { FormattedCell } from '../conditionalFormat/FormattedCell';
 import { MatrixColumnNode, MatrixNode, MatrixQueryResult } from './engineQuery';
+import { filterValueForCategoryLabel } from '../blankMember';
 
 export interface HierarchicalMatrixProps {
   visual: Visual;
@@ -126,8 +127,16 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
   const setDrillCrossFilter = useBiStore(s => s.setDrillCrossFilter);
   const { t } = useTranslation();
   const mt = t.matrix;
-  /** Substitui o rótulo padrão "(Em branco)" do motor (`BLANK_LABEL`) pela tradução ativa. */
-  const localizeLabel = (label: string): string => (label === BLANK_LABEL ? mt.blank : label);
+  /** Rótulo do membro em branco (nó da matriz, com `key`): usa a CHAVE
+   * (`null` tanto para uma linha de dimensão literalmente em branco quanto
+   * para o bucket sintético de órfãos — ver `matrix_columns.rs`), nunca o
+   * rótulo em si — robusto contra uma string real "Sem dados" nos dados
+   * (que teria `key` igual à própria string, não `null`). */
+  const localizeNodeLabel = (node: { key: unknown; label: string }): string => (node.key === null ? mt.blank : node.label);
+  /** Mesma troca para rótulos SEM chave disponível (ex.: `name` da legenda
+   * de 1 nível, antes do pivô de N níveis nas colunas) — sinal mais fraco
+   * (string), mantido só por compatibilidade com esse caminho mais antigo. */
+  const localizeLabel = (label: string): string => (label === BLANK_LABEL || label === 'Sem dados' ? mt.blank : label);
   const dc = visual.dataConfig;
   // v0.11 Rodada 2 (Frente I): com N níveis nas colunas, `seriesNames` fica
   // vazio e as "colunas" vêm de `data.columnHeader` (achatado em `columnLeaves`).
@@ -295,7 +304,7 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
                           {cell.node.expanded ? <SquareMinus className="w-3 h-3" /> : <SquarePlus className="w-3 h-3" />}
                         </button>
                       )}
-                      <span>{localizeLabel(cell.node.label)}</span>
+                      <span>{localizeNodeLabel(cell.node)}</span>
                     </span>
                   </th>
                 ))}
@@ -336,16 +345,16 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
                         type="button"
                         onClick={e => {
                           e.stopPropagation();
-                          setCrossFilter(dc.tableId, dc.legendField!, name);
+                          setCrossFilter(dc.tableId, dc.legendField!, filterValueForCategoryLabel(name));
                         }}
                         className="p-0.5 rounded text-slate-400 hover:text-amber-600 hover:bg-slate-200 dark:hover:bg-slate-700"
-                        title={`Filtrar por ${name}`}
+                        title={`Filtrar por ${localizeLabel(name)}`}
                       >
                         <FilterIcon className="w-2.5 h-2.5" />
                       </button>
                     )}
                     {sortArrow(name)}
-                    {name}
+                    {localizeLabel(name)}
                   </span>
                 </th>
               ))}
@@ -408,7 +417,7 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
                         {node.expanded ? <SquareMinus className="w-3 h-3" /> : <SquarePlus className="w-3 h-3" />}
                       </button>
                     )}
-                    <span>{localizeLabel(node.label)}</span>
+                    <span>{localizeNodeLabel(node)}</span>
                   </div>
                 </td>
                 {columns.map(col => {

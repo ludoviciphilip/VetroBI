@@ -2434,7 +2434,10 @@ export const useBiStore = create<BiState>((set, get) => {
       );
 
       // If value is empty, null, undefined or 'TODOS', or if clicked again on same value -> toggle off
-      if (!value || value === 'TODOS' || (existing && existing.value === value)) {
+      // v0.12 (membro em branco): `value === null` é um filtro VÁLIDO (o
+      // sentinela BLANK — ver `blankMember.ts`/`dax/mod.rs::blank_member_visible`),
+      // nunca "sem valor"; só `undefined`/`''`/'TODOS' limpam o filtro.
+      if (value === undefined || value === '' || value === 'TODOS' || (existing && existing.value === value)) {
         if (existing) {
           set({ filters: get().filters.filter(f => f.id !== existing.id) });
         }

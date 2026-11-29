@@ -5,6 +5,7 @@ import { useTranslation } from '../../../i18n';
 import { BetweenSlicer } from './BetweenSlicer';
 import { RelativeDateSlicer } from './RelativeDateSlicer';
 import { filterItemsBySearch } from './slicerSearch';
+import { displayCategoryLabel } from '../blankMember';
 
 const DEFAULT_RELATIVE = { anchor: 'last' as const, count: 7, unit: 'days' as const, includeToday: true };
 
@@ -94,7 +95,7 @@ export const SlicerBody: React.FC<{
             <li key={c}>
               <label className="flex items-center gap-1.5 px-1.5 py-0.5 text-[11px] cursor-pointer hover:bg-amber-50 dark:hover:bg-slate-800">
                 <input type="checkbox" checked={selected.has(c)} onChange={() => toggleValue(c)} className="accent-amber-500 w-3 h-3" />
-                <span className="truncate">{c}</span>
+                <span className="truncate">{displayCategoryLabel(c, t.matrix.blank)}</span>
               </label>
             </li>
           ))}
@@ -132,7 +133,7 @@ export const SlicerBody: React.FC<{
                     : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-amber-400'
                 }`}
               >
-                {c}
+                {displayCategoryLabel(c, t.matrix.blank)}
               </button>
             );
           })}
@@ -155,7 +156,7 @@ export const SlicerBody: React.FC<{
         <option value="TODOS">{t.visualCard.allRecords}</option>
         {filtered.map(c => (
           <option key={c} value={c}>
-            {c}
+            {displayCategoryLabel(c, t.matrix.blank)}
           </option>
         ))}
       </select>
