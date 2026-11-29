@@ -43,6 +43,11 @@ import {
 } from './visualSortOptions';
 import { getFieldFormat, cellStyleFromFormat, buildBarSeriesData, resolverFromRows, resolverFromSeries, activeFormats, styleForTotalCell } from './conditionalFormat/apply';
 import { FormattedCell } from './conditionalFormat/FormattedCell';
+import {
+  NO_DATA_PLACEHOLDER,
+  displayCategoryLabel,
+  filterValueForCategoryLabel,
+} from './blankMember';
 import { resolveTooltipPage, buildTemporaryFilters, useTooltipHover, TooltipPopover } from './tooltipPage';
 import { useVisualDrill } from './drill';
 import { toNativeFilters } from './drill/engineQuery';
@@ -454,22 +459,11 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
     }
 
     let cancelled = false;
-    const nativeFilters = filters
-      .map(f => ({
-        tableId: f.tableId,
-        column: f.column,
-        // v0.11 Frente H (item h): `between` (segmentador "Entre" and
-        // relative-date windows) stores its range as `value: [from, to]`.
-        // Spreading it straight into `values` with `Array.isArray(f.value)`
-        // (the old code) silently turned the range into a 2-value IN list,
-        // losing the operator — a between filter would match only the two
-        // endpoints instead of everything in between. Carry `f.operator`
-        // through so the Rust side (`NativeFilterInput.operator`,
-        // `FilterContext::range_filters`) can apply it as a real range.
-        operator: f.operator,
-        values: Array.isArray(f.value) ? f.value : f.value !== undefined && f.value !== '' ? [f.value] : [],
-      }))
-      .filter(f => f.values.length > 0);
+    // v0.12 (membro em branco): reusa `toNativeFilters` (mesma conversão da
+    // tabela/scatter nesta tela, agora também troca o sentinela "Sem dados"
+    // de volta para `null` — ver `blankMember.ts`) em vez de duplicar a
+    // lógica aqui com um `values` sem essa troca.
+    const nativeFilters = toNativeFilters(filters);
 
     queryVisualNative({
       visualId: visual.id,
@@ -694,11 +688,18 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
     if (!params) return;
     if (drill.handlePointClick(params)) return;
     const catName = params.name || params.data?.name;
-    if (catName && catName !== 'Sem dados' && visual.dataConfig.xAxisField) {
-      setCrossFilter(visual.dataConfig.tableId, visual.dataConfig.xAxisField, catName);
+    // v0.12 (membro em branco): o placeholder interno de "sem dados" nunca
+    // filtra nada; o membro em branco ("Sem dados", sentinela do motor)
+    // agora filtra de verdade, com `null` (BLANK real) em vez da string —
+    // ver `blankMember.ts` para a ressalva de ambiguidade com uma string
+    // real "Sem dados" nos dados.
+    if (catName === NO_DATA_PLACEHOLDER) return;
+    if (catName && visual.dataConfig.xAxisField) {
+      const filterValue = filterValueForCategoryLabel(catName);
+      setCrossFilter(visual.dataConfig.tableId, visual.dataConfig.xAxisField, filterValue);
       setDrillPop({
         field: visual.dataConfig.xAxisField,
-        value: catName,
+        value: filterValue,
       });
     }
   }, [visual.dataConfig.tableId, visual.dataConfig.xAxisField, setCrossFilter, drill.handlePointClick]);
@@ -793,6 +794,11 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
       '#f59e0b', '#3b82f6', '#10b981', '#8b5cf6', '#ec4899', '#06b6d4', '#64748b'
     ];
 
+    // v0.12 (membro em branco): eixo de categoria — troca o sentinela do
+    // motor ("Sem dados") pela tradução ativa, sem alterar `categories`
+    // (usada intacta para clique/filtro/ordenação).
+    const axisCategoryLabel = (val: string) => displayCategoryLabel(val, t.matrix.blank);
+
     const isYCurrency = isCurrencyField(visual.dataConfig.yAxisFields?.[0] || '');
 
     const axisColor = isDarkMode ? '#94a3b8' : '#64748b';
@@ -831,7 +837,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
             axisPointer: { type: 'shadow' },
             formatter: (params: any[]) => {
               if (!params || !params[0]) return '';
-              const cat = params[0].name;
+              const cat = displayCategoryLabel(params[0].name, t.matrix.blank);
               let html = `<div style="font-weight:600;color:${tooltipTitleColor};margin-bottom:4px;">${cat}</div>`;
               params.forEach(p => {
                 const formattedVal = isYCurrency || isCurrencyField(p.seriesName) ? formatCurrency(p.value) : formatNumber(p.value);
@@ -846,7 +852,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
           xAxis: {
             type: 'category',
             data: categories,
-            axisLabel: { rotate: categories.length > 5 ? 25 : 0, fontSize: 11, color: axisColor },
+            axisLabel: { rotate: categories.length > 5 ? 25 : 0, fontSize: 11, color: axisColor, formatter: axisCategoryLabel },
             axisLine: { lineStyle: { color: axisBorderColor } },
           },
           yAxis: {
@@ -894,7 +900,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
             axisPointer: { type: 'shadow' },
             formatter: (params: any[]) => {
               if (!params || !params[0]) return '';
-              const cat = params[0].name;
+              const cat = displayCategoryLabel(params[0].name, t.matrix.blank);
               let html = `<div class="font-semibold mb-1" style="color:${tooltipTitleColor}">${cat}</div>`;
               params.forEach(p => {
                 const formattedVal = isYCurrency || isCurrencyField(p.seriesName) ? formatCurrency(p.value) : formatNumber(p.value);
@@ -920,7 +926,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
             data: categories,
             // First (top-ranked) category at the top, as in Power BI.
             inverse: true,
-            axisLabel: { fontSize: 11, color: axisColor },
+            axisLabel: { fontSize: 11, color: axisColor, formatter: axisCategoryLabel },
             axisLine: { lineStyle: { color: axisBorderColor } },
           },
           series: series.map(s => ({
@@ -949,7 +955,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
             trigger: 'axis',
             formatter: (params: any[]) => {
               if (!params || !params[0]) return '';
-              const cat = params[0].name;
+              const cat = displayCategoryLabel(params[0].name, t.matrix.blank);
               let html = `<div class="font-semibold mb-1" style="color:${tooltipTitleColor}">${cat}</div>`;
               params.forEach(p => {
                  const formattedVal = isYCurrency || isCurrencyField(p.seriesName) ? formatCurrency(p.value) : formatNumber(p.value);
@@ -964,7 +970,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
           xAxis: {
             type: 'category',
             data: categories,
-            axisLabel: { fontSize: 11, color: axisColor },
+            axisLabel: { fontSize: 11, color: axisColor, formatter: axisCategoryLabel },
             axisLine: { lineStyle: { color: axisBorderColor } },
           },
           yAxis: {
@@ -1008,7 +1014,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
         const nonZeroSlices = hasNonZero ? rawPieData.filter(p => p.value > 0) : rawPieData;
         const pieData = nonZeroSlices.length > 0
           ? nonZeroSlices
-          : [{ name: t.common.noData, value: 0, rawValue: 0 }];
+          : [{ name: NO_DATA_PLACEHOLDER, value: 0, rawValue: 0 }];
 
         // Find measure or column format
         const yFieldName = visual.dataConfig.yAxisFields?.[0] || '';
@@ -1064,13 +1070,14 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
             ...baseTooltip,
             trigger: 'item',
             formatter: (p: any) => {
-              if (p.name === t.common.noData) {
+              if (p.name === NO_DATA_PLACEHOLDER) {
                 return `<div style="font-weight:600;color:${axisColor};padding:2px 4px;">${t.visualCard.noDataToDisplay}</div>`;
               }
+              const displayName = displayCategoryLabel(p.name, t.matrix.blank);
               const actualVal = p.data?.rawValue !== undefined ? p.data.rawValue : p.value;
               const valStr = formatVal(actualVal);
               const percentStr = typeof p.percent === 'number' ? `${p.percent.toFixed(1)}%` : '';
-              return `<div style="font-weight:600;color:${tooltipTitleColor};margin-bottom:2px;">${p.name}</div>
+              return `<div style="font-weight:600;color:${tooltipTitleColor};margin-bottom:2px;">${displayName}</div>
                       <div style="font-size:12px;color:${tooltipValueColor};">${t.common.value}: <b style="color:${tooltipTitleColor};">${valStr}</b> ${percentStr ? `(${percentStr})` : ''}</div>`;
             },
           },
@@ -1084,6 +1091,12 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
             textStyle: { fontSize: 11, color: axisColor },
             pageIconSize: 10,
             pageTextStyle: { fontSize: 10, color: axisColor },
+            // v0.12 (membro em branco): a legenda usa os mesmos `name` das
+            // séries/fatias — troca o sentinela do motor pela tradução ativa
+            // em vez de mostrar "Sem dados" cru (ou o placeholder interno,
+            // que nunca aparece aqui pois a fatia única de "sem dados" não
+            // entra na legenda por série real).
+            formatter: (name: string) => displayCategoryLabel(name, t.matrix.blank),
           },
           series: [
             {
@@ -1100,11 +1113,12 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
               label: {
                 show: visual.formatConfig.showDataLabels ?? true,
                 formatter: (p: any) => {
-                  if (p.name === t.common.noData || p.name === 'Sem dados') return '';
+                  if (p.name === NO_DATA_PLACEHOLDER) return '';
+                  const displayName = displayCategoryLabel(p.name, t.matrix.blank);
                   const actualVal = p.data?.rawValue !== undefined ? p.data.rawValue : p.value;
                   const percentStr = typeof p.percent === 'number' ? `${p.percent.toFixed(1)}%` : '';
                   const compactVal = formatCompactDisplay(actualVal, isYCurrency || isCurrencyField(yFieldName) || activeMeasure?.format === 'currency', currSymbol);
-                  return percentStr ? `${p.name}: ${compactVal} (${percentStr})` : `${p.name}: ${compactVal}`;
+                  return percentStr ? `${displayName}: ${compactVal} (${percentStr})` : `${displayName}: ${compactVal}`;
                 },
                 fontSize: 10,
                 color: axisColor,
@@ -1316,7 +1330,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
           xAxis: {
             type: 'category',
             data: categories,
-            axisLabel: { rotate: categories.length > 5 ? 25 : 0, fontSize: 11, color: axisColor },
+            axisLabel: { rotate: categories.length > 5 ? 25 : 0, fontSize: 11, color: axisColor, formatter: axisCategoryLabel },
             axisLine: { lineStyle: { color: axisBorderColor } },
           },
           yAxis: {
@@ -2243,7 +2257,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
                                     className="px-2 py-1 text-slate-600 dark:text-slate-300 truncate max-w-[120px] cursor-pointer hover:text-amber-800 dark:hover:text-amber-400 hover:font-semibold"
                                     title={`Filtrar ou detalhar por ${col}: ${colVal}`}
                                   >
-                                    {typeof colVal === 'number' && isCurrencyField(col) ? formatCurrency(colVal) : String(colVal ?? '')}
+                                    {typeof colVal === 'number' && isCurrencyField(col) ? formatCurrency(colVal) : colVal === null || colVal === undefined ? t.matrix.blank : String(colVal)}
                                   </FormattedCell>
                                 );
                               })}
@@ -2435,7 +2449,9 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
 
           <div className="text-[11px] text-slate-300 leading-snug">
             Filtrar por <strong className="text-white">{drillPop.field}</strong> ={' '}
-            <span className="text-amber-300 font-mono font-bold">"{String(drillPop.value)}"</span>
+            <span className="text-amber-300 font-mono font-bold">
+              "{drillPop.value === null ? t.matrix.blank : String(drillPop.value)}"
+            </span>
           </div>
 
           {targetPages.length > 0 ? (

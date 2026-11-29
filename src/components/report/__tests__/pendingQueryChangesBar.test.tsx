@@ -58,4 +58,20 @@ describe('<ReportView /> pending Power Query changes bar', () => {
     await waitFor(() => expect(screen.queryByTestId('pending-query-changes-bar')).toBeNull());
     expect(useBiStore.getState().isQueryDirty('t1')).toBe(false);
   });
+
+  it('shows a visible error and keeps the bar when applying fails (never swallows the error)', async () => {
+    useBiStore.getState().addQueryStep('t1', { id: 's1', name: 'Filtrado', op: 'filterRows', condition: { column: 'Categoria', op: 'eq', value: 'A' } });
+    // Simula applyAllDirtyQueries resolvendo com um erro (etl_apply falhou numa
+    // etapa): o handler do ReportView não pode mais engolir esse retorno.
+    const spy = vi
+      .spyOn(useBiStore.getState(), 'applyAllDirtyQueries')
+      .mockResolvedValue({ applied: [], errors: { tableId: 't1', name: 'Vendas', stepIndex: 0, message: 'Coluna inválida' } });
+    render(<ReportView />);
+    fireEvent.click(screen.getByTestId('apply-pending-changes-btn'));
+    await waitFor(() => expect(screen.getByTestId('apply-pending-changes-error')).toBeTruthy());
+    expect(screen.getByTestId('apply-pending-changes-error').textContent).toMatch(/Vendas.*Coluna inválida/s);
+    // O aviso continua visível: a consulta ainda está suja.
+    expect(screen.getByTestId('pending-query-changes-bar')).toBeTruthy();
+    spy.mockRestore();
+  });
 });

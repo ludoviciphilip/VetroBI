@@ -67,6 +67,20 @@ export interface Table {
   sourceConfig?: TableSourceConfig;
   isCalculated?: boolean;
   expression?: string;
+  /** v0.12 Frente A2: TMDL `calculationGroup` block (grupo de cálculo),
+   * quando esta tabela é uma dimensão de grupo de cálculo real do .pbip
+   * (`PowerBiImportModal.tsx` a preenche a partir de
+   * `PbiTableMeta.calculationGroup`). Encaminhado ao Rust por
+   * `pushModelToRustAsync` -- ver `dax::DaxCalcGroupInput`. */
+  calculationGroup?: {
+    precedence: number;
+    items: {
+      name: string;
+      expression: string;
+      ordinal?: number;
+      formatStringExpression?: string;
+    }[];
+  };
   isCalendar?: boolean;
   calendarDateColumn?: string;
   fiscalYearEndMonth?: number;

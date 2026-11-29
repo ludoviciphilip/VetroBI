@@ -62,6 +62,9 @@ import { getEffectiveCanvasSize } from '../engine/shared/canvasPresets';
 import {
   isTauriRuntime,
   syncModelToRust,
+  setRlsRoles,
+  setActiveRoles,
+  setSimulatedUser,
   refreshTableNative,
   refreshPbipTables,
   dbRefreshImport,
@@ -342,6 +345,19 @@ interface BiState {
   ensureQuery: (tableId: string) => Promise<EtlQuery>;
   /** "Atualizar" de uma tabela com consulta ETL: relê a fonte bruta e reaplica as etapas. */
   refreshEtlTable: (tableId: string) => Promise<void>;
+  /**
+   * "Alterar Fonte" / "Configurações da fonte de dados": troca só o
+   * caminho do arquivo (e a planilha/tabela, se informado) da etapa Fonte
+   * de uma consulta existente, preservando TODAS as etapas do usuário —
+   * paridade com o Power BI (editar a etapa Fonte ou Configurações da
+   * fonte de dados nunca apaga etapas). Reaplica a consulta inteira contra
+   * o novo arquivo; se uma etapa usar uma coluna que não existe mais, ela
+   * fica com erro (como no Power BI), mas não é removida.
+   */
+  changeTableSource: (
+    tableId: string,
+    patch: { filePath: string; sheetName?: string; sourceType?: TableSourceConfig['type'] }
+  ) => Promise<{ ok: boolean; message: string }>;
   setQuery: (tableId: string, query: EtlQuery) => void;
   addQueryStep: (tableId: string, step: EtlStep) => void;
   updateQueryStep: (tableId: string, stepId: string, patch: Partial<EtlStep>) => void;
@@ -496,7 +512,7 @@ function withTimeout<T>(p: Promise<T>, label: string, ms = REFRESH_STEP_TIMEOUT_
 }
 
 /** A tabela tem uma consulta ETL que precisa ser reexecutada na atualização. */
-function hasEtlQuery(q: EtlQuery | undefined): q is EtlQuery {
+export function hasEtlQuery(q: EtlQuery | undefined): q is EtlQuery {
   return !!q && (q.steps.length > 0 || q.source.kind !== 'inline');
 }
 
@@ -840,6 +856,8 @@ async function pushModelToRustAsync(
         columnFormatStrings: Object.fromEntries(
           t.columns.filter(c => c.format).map(c => [c.name, c.format as string])
         ),
+        // v0.12 Frente A2: grupos de cálculo (ver `Table.calculationGroup`).
+        calculationGroup: t.calculationGroup,
       })),
       relationships: relationships.map(r => ({
         fromTable: r.fromTable,
@@ -2429,7 +2447,10 @@ export const useBiStore = create<BiState>((set, get) => {
       );
 
       // If value is empty, null, undefined or 'TODOS', or if clicked again on same value -> toggle off
-      if (!value || value === 'TODOS' || (existing && existing.value === value)) {
+      // v0.12 (membro em branco): `value === null` é um filtro VÁLIDO (o
+      // sentinela BLANK — ver `blankMember.ts`/`dax/mod.rs::blank_member_visible`),
+      // nunca "sem valor"; só `undefined`/`''`/'TODOS' limpam o filtro.
+      if (value === undefined || value === '' || value === 'TODOS' || (existing && existing.value === value)) {
         if (existing) {
           set({ filters: get().filters.filter(f => f.id !== existing.id) });
         }
@@ -2838,6 +2859,12 @@ export const useBiStore = create<BiState>((set, get) => {
       const raced = get().appliedSteps[tableId];
       if (raced) return raced;
       get().setQuery(tableId, query);
+      // As etapas vieram do M já aplicado pela importação (table.rows reflete
+      // exatamente essas etapas, inclusive depois do dedupe acima): grava o
+      // mesmo valor como "snapshot aplicado", senão isQueryDirty() nunca tem
+      // um snapshot para comparar e todo projeto recém-aberto nasce "sujo"
+      // assim que o usuário abre o Poder Query (mesmo sem editar nada).
+      set({ appliedQuerySnapshot: { ...get().appliedQuerySnapshot, [tableId]: query } });
       return query;
     },
 
@@ -3007,6 +3034,67 @@ export const useBiStore = create<BiState>((set, get) => {
       await withTimeout(get().closeAndApplyQuery(tableId), `Consulta de "${table.name}"`);
     },
 
+    changeTableSource: async (tableId, patch) => {
+      const table = get().tables.find(t => t.id === tableId || t.name === tableId);
+      if (!table) return { ok: false, message: 'Tabela não encontrada no modelo.' };
+
+      // Garante que a consulta exista (deriva do M do .pbip na primeira vez,
+      // igual ao editor do Power Query) ANTES de trocar a fonte — senão
+      // `ensureQuery` reconstruiria as etapas do M antigo depois da troca.
+      const query = await get().ensureQuery(table.id);
+
+      const lower = patch.filePath.toLowerCase();
+      const sourceType: TableSourceConfig['type'] =
+        patch.sourceType ||
+        (lower.endsWith('.csv') ? 'csv' : lower.endsWith('.parquet') ? 'parquet' : lower.endsWith('.json') ? 'json' : 'xlsx');
+      const kind: EtlSource['kind'] =
+        sourceType === 'csv' ? 'csv' : sourceType === 'parquet' ? 'parquet' : sourceType === 'json' ? 'json' : 'excel';
+
+      // Só a Fonte muda: caminho (e planilha, se o usuário escolheu uma
+      // nova); as etapas do usuário (filtros, colunas calculadas, etc.)
+      // seguem intactas em query.steps.
+      const newSource: EtlSource = {
+        ...query.source,
+        kind,
+        path: patch.filePath,
+        sheet: kind === 'excel' ? (patch.sheetName ?? query.source.sheet) : undefined,
+        table: undefined,
+        m: undefined,
+      };
+      get().setQuery(table.id, { ...query, source: newSource });
+
+      set(s => ({
+        tables: s.tables.map(t =>
+          t.id === table.id
+            ? {
+                ...t,
+                sourceConfig: {
+                  ...t.sourceConfig,
+                  type: sourceType,
+                  filePath: patch.filePath,
+                  sheetName: kind === 'excel' ? (patch.sheetName ?? t.sourceConfig?.sheetName) : undefined,
+                  lastRefreshedAt: new Date().toISOString(),
+                },
+              }
+            : t
+        ),
+      }));
+
+      try {
+        // Relê a fonte nova e reaplica TODAS as etapas existentes — se uma
+        // etapa usar uma coluna que sumiu no arquivo novo, ela fica com
+        // erro (como no Power BI), mas não é removida nem substituída.
+        await get().refreshEtlTable(table.id);
+        await withTimeout(pushModelToRustAsync(get().tables, get().relationships, get().measures), 'Sincronizar modelo');
+        set(s => ({ dataVersion: s.dataVersion + 1 }));
+        return { ok: true, message: `Fonte de "${table.name}" atualizada — etapas preservadas.` };
+      } catch (err: any) {
+        const msg = err?.message || String(err);
+        set(s => ({ dataVersion: s.dataVersion + 1 }));
+        return { ok: false, message: msg };
+      }
+    },
+
     refreshTableData: async (tableId) => {
       const table = get().tables.find(t => t.id === tableId);
       if (!table) return;
@@ -3036,6 +3124,16 @@ export const useBiStore = create<BiState>((set, get) => {
       const foundRole = roleId ? get().rlsRoles.find(r => r.id === roleId) || null : null;
       DaxEngine.setActiveRole(foundRole);
       set({ activeRole: roleId });
+      // v0.12 Frente A2: liga "visualizar como papel" ao motor Rust -- sem
+      // isso, o filtro de RLS nunca existiu fora do motor TS (ver
+      // docs/TS_ONLY_INVENTORY.md §2). Reenvia as definições de papel (o
+      // motor Rust não as guarda via sync_model_to_rust) e o papel ativo.
+      setRlsRoles(
+        get().rlsRoles.map(r => ({
+          name: r.name,
+          tablePermissions: r.rules.map(rule => ({ table: rule.tableId, filterExpression: rule.filterExpression })),
+        }))
+      ).then(() => setActiveRoles(roleId ? [roleId] : [])).catch(() => {});
     },
     calculationGroups: [],
     setCalculationGroups: (groups) => {
@@ -3052,6 +3150,10 @@ export const useBiStore = create<BiState>((set, get) => {
     setActiveUser: (user) => {
       DaxEngine.setActiveUser(user);
       set({ activeUser: user });
+      // v0.12 Frente A2: USERPRINCIPALNAME()/USERNAME() no motor Rust usam
+      // este usuário simulado (`set_simulated_user`); o papel ativo decide
+      // SE o filtro de RLS corre, não QUEM ele enxerga.
+      setSimulatedUser(user.userPrincipalName || user.username || '').catch(() => {});
     },
 
     whatIfParameters: initialWhatIf,

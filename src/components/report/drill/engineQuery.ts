@@ -13,6 +13,7 @@ import { Filter, Table, Visual } from '../../../types/bi';
 import { ModelAccess } from '../../../engine/model/modelAccess';
 import { FilterContext, filterContextFromUIFilters } from '../../../engine/model/filterContext';
 import { DaxEngine } from '../../../engine/daxEngine';
+import { normalizeNativeFilterValues } from '../blankMember';
 import { isBlank } from '../../../engine/expr/types';
 import { parseNumber } from '../../../engine/shared/valueParser';
 import { buildSortByLookup, sortPermutation } from '../../../engine/visualSort';
@@ -438,7 +439,13 @@ export function toNativeFilters(filters: Filter[]): NativeVisualQueryRequest['fi
       tableId: f.tableId,
       column: f.column,
       operator: f.operator,
-      values: Array.isArray(f.value) ? f.value : f.value !== undefined && f.value !== '' ? [f.value] : [],
+      // v0.12 (membro em branco): um segmentador que selecionou "Sem dados"
+      // (sentinela do motor para o membro em branco, ver `blankMember.ts`)
+      // ainda guarda a STRING em `selectedValues` (a lista HTML só aceita
+      // strings) — troca de volta para `null` aqui, no limite com o Rust,
+      // para que o filtro vire `ValueKey::Blank` de fato (inclui os órfãos
+      // do fato), não um filtro de texto que nunca bate com nada.
+      values: normalizeNativeFilterValues(Array.isArray(f.value) ? f.value : f.value !== undefined && f.value !== '' ? [f.value] : []),
     }))
     .filter(f => f.values.length > 0);
 }

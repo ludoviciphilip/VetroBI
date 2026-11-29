@@ -2,12 +2,13 @@ import React, { useState } from 'react';
 import { DialogShell, FieldLabel, inputCls } from './DialogShell';
 
 export const IndexColumnDialog: React.FC<{
+  initial?: { newColumn: string; start: number; step: number };
   onClose: () => void;
   onApply: (args: { newColumn: string; start: number; step: number }) => void;
-}> = ({ onClose, onApply }) => {
-  const [newColumn, setNewColumn] = useState('Índice');
-  const [start, setStart] = useState(0);
-  const [step, setStep] = useState(1);
+}> = ({ initial, onClose, onApply }) => {
+  const [newColumn, setNewColumn] = useState(initial?.newColumn ?? 'Índice');
+  const [start, setStart] = useState(initial?.start ?? 0);
+  const [step, setStep] = useState(initial?.step ?? 1);
 
   return (
     <DialogShell title="Coluna de Índice" onClose={onClose} onConfirm={() => onApply({ newColumn, start, step })} confirmLabel="OK">

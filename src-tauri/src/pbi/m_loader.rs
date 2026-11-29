@@ -256,6 +256,7 @@ pub fn refresh_single_table(
                     partitions: vec![],
                     is_calculated: false,
                     is_hidden: false,
+                    calculation_group: None,
                 };
                 load_excel_partition(
                     &dummy_meta,

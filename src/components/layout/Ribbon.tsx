@@ -315,6 +315,8 @@ export const Ribbon: React.FC<{
             isCalculated: c.isCalculated,
             expression: c.expression,
           })),
+          // v0.12 Frente A2: grupo de cálculo (round-trip com o .pbip real).
+          calculationGroup: t.calculationGroup,
         })),
         relationships: state.relationships.map(r => ({
           fromTable: r.fromTable,
@@ -394,6 +396,11 @@ export const Ribbon: React.FC<{
           scope: Array.isArray(bm.scope) ? bm.scope : [],
           visualState: bm.visualState ?? null,
           slicerSelections: bm.slicerSelections ?? null,
+        })),
+        // v0.12 Frente A2 (RLS): papéis, round-trip com o .pbip real.
+        roles: (state.rlsRoles || []).map(r => ({
+          name: r.name,
+          tablePermissions: r.rules.map(rule => ({ table: resolveTableName(rule.tableId), filterExpression: rule.filterExpression })),
         })),
       });
       alert(`Projeto .pbip exportado com sucesso em:\n${savedPath}`);

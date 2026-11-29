@@ -92,12 +92,78 @@ pub fn build_filter_context(filters: &[NativeFilterInput], model: &DaxModel) -> 
             ctx.set_column_filter(&f.table_id, &f.column, allowed);
         }
     }
+    // v0.12 Frente A2 (RLS): union (OR) every active role's `tablePermission`
+    // predicate per table, evaluated once per row here (not removable by
+    // ALL/REMOVEFILTERS/ALLSELECTED later — those only touch `ctx.filters`,
+    // never `rls_row_masks` — mirroring how real RLS can't be bypassed by DAX).
+    if !model.active_roles.is_empty() && !model.roles.is_empty() {
+        ctx.rls_row_masks = build_rls_row_masks(model);
+    }
     // §2.3/§3: ALLSELECTED restores this query's starting ("visual") filter
     // state, not the model's unfiltered state (that's ALL/REMOVEFILTERS).
     // Captured once here, before any CALCULATE runs, and carried forward
     // unchanged through every nested CALCULATE/context transition.
     ctx.shadow = Some(Arc::new(ctx.clone()));
     ctx
+}
+
+/// Builds `FilterContext::rls_row_masks` from every active role's
+/// `tablePermission` (union/OR per table), evaluating the boolean DAX
+/// expression once per row (row context only, no outer filters — RLS
+/// predicates are plain per-row expressions, not CALCULATE chains). A
+/// predicate that fails to parse/evaluate fails CLOSED (the row is hidden,
+/// never silently exposed) and is reported on stderr.
+fn build_rls_row_masks(model: &DaxModel) -> HashMap<String, Arc<Vec<bool>>> {
+    use crate::dax::evaluator::{evaluate_ast, RowContext};
+    use crate::dax::parser::parse_dax;
+
+    // table_lower -> Vec<filter_expression> contributed by active roles.
+    let mut by_table: HashMap<String, Vec<String>> = HashMap::new();
+    let active: HashSet<String> = model.active_roles.iter().map(|r| r.to_lowercase()).collect();
+    for role in &model.roles {
+        if !active.contains(&role.name.to_lowercase()) {
+            continue;
+        }
+        for perm in &role.table_permissions {
+            by_table
+                .entry(perm.table.to_lowercase())
+                .or_default()
+                .push(perm.filter_expression.clone());
+        }
+    }
+
+    let empty_ctx = FilterContext::default();
+    let mut out = HashMap::new();
+    for (tkey, exprs) in by_table {
+        let Some(tbl) = model.tables.get(&tkey) else { continue };
+        let mut mask = vec![false; tbl.rows.len()];
+        for expr_src in &exprs {
+            let parsed = match parse_dax(expr_src) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!(
+                        "aviso RLS: expressão de tablePermission inválida em '{}': {} ({})",
+                        tkey, e, expr_src
+                    );
+                    continue;
+                }
+            };
+            for row_idx in 0..tbl.rows.len() {
+                if mask[row_idx] {
+                    continue; // already visible via another role (OR)
+                }
+                let row_stack = [RowContext { table: tbl, row_idx }];
+                let visible = evaluate_ast(&parsed, model, &empty_ctx, &row_stack, &HashMap::new())
+                    .map(|v| v.as_bool())
+                    .unwrap_or(false);
+                if visible {
+                    mask[row_idx] = true;
+                }
+            }
+        }
+        out.insert(tkey, Arc::new(mask));
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -703,6 +769,72 @@ pub struct DaxRelationshipInput {
     pub is_active: bool,
 }
 
+/// v0.12 Frente A2: one `calculationItem` of a TMDL `calculationGroup`
+/// (`definition/tables/*.tmdl`). See `pbi::tmdl::parse_table_tmdl` for the
+/// TMDL grammar and `docs/V012.md`/`docs/TS_ONLY_INVENTORY.md` §1/§2 for why
+/// this exists (the TS-only engine had `functions/calculationGroups.ts`;
+/// the Rust engine did not read `calculationGroup` at all before this).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaxCalcItemInput {
+    pub name: String,
+    pub expression: String,
+    #[serde(default)]
+    pub ordinal: i32,
+    /// TMDL `formatStringDefinition` body (a DAX expression returning text),
+    /// read by `SELECTEDMEASUREFORMATSTRING()`. `None` = inherit the
+    /// measure's own `formatString`.
+    #[serde(default)]
+    pub format_string_expression: Option<String>,
+}
+
+/// A TMDL `calculationGroup` block attached to one table (the "Calculation
+/// Group" dimension). `DaxTableInput::calculation_group` carries this from
+/// the frontend sync so the evaluator can substitute `SELECTEDMEASURE()`
+/// when a calculation item from this group is the active filter on the
+/// group's own column (see `DaxModel::calc_groups`/`evaluator::pick_calc_item`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaxCalcGroupInput {
+    #[serde(default)]
+    pub precedence: i32,
+    pub items: Vec<DaxCalcItemInput>,
+}
+
+/// Runtime form of `DaxCalcGroupInput`, with the table/column resolved
+/// (`column` is the calc group table's own grouping column — by TMDL
+/// convention, the single regular column of that table, e.g. "Name").
+#[derive(Debug, Clone)]
+pub struct CalcGroupRuntime {
+    /// Lowercase table name.
+    pub table: String,
+    /// Lowercase column name (the one filtered to select a calculation item).
+    pub column: String,
+    pub precedence: i32,
+    pub items: Vec<DaxCalcItemInput>,
+}
+
+/// v0.12 Frente A2: one `tablePermission` row inside a TMDL
+/// `definition/roles/<Nome>.tmdl` role (`role.rs`/`pbi::tmdl::parse_role_tmdl`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaxRoleTablePermission {
+    pub table: String,
+    pub filter_expression: String,
+}
+
+/// A TMDL RLS role: `modelPermission: read` + one `tablePermission` per
+/// restricted table. Several active roles union (OR) their row sets per
+/// table (`DaxModel::active_roles`, see `build_filter_context`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaxRoleInput {
+    pub name: String,
+    #[serde(default)]
+    pub model_permission: String,
+    pub table_permissions: Vec<DaxRoleTablePermission>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DaxMeasureInput {
@@ -770,6 +902,11 @@ pub struct DaxTableInput {
     /// explicit format, fall back to the type default".
     #[serde(default)]
     pub column_format_strings: HashMap<String, String>,
+    /// v0.12 Frente A2: TMDL `calculationGroup` block, when this table is a
+    /// calculation group dimension (`DaxCalcGroupInput`). `None` for every
+    /// ordinary table. See `DaxModel::calc_groups`.
+    #[serde(default)]
+    pub calculation_group: Option<DaxCalcGroupInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -824,6 +961,14 @@ pub struct FilterContext {
     /// "this context IS the shadow" (set once by `build_filter_context`);
     /// every CALCULATE clones the same `Arc` forward untouched.
     pub shadow: Option<Arc<FilterContext>>,
+    /// v0.12 Frente A2 (RLS): table_lower -> row mask (true = visible),
+    /// precomputed once in `build_filter_context` from the active roles'
+    /// `tablePermission` DAX predicates (union/OR across roles for the same
+    /// table). Consumed by `DaxModel::get_visible_row_indices` exactly like
+    /// a permanent, non-removable column filter — it propagates through
+    /// relationships the same way a slicer would. `Arc` keeps every
+    /// `FilterContext::clone()` (CALCULATE, measure references...) cheap.
+    pub rls_row_masks: HashMap<String, Arc<Vec<bool>>>,
 }
 
 impl FilterContext {
@@ -891,6 +1036,7 @@ impl FilterContext {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct DaxModel {
     pub tables: HashMap<String, DaxTableData>,
     pub relationships: Vec<DaxRelationshipInput>,
@@ -921,6 +1067,22 @@ pub struct DaxModel {
     /// v0.11 Rodada 2 Frente F: table_key (lowercase) -> col_key (lowercase)
     /// -> TMDL `formatString`, carried over from `DaxTableInput::column_format_strings`.
     column_format_strings: HashMap<String, HashMap<String, String>>,
+    /// v0.12 Frente A2: calculation groups found on `DaxTableInput::calculation_group`
+    /// during the last sync (one entry per calc-group table).
+    pub calc_groups: Vec<CalcGroupRuntime>,
+    /// v0.12 Frente A2: RLS role definitions. Not part of the model sync
+    /// payload — loaded by the `set_rls_roles` Tauri command (TMDL
+    /// `definition/roles/*.tmdl`, or the UI's own role editor), independent
+    /// from table/measure sync so switching roles never requires resyncing
+    /// the whole model.
+    pub roles: Vec<DaxRoleInput>,
+    /// v0.12 Frente A2: names (case-insensitive) of the roles currently
+    /// "viewed as" (`set_active_roles` Tauri command). Empty = unrestricted
+    /// (admin). Several active roles union (OR) their visible rows per table.
+    pub active_roles: Vec<String>,
+    /// v0.12 Frente A2: simulated user returned by `USERPRINCIPALNAME()`/
+    /// `USERNAME()` (`set_simulated_user` Tauri command). Empty by default.
+    pub simulated_user: String,
 }
 
 impl Default for DaxModel {
@@ -941,6 +1103,10 @@ impl DaxModel {
             calculated_errors: HashMap::new(),
             duckdb_table_names: HashMap::new(),
             column_format_strings: HashMap::new(),
+            calc_groups: Vec::new(),
+            roles: Vec::new(),
+            active_roles: Vec::new(),
+            simulated_user: String::new(),
         }
     }
 
@@ -990,8 +1156,18 @@ impl DaxModel {
         let mut calc_column_inputs: HashMap<String, HashMap<String, String>> = HashMap::new();
         let mut new_duckdb_names = HashMap::new();
         let mut new_format_strings: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut new_calc_groups: Vec<CalcGroupRuntime> = Vec::new();
         for t in payload.tables {
             let key = t.name.to_lowercase();
+            if let Some(cg) = &t.calculation_group {
+                let group_column = t.columns.first().cloned().unwrap_or_else(|| "Name".to_string());
+                new_calc_groups.push(CalcGroupRuntime {
+                    table: key.clone(),
+                    column: group_column.to_lowercase(),
+                    precedence: cg.precedence,
+                    items: cg.items.clone(),
+                });
+            }
             if let Some(duckdb_name) = &t.duckdb_table {
                 new_duckdb_names.insert(key.clone(), duckdb_name.clone());
             }
@@ -1060,6 +1236,7 @@ impl DaxModel {
         self.duckdb_table_versions = new_versions;
         self.duckdb_table_names = new_duckdb_names;
         self.column_format_strings = new_format_strings;
+        self.calc_groups = new_calc_groups;
         self.relationships = payload.relationships;
         self.measures.clear();
         for m in payload.measures {
@@ -1148,12 +1325,41 @@ impl DaxModel {
         })
     }
 
+    /// v0.12 Frente B: true when nothing in `ctx` currently active on
+    /// `table_key` (direct column filters, ranges, tuple filters) would
+    /// exclude a hypothetical, all-columns-BLANK row of that table — i.e.
+    /// the VertiPaq "membro em branco" is still part of the table's
+    /// visible set. A range or tuple filter always excludes it (a range
+    /// never admits BLANK — see the comment on `range_filters` below in
+    /// this same function; a tuple filter requires an exact observed
+    /// combination, which the virtual row never had). A direct column
+    /// filter excludes it only if that column's allowed set doesn't
+    /// contain `ValueKey::Blank` (e.g. a slicer selecting specific named
+    /// values, with "(Em branco)" unchecked).
+    fn blank_member_visible(&self, table_key: &str, ctx: &FilterContext) -> bool {
+        if ctx.range_filters.get(table_key).is_some_and(|m| !m.is_empty()) {
+            return false;
+        }
+        if ctx.tuple_filters.iter().any(|tf| tf.table == table_key) {
+            return false;
+        }
+        if ctx.rls_row_masks.contains_key(table_key) {
+            return false;
+        }
+        if let Some(cols) = ctx.filters.get(table_key) {
+            if cols.values().any(|allowed| !allowed.contains(&ValueKey::Blank)) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Computes visible row indices for `target_table` under `ctx` by propagating active relationships.
     pub fn get_visible_row_indices(&self, target_table: &str, ctx: &FilterContext) -> Vec<usize> {
         let Some(tbl) = self.get_table(target_table) else {
             return Vec::new();
         };
-        if ctx.filters.is_empty() && ctx.tuple_filters.is_empty() && ctx.range_filters.is_empty() {
+        if ctx.filters.is_empty() && ctx.tuple_filters.is_empty() && ctx.range_filters.is_empty() && ctx.rls_row_masks.is_empty() {
             return (0..tbl.rows.len()).collect();
         }
 
@@ -1161,6 +1367,15 @@ impl DaxModel {
         let mut table_masks: HashMap<String, Vec<bool>> = HashMap::new();
         for (tkey, tdata) in &self.tables {
             let mut mask = vec![true; tdata.rows.len()];
+            // v0.12 Frente A2 (RLS): a permanent per-row restriction, applied
+            // before any other filter — never removable by ALL/REMOVEFILTERS.
+            if let Some(rls_mask) = ctx.rls_row_masks.get(tkey) {
+                for (r_idx, visible) in rls_mask.iter().enumerate() {
+                    if r_idx < mask.len() && !visible {
+                        mask[r_idx] = false;
+                    }
+                }
+            }
             if let Some(col_filters) = ctx.filters.get(tkey) {
                 for (ckey, allowed) in col_filters {
                     if let Some(cidx) = tdata.get_col_idx(ckey) {
@@ -1272,6 +1487,7 @@ impl DaxModel {
             .cloned()
             .chain(ctx.tuple_filters.iter().map(|tf| tf.table.clone()))
             .chain(ctx.range_filters.keys().cloned())
+            .chain(ctx.rls_row_masks.keys().cloned())
             .collect();
         let mut used_rels: HashSet<usize> = HashSet::new();
         let mut hops = 0usize;
@@ -1309,14 +1525,36 @@ impl DaxModel {
                                 .filter(|(i, _)| to_mask[*i])
                                 .map(|(_, k)| k)
                                 .collect();
+                            // v0.12 Frente B (paridade de agrupamento): um fato
+                            // órfão (cuja chave não casa com NENHUMA linha da
+                            // dimensão, visível ou não) pertence ao membro em
+                            // branco virtual da dimensão — a mesma linha
+                            // "(Em branco)" que o VertiPaq soma quando a
+                            // relação 1:N tem chaves sem correspondência (ver
+                            // SQLBI "Handling blank rows in Power BI"/"Invalid
+                            // relationships": the blank row absorbs rows that
+                            // don't have a corresponding dimension entry).
+                            // Ele só fica VISÍVEL quando o membro em branco da
+                            // dimensão também está — isto é, nenhum filtro
+                            // direto/intervalo/tupla ativo na dimensão excluiria
+                            // uma linha hipotética toda em branco.
+                            let blank_member_visible = self.blank_member_visible(&to_k, ctx);
+                            let full_dim_keys: HashSet<&ValueKey> = if blank_member_visible {
+                                to_keys.iter().collect()
+                            } else {
+                                HashSet::new()
+                            };
 
                             let from_keys = self.column_keys(&from_k, from_tbl, from_col);
                             let from_mask = table_masks.get_mut(&from_k).unwrap();
                             let mut changed = false;
                             for (r_idx, k) in from_keys.iter().enumerate() {
-                                if from_mask[r_idx] && !allowed_keys.contains(k) {
-                                    from_mask[r_idx] = false;
-                                    changed = true;
+                                if from_mask[r_idx] {
+                                    let is_orphan = blank_member_visible && !full_dim_keys.contains(k);
+                                    if !allowed_keys.contains(k) && !is_orphan {
+                                        from_mask[r_idx] = false;
+                                        changed = true;
+                                    }
                                 }
                             }
                             if changed {
@@ -1521,14 +1759,14 @@ mod propagation_tests {
         let mut m = DaxModel::new();
         m.sync_from_payload(DaxModelSyncPayload {
             tables: vec![
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None,
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None,
                     name: "d_Categoria".into(),
                     columns: vec!["CatID".into(), "Nome".into()],
                     rows: rows(&["CatID", "Nome"], &[&[json!(1), json!("A")], &[json!(2), json!("B")]]),
                     column_types: vec![],
                     sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
                 },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None,
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None,
                     name: "d_Produto".into(),
                     columns: vec!["ProdID".into(), "CatID".into(), "Cor".into()],
                     rows: rows(
@@ -1542,7 +1780,7 @@ mod propagation_tests {
                     column_types: vec![],
                     sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
                 },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None,
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None,
                     name: "f_Vendas".into(),
                     columns: vec!["ProdID".into(), "Valor".into()],
                     rows: rows(
@@ -1637,10 +1875,10 @@ mod bench_tests {
         let mut model = DaxModel::new();
         model.sync_from_payload(DaxModelSyncPayload {
             tables: vec![
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, name: "Dim1".into(), columns: vec!["Id".into(), "Grupo1".into()], rows: dim_rows("Grupo1"), column_types: vec![], sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, name: "Dim2".into(), columns: vec!["Id".into(), "Grupo2".into()], rows: dim_rows("Grupo2"), column_types: vec![], sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None, name: "Dim3".into(), columns: vec!["Id".into(), "Grupo3".into()], rows: dim_rows("Grupo3"), column_types: vec![], sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
-                DaxTableInput { column_format_strings: Default::default(), duckdb_table: None,
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, name: "Dim1".into(), columns: vec!["Id".into(), "Grupo1".into()], rows: dim_rows("Grupo1"), column_types: vec![], sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, name: "Dim2".into(), columns: vec!["Id".into(), "Grupo2".into()], rows: dim_rows("Grupo2"), column_types: vec![], sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, name: "Dim3".into(), columns: vec!["Id".into(), "Grupo3".into()], rows: dim_rows("Grupo3"), column_types: vec![], sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None,
                     name: "Fato".into(),
                     columns: vec!["Dim1Id".into(), "Dim2Id".into(), "Dim3Id".into(), "Valor".into()],
                     rows: fact_rows,

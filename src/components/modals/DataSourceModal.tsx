@@ -22,7 +22,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
-import { useBiStore } from '../../store/useBiStore';
+import { useBiStore, hasEtlQuery } from '../../store/useBiStore';
 import { mockDbAdapter, restApiAdapter } from '../../adapters/dataSourceAdapter';
 import { NativeDbConnectorPanel } from './DatabaseConnectorModal';
 import { Table, Column, DataType, TableSourceConfig } from '../../types/bi';
@@ -66,6 +66,8 @@ export const DataSourceModal: React.FC = () => {
     replaceTargetTableId,
     setReplaceTargetTableId,
     replaceTableData,
+    appliedSteps,
+    changeTableSource,
   } = useBiStore(useShallow(s => ({
     dataSourceModalOpen: s.dataSourceModalOpen,
     setDataSourceModalOpen: s.setDataSourceModalOpen,
@@ -77,6 +79,8 @@ export const DataSourceModal: React.FC = () => {
     replaceTargetTableId: s.replaceTargetTableId,
     setReplaceTargetTableId: s.setReplaceTargetTableId,
     replaceTableData: s.replaceTableData,
+    appliedSteps: s.appliedSteps,
+    changeTableSource: s.changeTableSource,
   })));
   const [activeTab, setActiveTab] = useState<'files' | 'postgres' | 'api' | 'db' | 'samples'>('files');
   const [nativeImporting, setNativeImporting] = useState(false);
@@ -304,7 +308,7 @@ export const DataSourceModal: React.FC = () => {
     });
   };
 
-  const handleConfirmImportFile = () => {
+  const handleConfirmImportFile = async () => {
     if (!fileData) return;
     const selectedSheets = fileData.sheets.filter(s => s.selected);
     if (selectedSheets.length === 0) {
@@ -314,6 +318,7 @@ export const DataSourceModal: React.FC = () => {
 
     const nowIso = new Date().toISOString();
     const newTables: Table[] = [];
+    const sourceSwaps: { tableId: string; sheetName?: string }[] = [];
 
     for (const s of selectedSheets) {
       const sheetConfig: TableSourceConfig = {
@@ -324,11 +329,23 @@ export const DataSourceModal: React.FC = () => {
       };
 
       if (s.targetMode === 'replace' && s.targetTableId) {
-        replaceTableData(s.targetTableId, s.columns, s.rows, sheetConfig, {
-          duckdbTable: s.duckdbTable,
-          rowsTruncated: s.truncated,
-          totalRows: s.totalRows,
-        });
+        if (fileData.filePath && hasEtlQuery(appliedSteps[s.targetTableId])) {
+          // A tabela já tem uma consulta do Power Query (filtros, colunas
+          // calculadas, etc.): troca SÓ a Fonte (caminho + planilha) e
+          // reaplica as etapas existentes, em vez de substituir os dados
+          // crus — isso é o que preserva as etapas do usuário (bug
+          // relatado: "Substituir dados" trocava tudo pelas etapas padrão
+          // da importação nova). Sem `filePath` (import só do navegador,
+          // sem Tauri) cai no caminho antigo abaixo, que ao menos carrega
+          // os dados novos.
+          sourceSwaps.push({ tableId: s.targetTableId, sheetName: sheetConfig.sheetName });
+        } else {
+          replaceTableData(s.targetTableId, s.columns, s.rows, sheetConfig, {
+            duckdbTable: s.duckdbTable,
+            rowsTruncated: s.truncated,
+            totalRows: s.totalRows,
+          });
+        }
       } else {
         const cleanName = (s.tableName || s.sheetName).trim().replace(/\s+/g, '_');
         newTables.push({
@@ -349,6 +366,15 @@ export const DataSourceModal: React.FC = () => {
       addTables(newTables);
     }
     closeModal();
+    for (const swap of sourceSwaps) {
+      // Depois de fechar o modal: `changeTableSource` relê a fonte e
+      // reaplica a consulta inteira, o que pode levar mais que um tick.
+      void changeTableSource(swap.tableId, {
+        filePath: fileData.filePath!,
+        sheetName: swap.sheetName,
+        sourceType: fileData.sourceType,
+      });
+    }
   };
 
   const handleImportRestApiData = async () => {

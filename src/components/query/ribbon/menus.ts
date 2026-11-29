@@ -4,7 +4,7 @@
 // os testes de "menu config -> EtlStep builders" iteram esta estrutura.
 
 import { DistributiveOmit, EtlStep, EtlType } from '../../../types/etl';
-import { CheckCheck, Check, X, RefreshCw, Code2 } from 'lucide-react';
+import { CheckCheck, Check, X, RefreshCw, Code2, Database } from 'lucide-react';
 import {
   OpDef,
   ParamFieldSpec,
@@ -191,7 +191,7 @@ const dialogAction = (id: string, label: string, dialog: RibbonDialogKind, enabl
 // ---------------------------------------------------------------------------
 // Aba "Página Inicial"
 // ---------------------------------------------------------------------------
-export function homeTab(extra: { onCloseAndApply: () => void; onApply: () => void; onClose: () => void; onRefreshPreview: () => void }): RibbonTabDef {
+export function homeTab(extra: { onCloseAndApply: () => void; onApply: () => void; onClose: () => void; onRefreshPreview: () => void; onChangeSource?: () => void }): RibbonTabDef {
   return {
     id: 'home',
     label: 'Página Inicial',
@@ -211,6 +211,19 @@ export function homeTab(extra: { onCloseAndApply: () => void; onApply: () => voi
             RefreshCw,
             'Relê a fonte e atualiza só a visualização (preview). Não muda o relatório — use "Fechar e Aplicar" para isso.',
           ),
+          ...(extra.onChangeSource
+            ? [
+                action(
+                  'changeSource',
+                  'Configurações da Fonte de Dados',
+                  extra.onChangeSource,
+                  undefined,
+                  undefined,
+                  Database,
+                  'Troca o arquivo (e a planilha) da etapa Fonte desta consulta, mantendo todas as outras etapas — como "Alterar Fonte" no Power BI.',
+                ),
+              ]
+            : []),
           dialogAction('advancedEditor', 'Editor Avançado', 'advancedEditor', undefined, undefined, Code2),
         ],
       },

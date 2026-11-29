@@ -51,6 +51,29 @@ pub struct ExportTablePayload {
     pub is_calculated: Option<bool>,
     #[serde(default)]
     pub calculated_expression: Option<String>,
+    /// v0.12 Frente A2: TMDL `calculationGroup` block, when this table is a
+    /// calculation group dimension (round-trips with `pbi::tmdl::parse_table_tmdl`).
+    #[serde(default)]
+    pub calculation_group: Option<ExportCalcGroupPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportCalcItemPayload {
+    pub name: String,
+    pub expression: String,
+    #[serde(default)]
+    pub ordinal: i32,
+    #[serde(default)]
+    pub format_string_expression: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportCalcGroupPayload {
+    #[serde(default)]
+    pub precedence: i32,
+    pub items: Vec<ExportCalcItemPayload>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -258,6 +281,25 @@ pub struct ExportPbipPayload {
     /// `definition/bookmarks/*.bookmark.json` + `bookmarks.json`.
     #[serde(default)]
     pub bookmarks: Vec<ExportBookmarkPayload>,
+    /// v0.12 Frente A2 (RLS): `definition/roles/*.tmdl` (standard TMDL).
+    #[serde(default)]
+    pub roles: Vec<ExportRolePayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportRoleTablePermissionPayload {
+    pub table: String,
+    pub filter_expression: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportRolePayload {
+    pub name: String,
+    #[serde(default)]
+    pub model_permission: String,
+    pub table_permissions: Vec<ExportRoleTablePermissionPayload>,
 }
 
 pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Result<String, String> {
@@ -306,6 +348,14 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
         if tbl.is_hidden.unwrap_or(false) {
             tmdl.push_str("\tisHidden\n");
         }
+        // v0.12 Frente A2: TMDL `calculationGroup` block (grupo de cálculo),
+        // round-trips with `pbi::tmdl::parse_table_tmdl`'s `calculationGroup`
+        // parsing.
+        if let Some(cg) = &tbl.calculation_group {
+            tmdl.push_str("\tcalculationGroup\n");
+            tmdl.push_str(&format!("\t\tprecedence: {}\n", cg.precedence));
+            tmdl.push('\n');
+        }
         tmdl.push('\n');
 
         // Measures belonging to this table
@@ -326,6 +376,28 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
                 tmdl.push_str(&format!("\t\tdisplayFolder: {}\n", df));
             }
             tmdl.push('\n');
+        }
+
+        // v0.12 Frente A2: calculation items belonging to this calc group table.
+        if let Some(cg) = &tbl.calculation_group {
+            let mut items: Vec<&ExportCalcItemPayload> = cg.items.iter().collect();
+            items.sort_by_key(|it| it.ordinal);
+            for it in items {
+                tmdl.push_str(&format!("\tcalculationItem {} =\n\t\t\t```\n", quote_tmdl_ident(&it.name)));
+                for line in it.expression.lines() {
+                    tmdl.push_str(&format!("\t\t\t{}\n", line));
+                }
+                tmdl.push_str("\t\t\t```\n");
+                tmdl.push_str(&format!("\t\tordinal: {}\n", it.ordinal));
+                if let Some(fsd) = &it.format_string_expression {
+                    tmdl.push_str("\t\tformatStringDefinition =\n\t\t\t\t```\n");
+                    for line in fsd.lines() {
+                        tmdl.push_str(&format!("\t\t\t\t{}\n", line));
+                    }
+                    tmdl.push_str("\t\t\t\t```\n");
+                }
+                tmdl.push('\n');
+            }
         }
 
         // Columns
@@ -373,6 +445,29 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
 
         let tfile = tables_dir.join(format!("{}.tmdl", sanitize_fs_name(&tbl.name)));
         fs::write(&tfile, tmdl).map_err(|e| format!("Erro ao gravar '{}': {}", tfile.display(), e))?;
+    }
+
+    // v0.12 Frente A2 (RLS): `definition/roles/<Nome>.tmdl` (standard TMDL,
+    // round-trips with `pbi::tmdl::parse_role_tmdl`).
+    if !payload.roles.is_empty() {
+        let roles_dir = def_dir.join("roles");
+        fs::create_dir_all(&roles_dir).map_err(|e| format!("Erro ao criar pasta roles: {}", e))?;
+        for role in &payload.roles {
+            let mut role_tmdl = String::new();
+            role_tmdl.push_str(&format!("role {}\n", quote_tmdl_ident(&role.name)));
+            let perm = if role.model_permission.is_empty() { "read" } else { &role.model_permission };
+            role_tmdl.push_str(&format!("\tmodelPermission: {}\n", perm));
+            role_tmdl.push('\n');
+            for p in &role.table_permissions {
+                role_tmdl.push_str(&format!(
+                    "\ttablePermission {} = {}\n",
+                    quote_tmdl_ident(&p.table),
+                    p.filter_expression
+                ));
+            }
+            let rfile = roles_dir.join(format!("{}.tmdl", sanitize_fs_name(&role.name)));
+            fs::write(&rfile, role_tmdl).map_err(|e| format!("Erro ao gravar '{}': {}", rfile.display(), e))?;
+        }
     }
 
     // Relationships
@@ -1196,7 +1291,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let payload = ExportPbipPayload {
             project_name: "Projeto Calculada".into(),
-            tables: vec![ExportTablePayload {
+            tables: vec![ExportTablePayload { calculation_group: None, 
                 name: "CalendarioCalc".into(),
                 is_hidden: Some(false),
                 m_script: None,
@@ -1235,7 +1330,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let payload = ExportPbipPayload {
             project_name: "Projeto RoundTrip".into(),
-            tables: vec![ExportTablePayload {
+            tables: vec![ExportTablePayload { calculation_group: None, 
                 name: "f_Vendas".into(),
                 is_hidden: Some(false),
                 m_script: Some("let\n    Fonte = Csv.Document(File.Contents(\"vendas.csv\"))\nin\n    Fonte".into()),
@@ -1369,7 +1464,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let payload = ExportPbipPayload {
             project_name: "Projeto CondFmt2".into(),
-            tables: vec![ExportTablePayload {
+            tables: vec![ExportTablePayload { calculation_group: None, 
                 name: "f_Vendas".into(),
                 is_hidden: Some(false),
                 m_script: None,
@@ -1586,7 +1681,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let payload = ExportPbipPayload {
             project_name: "Projeto Hierarquia".into(),
-            tables: vec![ExportTablePayload {
+            tables: vec![ExportTablePayload { calculation_group: None, 
                 name: "f_Vendas".into(),
                 is_hidden: Some(false),
                 m_script: None,
@@ -1713,5 +1808,85 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].visual_state, Some(json!({ "v1": { "visible": false } })));
         assert_eq!(list[0].slicer_selections, Some(json!({ "s1": ["Sul"] })));
+    }
+
+    #[test]
+    fn test_pbip_round_trip_calculation_group_and_roles() {
+        // v0.12 Frente A2: write calculationGroup/calculationItem + roles,
+        // then re-parse with the import side (`pbi::tmdl`) to prove the
+        // round-trip -- same pattern as `test_pbip_round_trip_save_and_reopen`.
+        let dir = tempdir().unwrap();
+        let payload = ExportPbipPayload {
+            project_name: "Projeto CalcGroups".into(),
+            tables: vec![ExportTablePayload {
+                calculation_group: Some(ExportCalcGroupPayload {
+                    precedence: 10,
+                    items: vec![
+                        ExportCalcItemPayload {
+                            name: "YTD".into(),
+                            expression: "CALCULATE(SELECTEDMEASURE(), DATESYTD('Date'[Date]))".into(),
+                            ordinal: 1,
+                            format_string_expression: Some("SELECTEDMEASUREFORMATSTRING()".into()),
+                        },
+                        ExportCalcItemPayload {
+                            name: "Atual".into(),
+                            expression: "SELECTEDMEASURE()".into(),
+                            ordinal: 0,
+                            format_string_expression: None,
+                        },
+                    ],
+                }),
+                name: "Time Intelligence".into(),
+                is_hidden: Some(false),
+                m_script: None,
+                columns: vec![ExportColumnPayload {
+                    name: "Name".into(),
+                    data_type: "text".into(),
+                    format_string: None,
+                    sort_by_column: None,
+                    is_hidden: None,
+                    is_calculated: None,
+                    expression: None,
+                }],
+                is_calculated: None,
+                calculated_expression: None,
+            }],
+            relationships: vec![],
+            measures: vec![],
+            pages: vec![],
+            theme_name: None,
+            theme_palette: None,
+            roles: vec![ExportRolePayload {
+                name: "Curitiba".into(),
+                model_permission: "read".into(),
+                table_permissions: vec![ExportRoleTablePermissionPayload {
+                    table: "d_Cliente".into(),
+                    filter_expression: "[Cidade] = \"Curitiba\"".into(),
+                }],
+            }],
+            ..Default::default()
+        };
+        save_pbip_project(dir.path(), &payload).unwrap();
+
+        let sem_dir = dir.path().join("Projeto CalcGroups.SemanticModel");
+        let tmdl_path = sem_dir.join("definition").join("tables").join("Time Intelligence.tmdl");
+        let content = fs::read_to_string(&tmdl_path).expect("tmdl do grupo de cálculo deve existir");
+        let parsed = crate::pbi::tmdl::parse_table_tmdl(&content).expect("tmdl deve parsear");
+        let cg = parsed.calculation_group.expect("calculation group deve round-tripar");
+        assert_eq!(cg.precedence, 10);
+        assert_eq!(cg.items.len(), 2);
+        // Writer sorts by ordinal, so "Atual" (ordinal 0) comes first.
+        assert_eq!(cg.items[0].name, "Atual");
+        assert_eq!(cg.items[1].name, "YTD");
+        assert_eq!(cg.items[1].ordinal, 1);
+        assert_eq!(cg.items[1].format_string_expression.as_deref(), Some("SELECTEDMEASUREFORMATSTRING()"));
+
+        let role_path = sem_dir.join("definition").join("roles").join("Curitiba.tmdl");
+        let role_content = fs::read_to_string(&role_path).expect("tmdl do papel deve existir");
+        let role = crate::pbi::tmdl::parse_role_tmdl(&role_content).expect("tmdl de papel deve parsear");
+        assert_eq!(role.name, "Curitiba");
+        assert_eq!(role.table_permissions.len(), 1);
+        assert_eq!(role.table_permissions[0].table, "d_Cliente");
+        assert_eq!(role.table_permissions[0].filter_expression, "[Cidade] = \"Curitiba\"");
     }
 }

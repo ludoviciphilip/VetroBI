@@ -193,7 +193,7 @@ fn open_pbip_project(
                                 .collect::<HashMap<String, String>>()
                         })
                         .unwrap_or_default();
-                    dax::DaxTableInput {
+                    dax::DaxTableInput { calculation_group: None, 
                         name: t.table_name.clone(),
                         columns: t.columns.iter().map(|c| c.name.clone()).collect(),
                         rows: t.rows.clone(),
@@ -278,6 +278,41 @@ fn sync_model_to_rust(
         .map_err(|_| "Lock DaxModel corrompido".to_string())?;
     guard.sync_from_payload_with_duckdb(payload, freshly_loaded);
     Ok(count)
+}
+
+/// v0.12 Frente A2 (RLS): loads role definitions (from TMDL
+/// `definition/roles/*.tmdl` via `open_pbip_project`, or the UI's own role
+/// editor in `GovernanceView.tsx`). Independent from `sync_model_to_rust` so
+/// switching "view as role" never requires resyncing the whole model.
+#[tauri::command]
+fn set_rls_roles(state: State<'_, AppState>, roles: Vec<dax::DaxRoleInput>) -> Result<(), String> {
+    let mut guard = state.dax_model.lock().map_err(|_| "Lock DaxModel corrompido".to_string())?;
+    guard.roles = roles;
+    // Dropping active roles no longer defined avoids a stale "visualizar
+    // como papel" silently keeping an old filter active.
+    let known: std::collections::HashSet<String> =
+        guard.roles.iter().map(|r| r.name.to_lowercase()).collect();
+    guard.active_roles.retain(|r| known.contains(&r.to_lowercase()));
+    Ok(())
+}
+
+/// v0.12 Frente A2 (RLS): "visualizar como papel". Empty = Admin geral
+/// (sem restrição). Vários papéis simultâneos unem (OR) as linhas visíveis
+/// por tabela — ver `dax::build_rls_row_masks`.
+#[tauri::command]
+fn set_active_roles(state: State<'_, AppState>, roles: Vec<String>) -> Result<(), String> {
+    let mut guard = state.dax_model.lock().map_err(|_| "Lock DaxModel corrompido".to_string())?;
+    guard.active_roles = roles;
+    Ok(())
+}
+
+/// v0.12 Frente A2 (RLS): usuário simulado para `USERPRINCIPALNAME()`/
+/// `USERNAME()` dentro de uma `tablePermission`. Vazio por padrão.
+#[tauri::command]
+fn set_simulated_user(state: State<'_, AppState>, user: String) -> Result<(), String> {
+    let mut guard = state.dax_model.lock().map_err(|_| "Lock DaxModel corrompido".to_string())?;
+    guard.simulated_user = user;
+    Ok(())
 }
 
 #[tauri::command]
@@ -691,6 +726,9 @@ pub fn run() {
             open_pbix_file,
             save_pbip_project,
             sync_model_to_rust,
+            set_rls_roles,
+            set_active_roles,
+            set_simulated_user,
             evaluate_dax_native,
             evaluate_dax_batch_native,
             query_visual_native,

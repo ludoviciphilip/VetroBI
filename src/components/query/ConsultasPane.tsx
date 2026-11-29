@@ -30,13 +30,16 @@ export const ConsultasPane: React.FC<{
   onDuplicate?: (id: string) => void;
   onReference?: (id: string) => void;
   onDelete?: (id: string) => void;
-}> = ({ queries, selectedId, onSelect, onRename, onDuplicate, onReference, onDelete }) => {
+  /** "Alterar Fonte" / "Configurações da fonte de dados": troca o arquivo
+   * da etapa Fonte preservando as demais etapas (paridade com o Power BI). */
+  onChangeSource?: (id: string) => void;
+}> = ({ queries, selectedId, onSelect, onRename, onDuplicate, onReference, onDelete, onChangeSource }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [search, setSearch] = useState('');
   const [menuFor, setMenuFor] = useState<string | null>(null);
 
   const filtered = queries.filter(q => q.name.toLowerCase().includes(search.toLowerCase()));
-  const hasMenu = onRename || onDuplicate || onReference || onDelete;
+  const hasMenu = onRename || onDuplicate || onReference || onDelete || onChangeSource;
 
   if (collapsed) {
     return (
@@ -58,6 +61,7 @@ export const ConsultasPane: React.FC<{
     if (onRename) list.push({ label: 'Renomear', onClick: () => onRename(id) });
     if (onDuplicate) list.push({ label: 'Duplicar', onClick: () => onDuplicate(id) });
     if (onReference) list.push({ label: 'Referência', onClick: () => onReference(id) });
+    if (onChangeSource) list.push({ label: 'Alterar Fonte…', onClick: () => onChangeSource(id) });
     if (onDelete) list.push({ label: 'Excluir', onClick: () => onDelete(id) });
     return list;
   };
