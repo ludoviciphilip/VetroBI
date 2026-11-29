@@ -88,6 +88,7 @@ export const ReportView: React.FC = () => {
   const setActiveView = useBiStore(s => s.setActiveView);
   const applyAllDirtyQueries = useBiStore(s => s.applyAllDirtyQueries);
   const [applyingPending, setApplyingPending] = useState(false);
+  const [applyPendingError, setApplyPendingError] = useState<string | null>(null);
 
   const activePage = pages.find(p => p.id === activePageId) || pages[0];
   // v0.10 (Indicadores/Seleção): visuais ocultados pelo painel "Seleção" (ou por
@@ -242,14 +243,27 @@ export const ReportView: React.FC = () => {
           data-testid="pending-query-changes-bar"
           className="bg-amber-300 dark:bg-amber-700 text-amber-950 dark:text-amber-50 px-4 py-2 flex items-center justify-between shadow-md shrink-0 z-30 border-b border-amber-400 dark:border-amber-600 text-xs font-medium"
         >
-          <span>Há alterações pendentes nas suas consultas que não foram aplicadas.</span>
+          <span>
+            Há alterações pendentes nas suas consultas que não foram aplicadas.
+            {applyPendingError && (
+              <span data-testid="apply-pending-changes-error" className="block mt-0.5 font-bold text-red-900 dark:text-red-200">
+                Falha ao aplicar: {applyPendingError}
+              </span>
+            )}
+          </span>
           <button
             data-testid="apply-pending-changes-btn"
             disabled={applyingPending}
             onClick={async () => {
               setApplyingPending(true);
+              setApplyPendingError(null);
               try {
-                await applyAllDirtyQueries();
+                const result = await applyAllDirtyQueries();
+                if (result.errors) {
+                  setApplyPendingError(`"${result.errors.name}": ${result.errors.message}`);
+                }
+              } catch (e: any) {
+                setApplyPendingError(e?.message || String(e));
               } finally {
                 setApplyingPending(false);
               }

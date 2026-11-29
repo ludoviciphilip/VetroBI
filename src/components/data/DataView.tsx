@@ -122,7 +122,7 @@ export const DataView: React.FC = () => {
 
         {/* Data Grid with Column Stats Header */}
         <div className="flex-1 overflow-auto bg-white dark:bg-slate-900">
-          <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-left border-collapse">
+          <table className="w-max min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-left border-collapse">
             <thead className="bg-slate-50 dark:bg-slate-900/90 sticky top-0 z-10 shadow-xs">
               <tr>
                 <th className="px-3 py-2 text-[10px] font-bold text-slate-400 dark:text-slate-500 bg-slate-100 dark:bg-slate-800/80 border-r border-slate-200 dark:border-slate-800 w-12 text-center">
@@ -182,7 +182,7 @@ export const DataView: React.FC = () => {
                     const val = row[col.name];
                     const isCurrency = col.dataType === 'currency';
                     return (
-                      <td key={col.name} className="px-3 py-1.5 text-slate-700 dark:text-slate-300 border-r border-slate-100 dark:border-slate-800 truncate">
+                      <td key={col.name} className="px-3 py-1.5 text-slate-700 dark:text-slate-300 border-r border-slate-100 dark:border-slate-800 truncate min-w-[140px] max-w-[200px]">
                         {isCurrency ? formatCurrency(val) : String(val ?? '')}
                       </td>
                     );

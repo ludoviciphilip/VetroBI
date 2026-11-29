@@ -36,7 +36,7 @@ describe('ensureQuery / closeAndApplyQuery (round-trip .pbip)', () => {
   beforeEach(() => {
     fromM.mockReset();
     apply.mockReset();
-    useBiStore.setState({ appliedSteps: {}, selectedStepByTable: {} });
+    useBiStore.setState({ appliedSteps: {}, appliedQuerySnapshot: {}, selectedStepByTable: {} });
   });
 
   it('turns the table M into editable steps and keeps the import-resolved file path', async () => {
@@ -52,6 +52,13 @@ describe('ensureQuery / closeAndApplyQuery (round-trip .pbip)', () => {
     expect(q.source).toEqual({ kind: 'excel', path: '/home/x/Rhino.xlsx', sheet: 'Categorias' });
     expect(q.steps.map(s => s.op)).toEqual(['promoteHeaders']);
     expect(useBiStore.getState().appliedSteps.t_pbip).toEqual(q);
+    // v0.12: o import de M já reflete dados aplicados (table.rows veio do
+    // mesmo M), então o snapshot "aplicado" tem de nascer igual às etapas,
+    // senão isQueryDirty() acha a consulta suja assim que o editor abre,
+    // mesmo sem o usuário ter mexido em nada (bug relatado por Luis: banner
+    // "Há alterações pendentes" logo na abertura do projeto).
+    expect(useBiStore.getState().appliedQuerySnapshot.t_pbip).toEqual(q);
+    expect(useBiStore.getState().isQueryDirty('t_pbip')).toBe(false);
     // Segunda chamada não reconverte.
     await useBiStore.getState().ensureQuery('t_pbip');
     expect(fromM).toHaveBeenCalledTimes(1);

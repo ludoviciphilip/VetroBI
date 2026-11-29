@@ -2859,6 +2859,12 @@ export const useBiStore = create<BiState>((set, get) => {
       const raced = get().appliedSteps[tableId];
       if (raced) return raced;
       get().setQuery(tableId, query);
+      // As etapas vieram do M já aplicado pela importação (table.rows reflete
+      // exatamente essas etapas, inclusive depois do dedupe acima): grava o
+      // mesmo valor como "snapshot aplicado", senão isQueryDirty() nunca tem
+      // um snapshot para comparar e todo projeto recém-aberto nasce "sujo"
+      // assim que o usuário abre o Poder Query (mesmo sem editar nada).
+      set({ appliedQuerySnapshot: { ...get().appliedQuerySnapshot, [tableId]: query } });
       return query;
     },
 

@@ -541,7 +541,7 @@ export const PowerQueryView: React.FC = () => {
 
         <div className="flex-1 flex flex-col min-w-0">
           <div className="flex-1 overflow-auto">
-            <table className="min-w-full border-collapse text-[11px]">
+            <table className="w-max min-w-full border-collapse text-[11px]">
               <thead>
                 <tr>
                   {columns.map(col => {
@@ -552,7 +552,7 @@ export const PowerQueryView: React.FC = () => {
                       <th
                         key={col.name}
                         data-testid={`col-header-${col.name}`}
-                        className={`relative border-b border-r border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 px-2 py-1.5 text-left cursor-pointer align-top ${
+                        className={`relative border-b border-r border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 px-2 py-1.5 text-left align-top cursor-pointer min-w-[120px] whitespace-nowrap ${
                           selectedHere ? 'ring-2 ring-inset ring-amber-400 bg-amber-50 dark:bg-amber-900/30' : activeColumn === col.name ? 'ring-1 ring-inset ring-amber-300' : ''
                         }`}
                         onClick={e => {
@@ -608,7 +608,7 @@ export const PowerQueryView: React.FC = () => {
                     {columns.map(col => (
                       <td
                         key={col.name}
-                        className={`border-r border-b border-slate-100 dark:border-slate-800 px-2 py-1 whitespace-nowrap ${
+                        className={`border-r border-b border-slate-100 dark:border-slate-800 px-2 py-1 whitespace-nowrap min-w-[120px] ${
                           isSelected(col.name) ? 'bg-amber-50/60 dark:bg-amber-900/10' : ''
                         }`}
                       >
