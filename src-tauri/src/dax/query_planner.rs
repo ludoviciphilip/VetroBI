@@ -1,7 +1,7 @@
 use crate::dax::{build_filter_context, functions, DaxModel, DaxValue, FilterContext, NativeFilterInput, ValueKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 /// v0.10 Frente G: um nível de agrupamento (eixo de drill ou linha de matriz).
@@ -100,11 +100,19 @@ pub struct NativeVisualQueryResult {
     pub summary_value: Option<f64>,
     pub query_time_ms: f64,
     pub engine: String,
-    /// Frente G: valor (chave) de cada nível para cada categoria, alinhado
-    /// com `categories`. Só presente quando a requisição usa `category_levels`
-    /// ou `matrix_rows`.
+    /// Frente G (v0.12 blank-protocol: agora preenchido também pelo caminho
+    /// de agrupamento simples e pelo segmentador, não só por
+    /// `category_levels`/`matrix_rows`): chave TIPADA de cada categoria
+    /// (`null` para o membro em branco, nunca a string sentinela), alinhada
+    /// com `categories`. Cada entrada é um vetor de 1 chave (agrupamento
+    /// simples/segmentador) ou N chaves (um nível de drill por posição).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub category_keys: Vec<Vec<JsonValue>>,
+    /// v0.12 blank-protocol: chave TIPADA de cada série de LEGENDA (`null`
+    /// para o membro em branco), alinhada com `series`. Vazio quando o
+    /// visual não tem `legend_field` (uma série por campo de valor).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legend_keys: Vec<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matrix: Option<NativeMatrixResult>,
 }
@@ -651,7 +659,7 @@ fn try_vectorized_group_agg(
     y_names: &[String],
     req_table_id: &str,
     agg: &str,
-) -> Option<(Vec<String>, Vec<Vec<Option<f64>>>)> {
+) -> Option<(Vec<String>, Vec<JsonValue>, Vec<Vec<Option<f64>>>)> {
     // Relationship propagation can make a column filter on one table affect
     // visibility on another (or even loop back onto itself via a
     // bidirectional edge touching the same table through a different path).
@@ -698,6 +706,7 @@ fn try_vectorized_group_agg(
     let visible = model.get_visible_row_indices(&tbl.name, base_ctx);
     let mut groups: HashMap<ValueKey, usize> = HashMap::new();
     let mut labels: Vec<String> = Vec::new();
+    let mut typed_keys: Vec<JsonValue> = Vec::new();
     let mut sort_keys: Vec<ValueKey> = Vec::new();
     let mut accs: Vec<Vec<Acc>> = Vec::new();
 
@@ -708,6 +717,13 @@ fn try_vectorized_group_agg(
             let idx = labels.len();
             let disp = catv.as_display_string();
             labels.push(if disp.is_empty() { "Sem dados".to_string() } else { disp });
+            // v0.12 blank-protocol: the TYPED key alongside the label —
+            // `null` only when the category's own `ValueKey` is BLANK,
+            // never inferred from the "Sem dados" text (a real category
+            // whose text happens to BE "Sem dados" keeps its own
+            // `ValueKey`/typed value here, a distinct group from any
+            // blank row — see `collect_sorted_entries` for the same fix).
+            typed_keys.push(if key == ValueKey::Blank { JsonValue::Null } else { catv.to_json() });
             sort_keys.push(row_sort_key_opt(tbl, cat_cidx, r_idx).unwrap_or_else(|| key.clone()));
             accs.push(vec![Acc::default(); n_y]);
             idx
@@ -750,6 +766,7 @@ fn try_vectorized_group_agg(
     order.sort_by(|&a, &b| sort_keys[a].cmp(&sort_keys[b]).then_with(|| labels[a].cmp(&labels[b])));
 
     let mut out_cats = Vec::with_capacity(order.len());
+    let mut out_keys = Vec::with_capacity(order.len());
     let mut grid: Vec<Vec<Option<f64>>> = Vec::with_capacity(order.len());
     for gi in order {
         let row: Vec<Option<f64>> = accs[gi]
@@ -765,10 +782,11 @@ fn try_vectorized_group_agg(
             .collect();
         if row.iter().any(Option::is_some) {
             out_cats.push(labels[gi].clone());
+            out_keys.push(typed_keys[gi].clone());
             grid.push(row);
         }
     }
-    Some((out_cats, grid))
+    Some((out_cats, out_keys, grid))
 }
 
 /// v0.11 Frente G (Rodada 2): the star-schema sibling of
@@ -845,7 +863,7 @@ fn try_vectorized_star_group_agg(
     y_names: &[String],
     req_table_id: &str,
     agg: &str,
-) -> Option<(Vec<String>, Vec<Vec<Option<f64>>>)> {
+) -> Option<(Vec<String>, Vec<JsonValue>, Vec<Vec<Option<f64>>>)> {
     let agg_u = agg.to_ascii_uppercase();
     if !matches!(agg_u.as_str(), "SUM" | "COUNT" | "DISTINCTCOUNT" | "MIN" | "MAX" | "AVG" | "AVERAGE") {
         return None;
@@ -907,8 +925,8 @@ fn try_vectorized_star_group_agg(
     // `#[cold]` so the common case (no orphans — every star schema without
     // a data-quality problem) doesn't pay for building this tuple.
     #[cold]
-    fn orphan_blank_group() -> (ValueKey, String, ValueKey) {
-        (ValueKey::Blank, String::new(), ValueKey::Blank)
+    fn orphan_blank_group() -> (ValueKey, String, JsonValue, ValueKey) {
+        (ValueKey::Blank, String::new(), JsonValue::Null, ValueKey::Blank)
     }
 
     // Pass 1: visible dimension rows -> key(relationship column) -> row index.
@@ -924,6 +942,7 @@ fn try_vectorized_star_group_agg(
     let visible_fact = model.get_visible_row_indices(&fact_tbl.name, base_ctx);
     let mut groups: HashMap<ValueKey, usize> = HashMap::new();
     let mut labels: Vec<String> = Vec::new();
+    let mut typed_keys: Vec<JsonValue> = Vec::new();
     let mut sort_keys: Vec<ValueKey> = Vec::new();
     let mut accs: Vec<Vec<Acc>> = Vec::new();
 
@@ -950,19 +969,24 @@ fn try_vectorized_star_group_agg(
         // to the exact same code as before this change (measured: a
         // `match` building a 3-tuple on both arms cost ~10% on the 1M-row
         // release bench, see this function's module-level perf note).
-        let (group_key, disp, sort_key);
+        let (group_key, disp, typed_key, sort_key);
         if let Some(&dr) = dim_key_to_row.get(&fk_key) {
             let v = &dim_tbl.rows[dr][cat_cidx];
             group_key = v.value_key();
             disp = v.as_display_string();
+            // v0.12 blank-protocol: typed key is `null` only for a
+            // literally-BLANK dim row's own `ValueKey`, never guessed from
+            // the "Sem dados" display text — see `collect_sorted_entries`.
+            typed_key = if group_key == ValueKey::Blank { JsonValue::Null } else { v.to_json() };
             sort_key = row_sort_key_opt(dim_tbl, cat_cidx, dr).unwrap_or_else(|| group_key.clone());
         } else {
-            (group_key, disp, sort_key) = orphan_blank_group();
+            (group_key, disp, typed_key, sort_key) = orphan_blank_group();
         }
 
         let gidx = *groups.entry(group_key).or_insert_with(|| {
             let idx = labels.len();
             labels.push(if disp.is_empty() { "Sem dados".to_string() } else { disp });
+            typed_keys.push(typed_key);
             sort_keys.push(sort_key);
             accs.push(vec![Acc::default(); n_y]);
             idx
@@ -1000,6 +1024,7 @@ fn try_vectorized_star_group_agg(
     order.sort_by(|&a, &b| sort_keys[a].cmp(&sort_keys[b]).then_with(|| labels[a].cmp(&labels[b])));
 
     let mut out_cats = Vec::with_capacity(order.len());
+    let mut out_keys = Vec::with_capacity(order.len());
     let mut grid: Vec<Vec<Option<f64>>> = Vec::with_capacity(order.len());
     for gi in order {
         let row: Vec<Option<f64>> = accs[gi]
@@ -1015,10 +1040,11 @@ fn try_vectorized_star_group_agg(
             .collect();
         if row.iter().any(Option::is_some) {
             out_cats.push(labels[gi].clone());
+            out_keys.push(typed_keys[gi].clone());
             grid.push(row);
         }
     }
-    Some((out_cats, grid))
+    Some((out_cats, out_keys, grid))
 }
 
 pub fn execute_visual_query(
@@ -1095,6 +1121,7 @@ fn execute_visual_query_dax(
             query_time_ms: (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
             engine: "rust-native".to_string(),
             category_keys: Vec::new(),
+            legend_keys: Vec::new(),
             matrix: None,
         });
     }
@@ -1123,6 +1150,7 @@ fn execute_visual_query_dax(
             query_time_ms: (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
             engine: "rust-native".to_string(),
             category_keys: Vec::new(),
+            legend_keys: Vec::new(),
             matrix: None,
         });
     }
@@ -1141,18 +1169,14 @@ fn execute_visual_query_dax(
             .cloned()
             .collect();
         let slicer_ctx = build_filter_context(&remaining_filters, model);
-        let mut cats = BTreeSet::new();
-        if let Some(tbl) = model.get_table(&slicer_tbl_name) {
-            if let Some(cidx) = tbl.get_col_idx(&slicer_col) {
-                for r_idx in model.get_visible_row_indices(&tbl.name, &slicer_ctx) {
-                    let s = tbl.rows[r_idx][cidx].as_display_string();
-                    if !s.is_empty() {
-                        cats.insert(s);
-                    }
-                }
-            }
-        }
-        let cat_vec: Vec<String> = cats.into_iter().collect();
+        // v0.12 blank-protocol: reusa `collect_sorted_entries` (em vez de um
+        // `BTreeSet<String>` à parte) para que o segmentador também ganhe o
+        // bucket do membro em branco (órfão/linha BLANK da dimensão) com a
+        // chave TIPADA (`null`), em vez de nunca mostrá-lo e nunca poder
+        // filtrar por ele — mesma fonte de verdade do gráfico/legenda.
+        let entries = collect_sorted_entries(model, &slicer_tbl_name, &slicer_col, &slicer_ctx, true);
+        let cat_vec: Vec<String> = entries.iter().map(|(label, _, _)| label.clone()).collect();
+        let cat_keys: Vec<Vec<JsonValue>> = entries.iter().map(|(_, _, k)| vec![k.clone()]).collect();
         let ones = vec![Some(1.0); cat_vec.len()];
         return Ok(NativeVisualQueryResult {
             categories: cat_vec,
@@ -1163,7 +1187,8 @@ fn execute_visual_query_dax(
             summary_value: None,
             query_time_ms: (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
             engine: "rust-native".to_string(),
-            category_keys: Vec::new(),
+            category_keys: cat_keys,
+            legend_keys: Vec::new(),
             matrix: None,
         });
     }
@@ -1201,9 +1226,10 @@ fn execute_visual_query_dax(
         // least one cell is non-blank, and columns that have data on kept rows.
         let mut grid: Vec<Vec<Option<f64>>> = Vec::with_capacity(cat_entries.len());
         let mut kept_cats: Vec<String> = Vec::with_capacity(cat_entries.len());
-        for (cat_label, cat_key) in &cat_entries {
+        let mut kept_cat_keys: Vec<JsonValue> = Vec::with_capacity(cat_entries.len());
+        for (cat_label, cat_key, cat_json_key) in &cat_entries {
             let mut row_vals = Vec::with_capacity(leg_entries.len());
-            for (_, leg_key) in &leg_entries {
+            for (_, leg_key, _) in &leg_entries {
                 let mut cell_ctx = base_ctx.clone();
                 let mut s1 = HashSet::new();
                 s1.insert(cat_key.clone());
@@ -1220,18 +1246,21 @@ fn execute_visual_query_dax(
             }
             if row_vals.iter().any(Option::is_some) {
                 kept_cats.push(cat_label.clone());
+                kept_cat_keys.push(cat_json_key.clone());
                 grid.push(row_vals);
             }
         }
 
         let mut out_series = Vec::with_capacity(leg_entries.len());
-        for (l_idx, (leg_label, _)) in leg_entries.iter().enumerate() {
+        let mut kept_leg_keys: Vec<JsonValue> = Vec::with_capacity(leg_entries.len());
+        for (l_idx, (leg_label, _, leg_json_key)) in leg_entries.iter().enumerate() {
             let data: Vec<Option<f64>> = grid.iter().map(|r| r[l_idx]).collect();
             if data.iter().any(Option::is_some) {
                 out_series.push(NativeVisualSeries {
                     name: leg_label.clone(),
                     data,
                 });
+                kept_leg_keys.push(leg_json_key.clone());
             }
         }
         return Ok(NativeVisualQueryResult {
@@ -1240,7 +1269,8 @@ fn execute_visual_query_dax(
             summary_value: None,
             query_time_ms: (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
             engine: "rust-native".to_string(),
-            category_keys: Vec::new(),
+            category_keys: kept_cat_keys.into_iter().map(|k| vec![k]).collect(),
+            legend_keys: kept_leg_keys,
             matrix: None,
         });
     }
@@ -1251,7 +1281,7 @@ fn execute_visual_query_dax(
         .iter()
         .map(|yf| yf.trim().trim_start_matches('Σ').trim().to_string())
         .collect();
-    let (kept_cats, grid) = if let Some(fast) =
+    let (kept_cats, kept_cat_keys, grid) = if let Some(fast) =
         try_vectorized_group_agg(model, &base_ctx, &cat_tbl_name, &cat_col, &y_names, &req.table_id, agg)
     {
         fast
@@ -1269,8 +1299,9 @@ fn execute_visual_query_dax(
         // this was made lazy).
         let cat_entries = collect_sorted_entries(model, &cat_tbl_name, &cat_col, &base_ctx, true);
         let mut kept_cats: Vec<String> = Vec::with_capacity(cat_entries.len());
+        let mut kept_cat_keys: Vec<JsonValue> = Vec::with_capacity(cat_entries.len());
         let mut grid: Vec<Vec<Option<f64>>> = Vec::with_capacity(cat_entries.len());
-        for (cat_label, cat_key) in &cat_entries {
+        for (cat_label, cat_key, cat_json_key) in &cat_entries {
             let mut cctx = base_ctx.clone();
             let mut s = HashSet::new();
             s.insert(cat_key.clone());
@@ -1281,10 +1312,11 @@ fn execute_visual_query_dax(
                 .collect();
             if row_vals.iter().any(Option::is_some) {
                 kept_cats.push(cat_label.clone());
+                kept_cat_keys.push(cat_json_key.clone());
                 grid.push(row_vals);
             }
         }
-        (kept_cats, grid)
+        (kept_cats, kept_cat_keys, grid)
     };
 
     let mut out_series = Vec::with_capacity(y_names.len());
@@ -1301,7 +1333,8 @@ fn execute_visual_query_dax(
         summary_value: None,
         query_time_ms: (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
         engine: "rust-native".to_string(),
-        category_keys: Vec::new(),
+        category_keys: kept_cat_keys.into_iter().map(|k| vec![k]).collect(),
+        legend_keys: Vec::new(),
         matrix: None,
     })
 }
@@ -1472,24 +1505,38 @@ fn collect_sorted_entries(
     col_name: &str,
     ctx: &FilterContext,
     keep_blank_as_sem_dados: bool,
-) -> Vec<(String, ValueKey)> {
+) -> Vec<(String, ValueKey, JsonValue)> {
     let Some(tbl) = model.get_table(tbl_name) else {
         return Vec::new();
     };
     let Some(cidx) = tbl.get_col_idx(col_name) else {
         return Vec::new();
     };
-    let mut map: HashMap<String, (Option<ValueKey>, ValueKey)> = HashMap::new();
+    // v0.12 blank-protocol: grouped by the row's typed `ValueKey`, NEVER by
+    // its display label. The old version grouped by label text, so a real
+    // dimension value whose text happens to be "Sem dados" collided with
+    // the blank-member bucket (also labelled "Sem dados") in the SAME
+    // HashMap entry — one of the two silently disappeared, and whichever
+    // survived filtered as BLANK on click. Grouping by `ValueKey` keeps
+    // them as two distinct entries (blank's key is always `ValueKey::Blank`
+    // / `JsonValue::Null`; a real "Sem dados" row's key is its own
+    // case-folded text), which is also what `collect_groups` below already
+    // does for the matrix/drill paths.
+    let mut map: HashMap<ValueKey, (Option<ValueKey>, String, JsonValue)> = HashMap::new();
+    let mut blank_present = false;
     for r_idx in model.get_visible_row_indices(&tbl.name, ctx) {
         let v = &tbl.rows[r_idx][cidx];
-        let disp = v.as_display_string();
-        if disp.is_empty() && !keep_blank_as_sem_dados {
+        let vkey = v.value_key();
+        if vkey == ValueKey::Blank {
+            if keep_blank_as_sem_dados {
+                blank_present = true;
+            }
             continue;
         }
-        let label = if disp.is_empty() { "Sem dados".to_string() } else { disp };
-        let key = v.value_key();
         let sb_key = row_sort_key_opt(tbl, cidx, r_idx);
-        let entry = map.entry(label).or_insert((None, key));
+        let entry = map
+            .entry(vkey.clone())
+            .or_insert_with(|| (None, v.as_display_string(), v.to_json()));
         if entry.0.is_none() && sb_key.is_some() {
             entry.0 = sb_key;
         }
@@ -1501,21 +1548,24 @@ fn collect_sorted_entries(
     // `DaxModel::get_visible_row_indices`'s propagation fix) has a visible
     // home and the visual's total matches the unfiltered measure.
     if keep_blank_as_sem_dados
-        && !map.contains_key("Sem dados")
+        && !blank_present
         && model.blank_member_visible(&tbl.name.to_lowercase(), ctx)
         && relationship_orphans_exist(model, ctx, &tbl.name)
     {
-        map.insert("Sem dados".to_string(), (None, ValueKey::Blank));
+        blank_present = true;
     }
-    let mut vec: Vec<(ValueKey, String, ValueKey)> = map
+    let mut vec: Vec<(ValueKey, String, ValueKey, JsonValue)> = map
         .into_iter()
-        .map(|(label, (sb_opt, vkey))| {
+        .map(|(vkey, (sb_opt, label, jkey))| {
             let order_key = sb_opt.unwrap_or_else(|| vkey.clone());
-            (order_key, label, vkey)
+            (order_key, label, vkey, jkey)
         })
         .collect();
+    if blank_present {
+        vec.push((ValueKey::Blank, "Sem dados".to_string(), ValueKey::Blank, JsonValue::Null));
+    }
     vec.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    vec.into_iter().map(|(_, label, vkey)| (label, vkey)).collect()
+    vec.into_iter().map(|(_, label, vkey, jkey)| (label, vkey, jkey)).collect()
 }
 
 /// v0.11 Frente I: `pub(crate)` para que `matrix_columns.rs` reutilize o mesmo
@@ -1741,6 +1791,7 @@ fn execute_levels_query(
         query_time_ms: elapsed_ms(t0),
         engine: "rust-native".to_string(),
         category_keys,
+        legend_keys: Vec::new(),
         matrix: None,
     }
 }
@@ -1834,6 +1885,7 @@ fn execute_matrix_query(
         query_time_ms: elapsed_ms(t0),
         engine: "rust-native".to_string(),
         category_keys: rows.iter().map(|r| vec![r.key.clone()]).collect(),
+        legend_keys: Vec::new(),
         matrix: Some(NativeMatrixResult {
             rows,
             column_totals,
@@ -2023,11 +2075,12 @@ mod tests {
         y_names: &[String],
         req_table_id: &str,
         agg: &str,
-    ) -> (Vec<String>, Vec<Vec<Option<f64>>>) {
+    ) -> (Vec<String>, Vec<JsonValue>, Vec<Vec<Option<f64>>>) {
         let cat_entries = collect_sorted_entries(model, cat_tbl_name, cat_col, base_ctx, true);
         let mut kept_cats = Vec::new();
+        let mut kept_cat_keys = Vec::new();
         let mut grid = Vec::new();
-        for (cat_label, cat_key) in &cat_entries {
+        for (cat_label, cat_key, cat_json_key) in &cat_entries {
             let mut cctx = base_ctx.clone();
             let mut s = HashSet::new();
             s.insert(cat_key.clone());
@@ -2038,10 +2091,11 @@ mod tests {
                 .collect();
             if row_vals.iter().any(Option::is_some) {
                 kept_cats.push(cat_label.clone());
+                kept_cat_keys.push(cat_json_key.clone());
                 grid.push(row_vals);
             }
         }
-        (kept_cats, grid)
+        (kept_cats, kept_cat_keys, grid)
     }
 
     #[test]
@@ -2296,7 +2350,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("star fast path must fire for agg {agg}"));
             let oracle = oracle_star_group_agg(&model, &base_ctx, "dCategoria", "CatID", "Categoria", "fFast", "CatID", &y_names, agg);
             assert_eq!(
-                sort_by_label(fast.0, fast.1),
+                sort_by_label(fast.0, fast.2),
                 sort_by_label(oracle.0, oracle.1),
                 "mismatch for agg {agg}"
             );
@@ -2321,9 +2375,9 @@ mod tests {
         for agg in ["SUM", "COUNT", "MIN", "MAX", "AVERAGE", "DISTINCTCOUNT"] {
             let fast = try_vectorized_star_group_agg(&model, &base_ctx, "dCategoria", "Categoria", &y_names, "fFast", agg).unwrap();
             let oracle = oracle_star_group_agg(&model, &base_ctx, "dCategoria", "CatID", "Categoria", "fFast", "CatID", &y_names, agg);
-            assert_eq!(sort_by_label(fast.0, fast.1), sort_by_label(oracle.0, oracle.1), "mismatch for agg {agg} with a dim filter");
+            assert_eq!(sort_by_label(fast.0, fast.2), sort_by_label(oracle.0, oracle.1), "mismatch for agg {agg} with a dim filter");
             // Explicit sanity check: no "Sem dados" / "BlankKeyDim" category survives.
-            let (cats, _) = try_vectorized_star_group_agg(&model, &base_ctx, "dCategoria", "Categoria", &y_names, "fFast", agg).unwrap();
+            let (cats, _, _) = try_vectorized_star_group_agg(&model, &base_ctx, "dCategoria", "Categoria", &y_names, "fFast", agg).unwrap();
             assert!(!cats.contains(&"Sem dados".to_string()));
             assert!(!cats.contains(&"BlankKeyDim".to_string()));
         }
@@ -2346,7 +2400,7 @@ mod tests {
         for agg in ["SUM", "COUNT", "MIN", "MAX", "AVG", "AVERAGE", "DISTINCTCOUNT"] {
             let fast = try_vectorized_star_group_agg(&model, &base_ctx, "dCategoria", "Categoria", &y_names, "fFast", agg).unwrap();
             let oracle = oracle_star_group_agg(&model, &base_ctx, "dCategoria", "CatID", "Categoria", "fFast", "CatID", &y_names, agg);
-            assert_eq!(sort_by_label(fast.0, fast.1), sort_by_label(oracle.0, oracle.1), "mismatch for agg {agg} with a fact filter");
+            assert_eq!(sort_by_label(fast.0, fast.2), sort_by_label(oracle.0, oracle.1), "mismatch for agg {agg} with a fact filter");
         }
     }
 
@@ -2449,7 +2503,7 @@ mod tests {
                     .unwrap_or_else(|| panic!("run {i}: star fast path must fire for agg {agg}"));
                 let oracle = oracle_star_group_agg(&model, &base_ctx, "dCategoria", "CatID", "Categoria", "fFast", "CatID", &y_names, agg);
                 assert_eq!(
-                    sort_by_label(fast.0, fast.1),
+                    sort_by_label(fast.0, fast.2),
                     sort_by_label(oracle.0, oracle.1),
                     "run {i}: mismatch for agg {agg}"
                 );

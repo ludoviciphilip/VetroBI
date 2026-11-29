@@ -101,6 +101,7 @@ fn apply_to_result_appends_series_and_lets_later_calc_reference_earlier_one() {
         query_time_ms: 0.0,
         engine: "rust-native".into(),
         category_keys: Vec::new(),
+        legend_keys: Vec::new(),
         matrix: None,
     };
 

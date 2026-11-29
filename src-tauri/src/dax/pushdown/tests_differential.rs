@@ -141,6 +141,61 @@ fn grouped_sum_matches_dax_with_blanks_blank_member_and_orphan_fk() {
     assert_eq!(total, 1080.0, "visual total must match the unfiltered measure total");
 }
 
+/// v0.12 blank-protocol: a dimension can have a REAL row whose text is
+/// literally "Sem dados" (the same string the engine uses as the
+/// blank-member sentinel label). It must stay a category DISTINCT from the
+/// orphan FK's blank bucket, each with its own TYPED key (the real row's
+/// own string vs. `null` for the blank member) — never merged by matching
+/// on the label text (see `query_planner.rs::collect_sorted_entries` /
+/// `try_vectorized_star_group_agg`).
+#[test]
+fn real_sem_dados_text_category_stays_distinct_from_blank_member_key() {
+    let conn = open_mem();
+    conn.execute_batch(
+        "CREATE TABLE dCategoria (Id INTEGER, Nome VARCHAR);
+         INSERT INTO dCategoria VALUES (1, 'A'), (2, 'Sem dados');
+         CREATE TABLE fVendas (CategoriaId INTEGER, Valor DOUBLE);
+         INSERT INTO fVendas VALUES (1, 100.0), (2, 20.0), (99, 500.0);",
+    )
+    .expect("seed fixture");
+    let model = build_model(
+        &conn,
+        &[
+            ("dCategoria", "dCategoria", &[Some("number"), Some("text")]),
+            ("fVendas", "fVendas", &[Some("number"), Some("number")]),
+        ],
+        vec![DaxRelationshipInput {
+            from_table: "fVendas".into(),
+            from_column: "CategoriaId".into(),
+            to_table: "dCategoria".into(),
+            to_column: "Id".into(),
+            cross_filter_direction: "single".into(),
+            is_active: true,
+        }],
+        vec![],
+    );
+    let r = req("column", Some("dCategoria.Nome"), &["Valor"], Some("SUM"));
+    let dax = execute_visual_query(&model, &r).unwrap();
+
+    let sem_dados_positions: Vec<usize> = dax
+        .categories
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| *c == "Sem dados")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(sem_dados_positions.len(), 2, "categories = {:?}", dax.categories);
+
+    let keys: Vec<serde_json::Value> = sem_dados_positions.iter().map(|&i| dax.category_keys[i][0].clone()).collect();
+    assert!(keys.contains(&serde_json::json!("Sem dados")), "chave tipada do valor real, got {:?}", keys);
+    assert!(keys.contains(&serde_json::Value::Null), "chave null do membro em branco, got {:?}", keys);
+
+    // Totais: linha real "Sem dados" (Id=2) = 20; bucket órfão (FK=99) = 500.
+    let vals: Vec<Option<f64>> = sem_dados_positions.iter().map(|&i| dax.series[0].data[i]).collect();
+    assert!(vals.contains(&Some(20.0)), "vals = {:?}", vals);
+    assert!(vals.contains(&Some(500.0)), "vals = {:?}", vals);
+}
+
 #[test]
 fn grouped_count_distinctcount_average_match_dax() {
     let conn = open_mem();
