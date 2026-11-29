@@ -345,6 +345,19 @@ interface BiState {
   ensureQuery: (tableId: string) => Promise<EtlQuery>;
   /** "Atualizar" de uma tabela com consulta ETL: relê a fonte bruta e reaplica as etapas. */
   refreshEtlTable: (tableId: string) => Promise<void>;
+  /**
+   * "Alterar Fonte" / "Configurações da fonte de dados": troca só o
+   * caminho do arquivo (e a planilha/tabela, se informado) da etapa Fonte
+   * de uma consulta existente, preservando TODAS as etapas do usuário —
+   * paridade com o Power BI (editar a etapa Fonte ou Configurações da
+   * fonte de dados nunca apaga etapas). Reaplica a consulta inteira contra
+   * o novo arquivo; se uma etapa usar uma coluna que não existe mais, ela
+   * fica com erro (como no Power BI), mas não é removida.
+   */
+  changeTableSource: (
+    tableId: string,
+    patch: { filePath: string; sheetName?: string; sourceType?: TableSourceConfig['type'] }
+  ) => Promise<{ ok: boolean; message: string }>;
   setQuery: (tableId: string, query: EtlQuery) => void;
   addQueryStep: (tableId: string, step: EtlStep) => void;
   updateQueryStep: (tableId: string, stepId: string, patch: Partial<EtlStep>) => void;
@@ -499,7 +512,7 @@ function withTimeout<T>(p: Promise<T>, label: string, ms = REFRESH_STEP_TIMEOUT_
 }
 
 /** A tabela tem uma consulta ETL que precisa ser reexecutada na atualização. */
-function hasEtlQuery(q: EtlQuery | undefined): q is EtlQuery {
+export function hasEtlQuery(q: EtlQuery | undefined): q is EtlQuery {
   return !!q && (q.steps.length > 0 || q.source.kind !== 'inline');
 }
 
@@ -3013,6 +3026,67 @@ export const useBiStore = create<BiState>((set, get) => {
       const pbipRoot = table.sourceConfig?.pbipRoot || get().sourcePbipPath || undefined;
       await withTimeout(etlLoadRaw({ query: query.name, source: query.source, pbipRoot }), `Fonte de "${table.name}"`);
       await withTimeout(get().closeAndApplyQuery(tableId), `Consulta de "${table.name}"`);
+    },
+
+    changeTableSource: async (tableId, patch) => {
+      const table = get().tables.find(t => t.id === tableId || t.name === tableId);
+      if (!table) return { ok: false, message: 'Tabela não encontrada no modelo.' };
+
+      // Garante que a consulta exista (deriva do M do .pbip na primeira vez,
+      // igual ao editor do Power Query) ANTES de trocar a fonte — senão
+      // `ensureQuery` reconstruiria as etapas do M antigo depois da troca.
+      const query = await get().ensureQuery(table.id);
+
+      const lower = patch.filePath.toLowerCase();
+      const sourceType: TableSourceConfig['type'] =
+        patch.sourceType ||
+        (lower.endsWith('.csv') ? 'csv' : lower.endsWith('.parquet') ? 'parquet' : lower.endsWith('.json') ? 'json' : 'xlsx');
+      const kind: EtlSource['kind'] =
+        sourceType === 'csv' ? 'csv' : sourceType === 'parquet' ? 'parquet' : sourceType === 'json' ? 'json' : 'excel';
+
+      // Só a Fonte muda: caminho (e planilha, se o usuário escolheu uma
+      // nova); as etapas do usuário (filtros, colunas calculadas, etc.)
+      // seguem intactas em query.steps.
+      const newSource: EtlSource = {
+        ...query.source,
+        kind,
+        path: patch.filePath,
+        sheet: kind === 'excel' ? (patch.sheetName ?? query.source.sheet) : undefined,
+        table: undefined,
+        m: undefined,
+      };
+      get().setQuery(table.id, { ...query, source: newSource });
+
+      set(s => ({
+        tables: s.tables.map(t =>
+          t.id === table.id
+            ? {
+                ...t,
+                sourceConfig: {
+                  ...t.sourceConfig,
+                  type: sourceType,
+                  filePath: patch.filePath,
+                  sheetName: kind === 'excel' ? (patch.sheetName ?? t.sourceConfig?.sheetName) : undefined,
+                  lastRefreshedAt: new Date().toISOString(),
+                },
+              }
+            : t
+        ),
+      }));
+
+      try {
+        // Relê a fonte nova e reaplica TODAS as etapas existentes — se uma
+        // etapa usar uma coluna que sumiu no arquivo novo, ela fica com
+        // erro (como no Power BI), mas não é removida nem substituída.
+        await get().refreshEtlTable(table.id);
+        await withTimeout(pushModelToRustAsync(get().tables, get().relationships, get().measures), 'Sincronizar modelo');
+        set(s => ({ dataVersion: s.dataVersion + 1 }));
+        return { ok: true, message: `Fonte de "${table.name}" atualizada — etapas preservadas.` };
+      } catch (err: any) {
+        const msg = err?.message || String(err);
+        set(s => ({ dataVersion: s.dataVersion + 1 }));
+        return { ok: false, message: msg };
+      }
     },
 
     refreshTableData: async (tableId) => {

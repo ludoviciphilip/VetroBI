@@ -4,7 +4,7 @@ import { useBiStore } from '../../store/useBiStore';
 import { EtlStep, EtlPreviewResult, Cond, DistributiveOmit, EtlType } from '../../types/etl';
 import { etlPreview, etlToM, etlFromM, etlStepM, etlLoadRaw, ETL_BROWSER_FALLBACK_NOTICE } from '../../services/etl/etlClient';
 import { editStepFormula, FormulaBarEditError } from '../../services/etl/formulaBarEdit';
-import { isTauriRuntime } from '../../bridge/tauriBridge';
+import { isTauriRuntime, pickDataFile } from '../../bridge/tauriBridge';
 import { ColumnTypeIcon, etlTypeFromDuckType } from './ColumnTypeIcon';
 import { ColumnFilterMenu } from './ColumnFilterMenu';
 import { ColumnContextMenu, ColumnMenuAction } from './ColumnContextMenu';
@@ -69,6 +69,7 @@ export const PowerQueryView: React.FC = () => {
     renameTable,
     duplicateTable,
     deleteTable,
+    changeTableSource,
   } = useBiStore();
 
   const [selectedTableId, setSelectedTableId] = useState<string>(tables[0]?.id || '');
@@ -278,6 +279,24 @@ export const PowerQueryView: React.FC = () => {
     }
   };
 
+  // "Configurações da Fonte de Dados" / "Alterar Fonte" (ribbon e menu de
+  // contexto da consulta): troca só o caminho do arquivo (e a planilha) da
+  // etapa Fonte, preservando todas as outras etapas — paridade com o Power
+  // BI (que nunca apaga etapas ao trocar a fonte). Sem Tauri (navegador)
+  // não há seletor de arquivo nativo; o fluxo fica restrito ao app desktop.
+  const handleChangeSource = async (id: string) => {
+    if (!isTauriRuntime()) {
+      showToast('Trocar a fonte do arquivo exige o aplicativo desktop (Tauri).');
+      return;
+    }
+    const path = await pickDataFile();
+    if (!path) return;
+    const table = tables.find(t => t.id === id);
+    const existingSheet = table?.sourceConfig?.sheetName;
+    const res = await changeTableSource(id, { filePath: path, sheetName: existingSheet });
+    showToast(res.message);
+  };
+
 
   const addStep = (step: DistributiveOmit<EtlStep, 'id'>) => {
     addQueryStep(selectedTableId, { ...step, id: newStepId() } as EtlStep);
@@ -362,7 +381,7 @@ export const PowerQueryView: React.FC = () => {
   };
 
   const tabs: RibbonTabDef[] = [
-    homeTab({ onCloseAndApply: () => void handleCloseAndApply(), onApply: () => void handleApply(), onClose: handleClose, onRefreshPreview: () => void handleRefreshPreview() }),
+    homeTab({ onCloseAndApply: () => void handleCloseAndApply(), onApply: () => void handleApply(), onClose: handleClose, onRefreshPreview: () => void handleRefreshPreview(), onChangeSource: selectedTableId ? () => void handleChangeSource(selectedTableId) : undefined }),
     transformTab(),
     addColumnTab(),
     viewTab(toggles, key => setToggles(t => ({ ...t, [key]: !t[key] }))),
@@ -517,6 +536,7 @@ export const PowerQueryView: React.FC = () => {
           onDuplicate={handleDuplicateQuery}
           onReference={handleReferenceQuery}
           onDelete={handleDeleteQuery}
+          onChangeSource={id => void handleChangeSource(id)}
         />
 
         <div className="flex-1 flex flex-col min-w-0">
