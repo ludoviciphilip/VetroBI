@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useBiStore } from '../../store/useBiStore';
 import { Goal } from '../../types/bi';
-import { formatCurrency, formatPercent } from '../../engine/dataEngine';
+import { formatCurrency, formatPercent } from '../../lib/formatter';
 
 export const DashboardsView: React.FC = () => {
   const {
