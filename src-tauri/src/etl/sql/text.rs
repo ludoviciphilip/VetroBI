@@ -37,7 +37,7 @@ pub(super) fn compile_text_step(ctx: &mut CompileCtx<'_>, chain: &Chain, p: Stri
                             } else {
                                 // Mixed types: the column becomes text (M would hold both).
                                 let rep = match replace {
-                                    Scalar::Number(n) => lit_str(&super::m_parse::format_m_number(*n)),
+                                    Scalar::Number(n) => lit_str(&crate::etl::m_parse::format_m_number(*n)),
                                     Scalar::Bool(b) => lit_str(if *b { "true" } else { "false" }),
                                     other => lit_scalar(other)?,
                                 };

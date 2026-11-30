@@ -2,10 +2,14 @@
 
 use super::grouping::{collect_groups, eval_field_opt};
 use super::{NativeGroupLevel, NativeVisualQueryRequest, NativeVisualQueryResult, NativeVisualSeries};
-use crate::dax::{DaxModel, DaxValue, FilterContext, ValueKey};
+use crate::dax::{DaxModel, FilterContext, ValueKey};
+#[cfg(test)]
+use crate::dax::DaxValue;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+#[cfg(test)]
+use std::collections::HashMap;
 use std::time::Instant;
 
 /// Frente G: uma linha da matriz hierárquica. `values` é a medida avaliada no

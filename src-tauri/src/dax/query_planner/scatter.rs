@@ -4,6 +4,7 @@ use super::grouping::{eval_field_opt, resolve_table_and_col};
 use super::{collect_groups, NativeGroupLevel, NativeVisualQueryRequest};
 use crate::dax::{build_filter_context, DaxModel, NativeFilterInput};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use std::collections::HashMap;
 use std::time::Instant;
 

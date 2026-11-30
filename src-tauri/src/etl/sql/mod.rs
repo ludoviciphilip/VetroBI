@@ -1,27 +1,3 @@
-// v0.12 Rodada 3, Frente G: `etl/sql.rs` (~2.160 linhas) dividido por
-// familia de etapa (refatoracao pura; so moveu codigo, sem mudar o SQL
-// gerado nem os comandos Tauri). `compile_step` virou um despachante: cada
-// `StepKind` vai para o modulo da sua familia, que reusa os mesmos
-// helpers deste arquivo (`sel`, `qi`, `Chain`, `CompileCtx`, ...) via
-// `use super::*;`.
-//
-// - columns.rs: colunas (renomear, remover, selecionar, duplicar, indice,
-//   condicional, personalizada, transformar, dividir, mesclar colunas).
-// - rows.rs: linhas (filtrar, duplicatas, ordenar, intervalo, erros).
-// - text.rs: texto (substituir valores, preencher, transformar texto).
-// - types.rs: tipos (changeType).
-// - combine.rs: combinar (mesclar/acrescentar consultas).
-// - group.rs: agrupar (groupBy).
-// - pivot.rs: pivot/unpivot/transpor/promover e rebaixar cabecalhos.
-
-mod columns;
-mod combine;
-mod group;
-mod pivot;
-mod rows;
-mod text;
-mod types;
-
 //! `EtlQuery` → DuckDB SQL: a chain of CTEs, one per step, reading from
 //! `raw__<query>`.
 //!
@@ -46,6 +22,32 @@ mod types;
 //!   `removeRowsWithErrors` drops rows whose flags (all, or the listed
 //!   columns') are TRUE. Flags follow renames/duplicates/merges and are
 //!   dropped by reshaping steps (group, pivot, unpivot, append).
+
+
+// v0.12 Rodada 3, Frente G: `etl/sql.rs` (~2.160 linhas) dividido por
+// familia de etapa (refatoracao pura; so moveu codigo, sem mudar o SQL
+// gerado nem os comandos Tauri). `compile_step` virou um despachante: cada
+// `StepKind` vai para o modulo da sua familia, que reusa os mesmos
+// helpers deste arquivo (`sel`, `qi`, `Chain`, `CompileCtx`, ...) via
+// `use super::*;`.
+//
+// - columns.rs: colunas (renomear, remover, selecionar, duplicar, indice,
+//   condicional, personalizada, transformar, dividir, mesclar colunas).
+// - rows.rs: linhas (filtrar, duplicatas, ordenar, intervalo, erros).
+// - text.rs: texto (substituir valores, preencher, transformar texto).
+// - types.rs: tipos (changeType).
+// - combine.rs: combinar (mesclar/acrescentar consultas).
+// - group.rs: agrupar (groupBy).
+// - pivot.rs: pivot/unpivot/transpor/promover e rebaixar cabecalhos.
+
+
+mod columns;
+mod combine;
+mod group;
+mod pivot;
+mod rows;
+mod text;
+mod types;
 
 use super::custom_expr;
 use super::model::*;
