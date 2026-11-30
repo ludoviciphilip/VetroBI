@@ -1201,11 +1201,15 @@ fn build_pbir_matrix_subtotal_objects(vis: &ExportVisualPayload) -> Option<serde
 /// `migrateMatrixSubtotals` em `src/lib/migrations/drill.ts`).
 fn build_pbir_matrix_total_objects(vis: &ExportVisualPayload) -> Option<serde_json::Value> {
     let mut props = serde_json::Map::new();
-    if let Some(v) = vis.matrix_row_totals {
-        props.insert("rowTotals".into(), json!({ "expr": { "Literal": { "Value": if v { "true" } else { "false" } } } }));
+    // `rowTotals`/`columnTotals` are not confirmed in the official PBIR schema,
+    // so they are only written when they differ from Power BI's default (on).
+    // A matrix that keeps its grand totals exports byte-for-byte like before,
+    // and Power BI never sees an unverified property on the common path.
+    if vis.matrix_row_totals == Some(false) {
+        props.insert("rowTotals".into(), json!({ "expr": { "Literal": { "Value": "false" } } }));
     }
-    if let Some(v) = vis.matrix_column_totals {
-        props.insert("columnTotals".into(), json!({ "expr": { "Literal": { "Value": if v { "true" } else { "false" } } } }));
+    if vis.matrix_column_totals == Some(false) {
+        props.insert("columnTotals".into(), json!({ "expr": { "Literal": { "Value": "false" } } }));
     }
     if props.is_empty() {
         None
@@ -2224,7 +2228,8 @@ mod tests {
         assert!(visual_json.contains("Cidade"), "nível desligado deve referenciar o campo certo");
         assert!(visual_json.contains("rowSubtotalsPosition"));
         assert!(visual_json.contains("Subtotal"), "rótulo customizado deve estar no arquivo");
-        assert!(visual_json.contains("rowTotals"));
+        // Default (on) grand totals are not written; only the switched-off one is.
+        assert!(!visual_json.contains("rowTotals"));
         assert!(visual_json.contains("columnTotals"));
 
         let reopened = open_pbip_project(Path::new(&pbip_path), None).expect("reopen pbip");
