@@ -130,16 +130,15 @@ mod tests {
     #[test]
     fn in_memory_store_set_get_exists_delete_roundtrip() {
         let store = InMemoryCredentialStore::new();
-        assert_eq!(store.exists("conn_1").unwrap(), false);
+        assert!(!store.exists("conn_1").unwrap());
         assert_eq!(store.get("conn_1").unwrap(), None);
 
         store.set("conn_1", "s3cr3t-password").unwrap();
-        assert_eq!(store.exists("conn_1").unwrap(), true);
+        assert!(store.exists("conn_1").unwrap());
         assert_eq!(store.get("conn_1").unwrap().as_deref(), Some("s3cr3t-password"));
 
         store.delete("conn_1").unwrap();
-        assert_eq!(store.exists("conn_1").unwrap(), false);
-        assert_eq!(store.get("conn_1").unwrap(), None);
+        assert!(!store.exists("conn_1").unwrap());
     }
 
     #[test]

@@ -414,3 +414,174 @@ fn install_and_load_extension(conn: &Connection, extension: &str) -> Result<(), 
         .map_err(|e| format!("Falha ao carregar extensão DuckDB '{}': {}", extension, e))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::DuckDbStore;
+
+    /// Cria um arquivo `.duckdb` em disco (não requer rede/extensão: o tipo
+    /// `DuckdbFile` não declara `required_extension`) com uma tabela
+    /// `clientes(id, nome)` e duas linhas, para testar `connect`/`list_*`/
+    /// `preview_table`/`import_table` sem depender de rede.
+    fn make_fixture_duckdb_file() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.duckdb");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE clientes(id INTEGER, nome VARCHAR); \
+                 INSERT INTO clientes VALUES (1, 'Ana'), (2, 'Bia');",
+            )
+            .unwrap();
+        }
+        (dir, path)
+    }
+
+    #[test]
+    fn connect_duckdbfile_lists_schema_and_table_and_previews_rows() {
+        let app_db = DuckDbStore::new_in_memory().unwrap();
+        let (_guard, fixture) = make_fixture_duckdb_file();
+        let mgr = ConnectionManager::new();
+        let cfg = ConnectorConfig::DuckdbFile {
+            path: fixture.to_string_lossy().into_owned(),
+        };
+        let info = mgr.connect(&app_db, cfg).unwrap();
+        assert_eq!(info.kind, ConnectorKind::DuckdbFile);
+
+        let schemas = mgr.list_schemas(&app_db, &info.connection_id).unwrap();
+        assert!(schemas.iter().any(|s| s.name == "main"));
+
+        let tables = mgr.list_tables(&app_db, &info.connection_id, Some("main")).unwrap();
+        assert!(tables.iter().any(|t| t.schema == "main" && t.name == "clientes"));
+
+        let preview = mgr.preview_table(&app_db, &info.connection_id, "main", "clientes", 10).unwrap();
+        assert_eq!(preview.row_count, 2);
+        assert!(preview.columns.contains(&"nome".to_string()));
+
+        mgr.disconnect(&app_db, &info.connection_id).unwrap();
+        // Depois de desconectar, a conexão não existe mais.
+        assert!(mgr.list_schemas(&app_db, &info.connection_id).is_err());
+    }
+
+    #[test]
+    fn preview_table_rejects_table_not_in_catalog() {
+        let app_db = DuckDbStore::new_in_memory().unwrap();
+        let (_guard, fixture) = make_fixture_duckdb_file();
+        let mgr = ConnectionManager::new();
+        let info = mgr
+            .connect(
+                &app_db,
+                ConnectorConfig::DuckdbFile { path: fixture.to_string_lossy().into_owned() },
+            )
+            .unwrap();
+        let err = mgr
+            .preview_table(&app_db, &info.connection_id, "main", "nao_existe", 10)
+            .unwrap_err();
+        assert!(err.contains("não encontrada"));
+    }
+
+    #[test]
+    fn query_preview_runs_arbitrary_readonly_sql_against_the_attached_catalog() {
+        let app_db = DuckDbStore::new_in_memory().unwrap();
+        let (_guard, fixture) = make_fixture_duckdb_file();
+        let mgr = ConnectionManager::new();
+        let info = mgr
+            .connect(
+                &app_db,
+                ConnectorConfig::DuckdbFile { path: fixture.to_string_lossy().into_owned() },
+            )
+            .unwrap();
+        let res = mgr
+            .query_preview(&app_db, &info.connection_id, "SELECT COUNT(*) AS n FROM clientes", 10)
+            .unwrap();
+        assert_eq!(res.row_count, 1);
+        assert_eq!(res.rows[0]["n"], serde_json::json!(2));
+    }
+
+    #[test]
+    fn import_table_by_schema_and_table_materializes_into_app_catalog() {
+        let app_db = DuckDbStore::new_in_memory().unwrap();
+        let (_guard, fixture) = make_fixture_duckdb_file();
+        let mgr = ConnectionManager::new();
+        let info = mgr
+            .connect(
+                &app_db,
+                ConnectorConfig::DuckdbFile { path: fixture.to_string_lossy().into_owned() },
+            )
+            .unwrap();
+        let payload = mgr
+            .import_table(
+                &app_db,
+                &info.connection_id,
+                ImportSource::Table { schema: "main".to_string(), table: "clientes".to_string() },
+                "Clientes Importados",
+            )
+            .unwrap();
+        assert_eq!(payload.original_name, "Clientes Importados");
+        assert_eq!(payload.columns.len(), 2);
+    }
+
+    #[test]
+    fn import_table_by_sql_runs_in_the_source_catalog_and_restores_it() {
+        let app_db = DuckDbStore::new_in_memory().unwrap();
+        let (_guard, fixture) = make_fixture_duckdb_file();
+        let mgr = ConnectionManager::new();
+        let info = mgr
+            .connect(
+                &app_db,
+                ConnectorConfig::DuckdbFile { path: fixture.to_string_lossy().into_owned() },
+            )
+            .unwrap();
+        let payload = mgr
+            .import_table(
+                &app_db,
+                &info.connection_id,
+                ImportSource::Sql("SELECT * FROM clientes WHERE id = 1".to_string()),
+                "Um Cliente",
+            )
+            .unwrap();
+        assert_eq!(payload.columns.len(), 2);
+        // A conexão continua usável depois do USE/restore em with_default_catalog.
+        let again = mgr
+            .query_preview(&app_db, &info.connection_id, "SELECT 1 AS ok", 1)
+            .unwrap();
+        assert_eq!(again.rows[0]["ok"], serde_json::json!(1));
+    }
+
+    #[test]
+    fn import_table_rejects_unknown_table() {
+        let app_db = DuckDbStore::new_in_memory().unwrap();
+        let (_guard, fixture) = make_fixture_duckdb_file();
+        let mgr = ConnectionManager::new();
+        let info = mgr
+            .connect(
+                &app_db,
+                ConnectorConfig::DuckdbFile { path: fixture.to_string_lossy().into_owned() },
+            )
+            .unwrap();
+        let err = mgr
+            .import_table(
+                &app_db,
+                &info.connection_id,
+                ImportSource::Table { schema: "main".to_string(), table: "fantasma".to_string() },
+                "x",
+            )
+            .unwrap_err();
+        assert!(err.contains("não encontrada"));
+    }
+
+    #[test]
+    fn operations_on_unknown_connection_id_report_a_clear_error_not_a_panic() {
+        let app_db = DuckDbStore::new_in_memory().unwrap();
+        let mgr = ConnectionManager::new();
+        assert!(mgr.list_schemas(&app_db, "ghost").is_err());
+        assert!(mgr.list_tables(&app_db, "ghost", None).is_err());
+        assert!(mgr.preview_table(&app_db, "ghost", "main", "t", 10).is_err());
+        assert!(mgr.query_preview(&app_db, "ghost", "SELECT 1", 10).is_err());
+        assert!(mgr.disconnect(&app_db, "ghost").is_err());
+        assert!(mgr
+            .import_table(&app_db, "ghost", ImportSource::Sql("SELECT 1".into()), "x")
+            .is_err());
+    }
+}

@@ -346,7 +346,7 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
 
     fs::write(
         def_dir.join("model.tmdl"),
-        format!("model Model\n\tculture: pt-BR\n\tdefaultPowerBIDataSourceVersion: powerBI_V3\n"),
+        "model Model\n\tculture: pt-BR\n\tdefaultPowerBIDataSourceVersion: powerBI_V3\n",
     )
     .map_err(|e| format!("Erro ao gravar model.tmdl: {}", e))?;
 
@@ -443,7 +443,7 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
             }
             tmdl.push_str("\t\t\t```\n");
             tmdl.push('\n');
-        } else if let Some(ref m_code) = tbl.m_script.as_deref().filter(|s| !s.trim().is_empty()) {
+        } else if let Some(m_code) = tbl.m_script.as_deref().filter(|s| !s.trim().is_empty()) {
             tmdl.push_str(&format!("\tpartition {} = m\n\t\tmode: import\n\t\tsource =\n", quote_tmdl_ident(&tbl.name)));
             for line in m_code.lines() {
                 tmdl.push_str(&format!("\t\t\t\t{}\n", line));

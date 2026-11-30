@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn compile_group_step(ctx: &mut CompileCtx<'_>, chain: &Chain, p: String, vis: Vec<String>, kind: &StepKind) -> Result<String, String> {
+pub(super) fn compile_group_step(_ctx: &mut CompileCtx<'_>, chain: &Chain, p: String, vis: Vec<String>, kind: &StepKind) -> Result<String, String> {
     Ok(match kind {
         StepKind::GroupBy { keys, aggregations } => {
             for k in keys {

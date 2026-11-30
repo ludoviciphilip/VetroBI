@@ -2,8 +2,6 @@
 
 use super::*;
 
-    use super::*;
-
     #[test]
     fn quote_ident_escapes_embedded_quotes() {
         assert_eq!(quote_ident("Vendas"), "\"Vendas\"");

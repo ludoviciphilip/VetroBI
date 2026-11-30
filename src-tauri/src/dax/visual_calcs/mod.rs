@@ -28,10 +28,8 @@ pub fn running_sum(grid: &[GridValue], index: usize) -> GridValue {
         return None;
     }
     let mut sum: Option<f64> = None;
-    for v in &grid[0..=index] {
-        if let Some(n) = v {
-            sum = Some(sum.unwrap_or(0.0) + n);
-        }
+    for n in grid[0..=index].iter().flatten() {
+        sum = Some(sum.unwrap_or(0.0) + n);
     }
     sum
 }
@@ -48,11 +46,9 @@ pub fn moving_average(grid: &[GridValue], index: usize, window_size: usize) -> G
     let start = index.saturating_sub(window_size - 1);
     let mut sum = 0.0;
     let mut count = 0usize;
-    for v in &grid[start..=index] {
-        if let Some(n) = v {
-            sum += n;
-            count += 1;
-        }
+    for n in grid[start..=index].iter().flatten() {
+        sum += n;
+        count += 1;
     }
     if count == 0 {
         None

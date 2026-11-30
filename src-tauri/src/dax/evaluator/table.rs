@@ -314,7 +314,7 @@ pub(super) fn apply_lineage_transition(model: &DaxModel, ctx: &FilterContext, rc
 
 /// Parses trailing `"name", expression` pairs (SUMMARIZE / ADDCOLUMNS / SELECTCOLUMNS).
 pub(super) fn parse_name_expr_pairs<'e>(fname: &str, pairs: &'e [Expr]) -> Result<Vec<(String, &'e Expr)>, String> {
-    if pairs.len() % 2 != 0 {
+    if !pairs.len().is_multiple_of(2) {
         return Err(format!("{}: esperados pares (\"nome\", expressão)", fname));
     }
     pairs
@@ -864,7 +864,7 @@ fn eval_summarizecolumns<'a>(
     // Trailing extension pairs `("name", expr)`.
     let ext_start = (g_end..=args.len())
         .find(|&i| {
-            (args.len() - i) % 2 == 0
+            (args.len() - i).is_multiple_of(2)
                 && (i..args.len())
                     .step_by(2)
                     .all(|k| matches!(args[k], Expr::Text(_)))

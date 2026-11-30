@@ -224,7 +224,7 @@ fn apply_calculated_column(model: &mut DaxModel, tkey: &str, display_name: &str,
     let Some(tbl) = model.tables.get_mut(tkey) else { return };
     let col_type = infer_calculated_col_type(&values);
     if let Some(cidx) = tbl.get_col_idx(display_name) {
-        for (row, v) in tbl.rows.iter_mut().zip(values.into_iter()) {
+        for (row, v) in tbl.rows.iter_mut().zip(values) {
             row[cidx] = v;
         }
         tbl.col_types[cidx] = col_type;
@@ -233,7 +233,7 @@ fn apply_calculated_column(model: &mut DaxModel, tkey: &str, display_name: &str,
         tbl.columns.push(display_name.to_string());
         tbl.col_index.insert(display_name.to_lowercase(), cidx);
         tbl.col_types.push(col_type);
-        for (row, v) in tbl.rows.iter_mut().zip(values.into_iter()) {
+        for (row, v) in tbl.rows.iter_mut().zip(values) {
             row.push(v);
         }
     }

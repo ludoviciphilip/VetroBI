@@ -247,7 +247,7 @@ fn rename_ident_refs(e: &Expr, src: &str, old: &str, new: &str) -> String {
     collect_ident_spans(e, old, &mut spans);
     let (s0, s1) = e.span;
     let mut text = src[s0..s1].to_string();
-    spans.sort_by(|a, b| b.0.cmp(&a.0));
+    spans.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (a, b) in spans {
         text.replace_range(a - s0..b - s0, &super::m_parse::quote_m_ident(new));
     }
@@ -398,10 +398,9 @@ fn file_contents_path(e: &Expr) -> Option<String> {
 fn compare_cond(op: BinOp, left: &Expr, right: &Expr) -> Option<Cond> {
     let (col, val, flipped) = if let Some(c) = field_of(left) {
         (c, scalar_of(right)?, false)
-    } else if let Some(c) = field_of(right) {
-        (c, scalar_of(left)?, true)
     } else {
-        return None;
+        let c = field_of(right)?;
+        (c, scalar_of(left)?, true)
     };
     let op = match (op, flipped) {
         (BinOp::Eq, _) => {

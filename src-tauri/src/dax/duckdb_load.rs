@@ -239,9 +239,9 @@ pub fn load_table_from_duckdb(
         .map_err(|e| format!("Erro ao iterar linhas de '{}': {}", table_name, e))?
     {
         let mut r = Vec::with_capacity(col_names.len());
-        for idx in 0..col_names.len() {
+        for (idx, ct) in col_types.iter().enumerate().take(col_names.len()) {
             let v = match row.get_ref(idx) {
-                Ok(vref) => value_ref_to_dax(vref, col_types[idx]),
+                Ok(vref) => value_ref_to_dax(vref, *ct),
                 Err(_) => DaxValue::Blank,
             };
             r.push(v);

@@ -216,7 +216,7 @@ fn eval_call(name: &str, args: &[Expr], grid: &Grid, idx: usize, len: usize) -> 
             Ok(expand_value(get_series(grid, &col)?, idx))
         }
         "DIVIDE" => {
-            let a = args.get(0).map(|e| eval_expr(e, grid, idx, len)).transpose()?.flatten();
+            let a = args.first().map(|e| eval_expr(e, grid, idx, len)).transpose()?.flatten();
             let b = args.get(1).map(|e| eval_expr(e, grid, idx, len)).transpose()?.flatten();
             let alt = args.get(2).map(|e| eval_expr(e, grid, idx, len)).transpose()?.flatten();
             match (a, b) {
@@ -225,13 +225,13 @@ fn eval_call(name: &str, args: &[Expr], grid: &Grid, idx: usize, len: usize) -> 
             }
         }
         "ABS" => Ok(args
-            .get(0)
+            .first()
             .map(|e| eval_expr(e, grid, idx, len))
             .transpose()?
             .flatten()
             .map(f64::abs)),
         "ROUND" => {
-            let v = args.get(0).map(|e| eval_expr(e, grid, idx, len)).transpose()?.flatten();
+            let v = args.first().map(|e| eval_expr(e, grid, idx, len)).transpose()?.flatten();
             let digits = num_arg(1, 0.0)?;
             Ok(v.map(|x| {
                 let factor = 10f64.powf(digits);

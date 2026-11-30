@@ -190,13 +190,13 @@ fn load_excel(conn: &Connection, raw: &str, path: &Path, sheet: Option<&str>) ->
         let mut vals = Vec::with_capacity(ncols);
         vals.push(Value::BigInt(idx as i64));
         let mut errs = Vec::new();
-        for i in 0..width {
+        for (i, err_flag) in err_cols.iter().enumerate().take(width) {
             let c = r.get(i).unwrap_or(&Cell::Null);
             vals.push(match c {
                 Cell::Text(s) => Value::Text(s.clone()),
                 _ => Value::Null,
             });
-            if err_cols[i] {
+            if *err_flag {
                 errs.push(Value::Boolean(matches!(c, Cell::Error)));
             }
         }

@@ -82,7 +82,7 @@ pub(super) fn eval_column_aggregate(
     let Some(Expr::TableColRef { table, column }) = args.first() else {
         return Err(format!("{} requer referência Tabela[Coluna]", fname));
     };
-    eval_column_agg(&fname, model, ctx, table, column)
+    eval_column_agg(fname, model, ctx, table, column)
 }
 
 /// DAX `PERCENTILE.INC`, `PERCENTILE.EXC`.
@@ -319,7 +319,7 @@ pub(super) fn eval_concatenatex(
         if !v.is_blank() {
             let text = v.as_display_string();
             let sort_k = if let Some(ord_e) = args.get(3) {
-                evaluate_ast(ord_e, model, &iter_ctx, &next_stack, vars)?.as_display_string()
+                evaluate_ast(ord_e, model, iter_ctx, &next_stack, vars)?.as_display_string()
             } else {
                 String::new()
             };
@@ -353,7 +353,7 @@ pub(super) fn eval_xnpv_xirr(
             "XIRR requer (tabela, valores, datas, [estimativa])".to_string()
         });
     }
-    let flows = eval_dated_flows(&fname, args, model, ctx, row_stack, vars)?;
+    let flows = eval_dated_flows(fname, args, model, ctx, row_stack, vars)?;
     if flows.is_empty() {
         return Ok(DaxValue::Blank);
     }
@@ -395,7 +395,7 @@ pub(super) fn eval_dated_flows(
         let amount = value
             .as_f64()
             .ok_or_else(|| format!("{}: valor não numérico '{}'", fname, value.as_display_string()))?;
-        let date = evaluate_ast(&args[2], model, &iter_ctx, &next_stack, vars)?;
+        let date = evaluate_ast(&args[2], model, iter_ctx, &next_stack, vars)?;
         let day = match &date {
             DaxValue::Integer(_) | DaxValue::Decimal(_) | DaxValue::Currency(_) => {
                 date.as_f64().unwrap_or(0.0).floor() as i64

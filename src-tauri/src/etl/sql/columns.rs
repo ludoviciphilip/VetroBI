@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn compile_columns_step(ctx: &mut CompileCtx<'_>, chain: &Chain, p: String, vis: Vec<String>, kind: &StepKind) -> Result<String, String> {
+pub(super) fn compile_columns_step(_ctx: &mut CompileCtx<'_>, chain: &Chain, p: String, vis: Vec<String>, kind: &StepKind) -> Result<String, String> {
     Ok(match kind {
         StepKind::RenameColumns { renames } => {
             let mut map: Vec<(String, String)> = Vec::new();
