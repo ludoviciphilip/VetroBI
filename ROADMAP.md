@@ -96,7 +96,7 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
 - [x] **Painéis recolhíveis** (Filtros, Visualizações, Dados): recolher/expandir cada painel para maximizar o canvas em telas pequenas, com o estado lembrado por usuário (pedido no teste em notebook, `v0.9.1`).
 - [x] **Windows:** um único `.msi` (pt-BR; o WiX não gera MSI multilíngue) e escolha determinística do instalador no updater.
 - [x] **FilterContext 2.0 no motor Rust:** filtros de tupla, `ALLSELECTED` real, `KEEPFILTERS` sobre tabelas e membro em branco (corpus 383/383).
-- [ ] Pendente para a `v0.11.0`: níveis nas colunas da matriz, filtro cruzado a partir de níveis de data drillados, teste de atualização via `msiexec` e assinatura de código no Windows.
+- [x] Pendente para a `v0.11.0` (concluído na `v0.11.0`; Windows foi para a `v0.16.0`): níveis nas colunas da matriz, filtro cruzado a partir de níveis de data drillados, teste de atualização via `msiexec` e assinatura de código no Windows.
 
 ---
 
@@ -123,18 +123,18 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
 
 ---
 
-## `v0.12.0` — Fundação Limpa & Paridade (motor único em Rust)
+## `v0.12.0` — Fundação Limpa & Paridade (motor único em Rust) (Concluído)
 
 > **Diretriz:** limpeza antes de novas funcionalidades. O VetroBI passa a ser **somente desktop**: o modo navegador e o motor TypeScript saem. (Um visualizador web somente leitura de relatórios pode ser avaliado depois da `v1.0`.) Plano detalhado em `docs/V012.md`.
 
 - [x] **Inventário do que só existe no motor TS** e porte para Rust antes de apagar: grupos de cálculo (`SELECTEDMEASURE`), parâmetros de campo (`NAMEOF`), papéis/RLS (visualizar como papel), `GENERATESERIES` (parâmetros what-if) e o que mais o inventário achar.
 - [x] **Remover o motor TypeScript** (`src/engine/expr`, `functions`, `dataEngine`, `daxEngine`, `query/planner`, `etlEngine`, `duckdbEngine`; cerca de 30 mil linhas) e o modo navegador. Utilitários que não são motor (`formatter`, `canvasPresets`, `drill`, `visualSort`, `conditionalFormat`, `migrations`, `storage`, `intellisense`, catálogo DAX) vão para `src/lib`; a ponte `nativeDax` vai para `src/bridge`. `src/engine/` deixou de existir; fora do Tauri o app mostra uma tela "aplicativo desktop" em vez de computar localmente (saiu também o motor ETL de fallback do navegador em `etlClient.ts`).
 - [x] **Corpus DAX somente Rust:** o harness TS e a coluna "TypeScript (legado)" de `DAX_CONFORMANCE.md` saem.
-- [ ] **Dividir arquivos gigantes:** `useBiStore.ts` (3,5 mil linhas) em slices (modelo, relatório, Power Query, UI, histórico); `VisualCard.tsx` (2,5 mil) em um componente por tipo de visual; `query_planner.rs` e `etl/sql.rs` por responsabilidade.
+- [x] **Dividir arquivos gigantes:** `useBiStore.ts` (3,5 mil linhas) em slices (modelo, relatório, Power Query, UI, histórico); `VisualCard.tsx` (2,5 mil) em um componente por tipo de visual; `query_planner.rs` e `etl/sql.rs` por responsabilidade.
 - [x] **Paridade de agrupamento com o Power BI:** linhas do fato sem correspondência na dimensão aparecem como "(Em branco)"; agrupamento de texto sem diferenciar maiúsculas ("a" e "A" no mesmo grupo), no motor e no pushdown.
 - [x] **Power Query:** engrenagem preenchida também em Agrupar, Mesclar Consultas e Coluna de Índice; nomes únicos de etapa e coluna no parser M em Rust (`etl_from_m`), não só no frontend.
-- [ ] **Matriz:** subtotal liga/desliga por nível (linhas e colunas).
-- [ ] **Autocomplete de snippets** ligado ao editor de fórmulas de medida.
+- [x] **Matriz:** subtotal liga/desliga por nível (linhas e colunas). A coluna de subtotal ao lado dos filhos expandidos nos níveis de coluna fica para a `v0.13.0`.
+- [x] **Autocomplete de snippets** ligado ao editor de fórmulas de medida.
 - [x] **Qualidade:** zero avisos em `cargo clippy --all-targets` e `tsc --strict` (confirmado; o projeto não usa eslint). Nova medição de cobertura: **76,51% das funções / 82,04% das linhas** (de 75,63%/81,15%), sem chegar à meta de 85% — ver `docs/TEST_COVERAGE.md` pelos módulos que faltam e o porquê. `docs/COMPATIBILITY.md` revisado contra o estado real (matriz com N níveis, grupos de cálculo/RLS/`NAMEOF` em Rust, só um relacionamento ativo por par, exportação `.insight`/`.pbip`).
 
 ---
@@ -144,6 +144,7 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
 - [ ] **Paleta de comandos (`Ctrl+K`)** para páginas, medidas, tabelas, visuais e ações; **múltiplas janelas**.
 - [ ] **Exportação:** PDF multipágina em alta resolução, PNG por visual, CSV/Excel dos dados (filtrados) de qualquer visual.
 - [ ] **CLI headless:** `vetrobi refresh` e `vetrobi export` para automação via cron/servidor.
+- [ ] **Matriz:** coluna de subtotal ao lado dos filhos expandidos nos níveis de coluna.
 - [ ] **UDFs (funções DAX definidas pelo usuário, `DEFINE FUNCTION`) no motor Rust:** hoje a biblioteca de UDFs só cria, importa e exporta a definição — chamar uma UDF dentro de uma medida dá erro.
 
 ---
