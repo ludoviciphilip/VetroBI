@@ -314,13 +314,36 @@ export async function loadProjectFromStorage(): Promise<ProjectState | null> {
 }
 
 /**
- * Export project to a downloadable .insight file using Blob and URL.createObjectURL.
- * Avoids browser data-URI size limits and registers schema migration.
+ * Export project to a `.insight` file.
+ *
+ * Dentro do app desktop (Tauri) usa o diálogo nativo de "Salvar como" +
+ * o comando Rust `save_text_file`: o antigo `<a download>` com Blob/URL
+ * falhava em silêncio no webview do Tauri (o clique não abre diálogo
+ * nenhum e nada é gravado) — ver bug #1 do v0.12-D. Fora do Tauri (dev
+ * no navegador, testes) mantém o download via Blob, que é o caminho que
+ * de fato funciona num browser de verdade.
+ *
+ * Lança em caso de falha (nunca falha em silêncio); quem chama decide
+ * como mostrar o erro ao usuário.
  */
-export function exportProjectToFile(state: ProjectState, fileName = 'Projeto_InsightHub.insight'): void {
+export async function exportProjectToFile(
+  state: ProjectState,
+  fileName = 'Projeto_InsightHub.insight'
+): Promise<{ saved: boolean; path?: string }> {
   const normalized = migrateProjectState(state);
   (normalized as any).appVersion = APP_VERSION;
   const jsonString = JSON.stringify(normalized, null, 2);
+
+  const { isTauriRuntime, pickSaveInsightDialog, saveTextFile } = await import('../bridge/tauriBridge');
+
+  if (isTauriRuntime()) {
+    const path = await pickSaveInsightDialog(fileName);
+    if (!path) return { saved: false }; // usuário cancelou o diálogo
+    await saveTextFile(path, jsonString);
+    void saveProjectCacheBestEffort(normalized);
+    return { saved: true, path };
+  }
+
   const blob = new Blob([jsonString], { type: 'application/json' });
   const objectUrl = URL.createObjectURL(blob);
 
@@ -342,6 +365,7 @@ export function exportProjectToFile(state: ProjectState, fileName = 'Projeto_Ins
   // Nunca bloqueia o download nem propaga erro — se falhar, a próxima
   // abertura simplesmente releria as fontes (comportamento atual).
   void saveProjectCacheBestEffort(normalized);
+  return { saved: true };
 }
 
 /** Dispara `project_cache_save` fora do Tauri runtime é um no-op; dentro

@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 
 export interface NativeEngineInfo {
   engine: string;
@@ -243,6 +243,10 @@ export interface ExportPbipPayload {
     fromColumn: string;
     toTable: string;
     toColumn: string;
+    /** Bug #2 (v0.12-D): precisa ir junto, senão o TMDL exportado sempre
+     * vira "N:1" (muitos-para-um) mesmo quando o relacionamento real é
+     * "1:N"/"1:1"/"N:N" — ver `pbip_writer.rs::save_pbip_project`. */
+    cardinality?: string;
     crossFilterDirection: string;
     isActive: boolean;
   }[];
@@ -391,6 +395,11 @@ export interface DaxModelSyncPayload {
     fromColumn: string;
     toTable: string;
     toColumn: string;
+    /** Bug #3c (v0.12-D): sem isto, o motor sempre assumia `toTable`
+     * como o lado "1", então um relacionamento real "1:N" (`fromTable` é
+     * o lado 1) propagava filtro ao contrário — ver
+     * `DaxModel::compute_relationship_cardinality_sides` no Rust. */
+    cardinality?: string;
     crossFilterDirection: string;
     isActive: boolean;
   }[];
@@ -937,6 +946,25 @@ export async function pickFolderDialog(title = 'Selecionar pasta de destino'): P
     title,
   });
   return typeof selected === 'string' ? selected : null;
+}
+
+/** Diálogo de "Salvar como" nativo do Tauri para a exportação `.insight`
+ * (ver bug #1 do v0.12-D: o antigo `<a download>` falhava em silêncio
+ * dentro do webview). Retorna `null` se o usuário cancelar. */
+export async function pickSaveInsightDialog(defaultFileName: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await saveDialog({
+    title: 'Exportar projeto VetroBI (.insight)',
+    defaultPath: defaultFileName,
+    filters: [{ name: 'Projeto VetroBI', extensions: ['insight'] }],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+/** Grava texto bruto num caminho absoluto via comando Rust `save_text_file`.
+ * Propaga qualquer erro (não silencia) para o chamador mostrar na UI. */
+export async function saveTextFile(path: string, content: string): Promise<string> {
+  return await invoke<string>('save_text_file', { path, content });
 }
 
 export async function pickPowerBiFile(): Promise<string | null> {

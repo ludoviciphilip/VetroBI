@@ -104,12 +104,19 @@ async function doSaveProject(): Promise<void> {
   }
 }
 
-function doSaveAs(): void {
+async function doSaveAs(): Promise<void> {
   const state = useBiStore.getState();
   const projectState = state.getProjectState();
-  exportProjectToFile(projectState, `${state.projectName.replace(/\s+/g, '_')}.insight`);
   const { t } = currentTranslation();
-  showShortcutToast(t.shortcuts.toastExported, 'success');
+  try {
+    const result = await exportProjectToFile(projectState, `${state.projectName.replace(/\s+/g, '_')}.insight`);
+    if (result.saved) {
+      showShortcutToast(t.shortcuts.toastExported, 'success');
+    }
+  } catch (err: any) {
+    console.error('Erro ao exportar .insight:', err);
+    showShortcutToast(`${t.shortcuts.toastSaveFailed}: ${err?.message || err}`, 'error');
+  }
 }
 
 function currentTranslation() {
