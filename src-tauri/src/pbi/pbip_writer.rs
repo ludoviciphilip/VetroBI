@@ -85,6 +85,14 @@ pub struct ExportRelationshipPayload {
     pub to_column: String,
     pub cross_filter_direction: String,
     pub is_active: bool,
+    /// Bug #2 (v0.12-D): a cardinalidade ("1:N", "N:1", "1:1", "N:N") não
+    /// era enviada pelo frontend nem gravada no TMDL — o escritor sempre
+    /// deixava o Power BI assumir o padrão (muitos-para-um), corrompendo
+    /// em silêncio qualquer relacionamento "um-para-muitos"/"um-para-um"/
+    /// "muitos-para-muitos" criado no app. `None`/ausente = "N:1"
+    /// (compatível com payloads antigos, mesmo comportamento de antes).
+    #[serde(default)]
+    pub cardinality: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -485,6 +493,29 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
                 quote_tmdl_ident(&rel.to_table),
                 quote_tmdl_ident(&rel.to_column)
             ));
+            // Bug #2 (v0.12-D): cardinalidade real do relacionamento.
+            // "N:1" é o default do TMDL (não precisa de linha extra); os
+            // outros três precisam de `fromCardinality`/`toCardinality`
+            // explícitos, senão o Power BI assume muitos-para-um mesmo
+            // quando o usuário criou um-para-muitos, um-para-um ou
+            // muitos-para-muitos no VetroBI.
+            match rel.cardinality.as_deref().unwrap_or("N:1") {
+                "1:N" => {
+                    rel_tmdl.push_str("\tfromCardinality: one\n");
+                    rel_tmdl.push_str("\ttoCardinality: many\n");
+                }
+                "1:1" => {
+                    rel_tmdl.push_str("\tfromCardinality: one\n");
+                    rel_tmdl.push_str("\ttoCardinality: one\n");
+                }
+                "N:N" => {
+                    rel_tmdl.push_str("\tfromCardinality: many\n");
+                    rel_tmdl.push_str("\ttoCardinality: many\n");
+                }
+                _ => {
+                    // "N:1" (default do TMDL: fromCardinality=many, toCardinality=one).
+                }
+            }
             if rel.cross_filter_direction.eq_ignore_ascii_case("both") {
                 rel_tmdl.push_str("\tcrossFilteringBehavior: bothDirections\n");
             }
@@ -1888,5 +1919,120 @@ mod tests {
         assert_eq!(role.table_permissions.len(), 1);
         assert_eq!(role.table_permissions[0].table, "d_Cliente");
         assert_eq!(role.table_permissions[0].filter_expression, "[Cidade] = \"Curitiba\"");
+    }
+
+    /// Bug #2 (v0.12-D): round-trip de ponta a ponta do que o Luis pediu
+    /// para verificar — medida nova, relacionamento novo (com a
+    /// cardinalidade certa, não o "N:1" padrão), etapa de Power Query nova
+    /// (M de uma mescla/merge) e um visual na página, tudo via .pbip real
+    /// (TMDL de tabela/partition/relationships + PBIR do report).
+    #[test]
+    fn test_pbip_round_trip_relationship_cardinality_merge_step_and_visual() {
+        let dir = tempdir().unwrap();
+        let merge_m = "let\n    Origem = Csv.Document(File.Contents(\"vendas.csv\")),\n    Mesclado = Table.NestedJoin(Origem, {\"ID_Cliente\"}, Clientes, {\"ID_Cliente\"}, \"Clientes\", JoinKind.LeftOuter),\n    Expandido = Table.ExpandTableColumn(Mesclado, \"Clientes\", {\"Nome\"}, {\"Clientes.Nome\"})\nin\n    Expandido";
+
+        let payload = ExportPbipPayload {
+            project_name: "Projeto Merge".into(),
+            tables: vec![
+                ExportTablePayload {
+                    calculation_group: None,
+                    name: "f_Vendas".into(),
+                    is_hidden: Some(false),
+                    m_script: Some(merge_m.into()),
+                    columns: vec![
+                        ExportColumnPayload { name: "ID_Cliente".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
+                        ExportColumnPayload { name: "Valor".into(), data_type: "currency".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
+                        ExportColumnPayload { name: "Clientes.Nome".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
+                    ],
+                    is_calculated: None,
+                    calculated_expression: None,
+                },
+                ExportTablePayload {
+                    calculation_group: None,
+                    name: "d_Cliente".into(),
+                    is_hidden: Some(false),
+                    m_script: None,
+                    columns: vec![
+                        ExportColumnPayload { name: "ID_Cliente".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
+                        ExportColumnPayload { name: "Nome".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
+                    ],
+                    is_calculated: None,
+                    calculated_expression: None,
+                },
+            ],
+            // Relacionamento novo: d_Cliente é o lado "1" (valores únicos
+            // de ID_Cliente) e f_Vendas é o lado "N" — bug #2 cobre que
+            // essa cardinalidade real ("1:N") precisa sobreviver ao
+            // round-trip, não virar o "N:1" padrão do TMDL.
+            relationships: vec![ExportRelationshipPayload {
+                from_table: "d_Cliente".into(),
+                from_column: "ID_Cliente".into(),
+                to_table: "f_Vendas".into(),
+                to_column: "ID_Cliente".into(),
+                cross_filter_direction: "single".into(),
+                is_active: true,
+                cardinality: Some("1:N".into()),
+            }],
+            measures: vec![ExportMeasurePayload {
+                name: "Total Vendas".into(),
+                table_name: "f_Vendas".into(),
+                formula: "SUM(f_Vendas[Valor])".into(),
+                format_string: None,
+                display_folder: None,
+                description: None,
+            }],
+            pages: vec![ExportPagePayload {
+                id: "pg_1".into(),
+                name: "Resumo".into(),
+                width: 1280.0,
+                height: 720.0,
+                filters: vec![],
+                visuals: vec![ExportVisualPayload {
+                    id: "vis_1".into(),
+                    visual_type: "card".into(),
+                    title: "Total".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    w: 200.0,
+                    h: 100.0,
+                    table_id: "f_Vendas".into(),
+                    y_axis_fields: vec!["Total Vendas".into()],
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        };
+
+        let pbip_path = save_pbip_project(dir.path(), &payload).expect("save pbip");
+
+        // TMDL da partition tem o M da mescla, não um #table estático.
+        let sem_dir = dir.path().join("Projeto Merge.SemanticModel");
+        let table_tmdl = fs::read_to_string(sem_dir.join("definition").join("tables").join("f_Vendas.tmdl"))
+            .expect("tmdl da tabela deve existir");
+        assert!(table_tmdl.contains("Table.NestedJoin"), "M da etapa de mesclagem deve estar na partition");
+        assert!(table_tmdl.contains("Table.ExpandTableColumn"));
+
+        // relationships.tmdl grava a cardinalidade real (1:N), não o
+        // padrão N:1 que o Power BI assumiria se a linha não existisse.
+        let rel_tmdl = fs::read_to_string(sem_dir.join("definition").join("relationships.tmdl"))
+            .expect("relationships.tmdl deve existir");
+        assert!(rel_tmdl.contains("fromCardinality: one"), "relationships.tmdl:\n{rel_tmdl}");
+        assert!(rel_tmdl.contains("toCardinality: many"), "relationships.tmdl:\n{rel_tmdl}");
+
+        // Reabre e confirma que tudo (tabelas, relacionamento com a
+        // cardinalidade certa, medida, consulta M, visual) voltou.
+        let reopened = open_pbip_project(Path::new(&pbip_path), None).expect("reopen pbip");
+        assert_eq!(reopened.tables.len(), 2);
+        assert_eq!(reopened.relationships.len(), 1);
+        assert_eq!(reopened.relationships[0].from_table, "d_Cliente");
+        assert_eq!(reopened.relationships[0].to_table, "f_Vendas");
+        assert_eq!(reopened.relationships[0].cardinality, "1:N");
+        assert!(reopened.relationships[0].is_active);
+        assert_eq!(reopened.tables[0].measures.iter().chain(reopened.tables[1].measures.iter()).count(), 1);
+        let pq = reopened.power_query_scripts.iter().find(|s| s.name == "f_Vendas").expect("script M da tabela mesclada");
+        assert!(pq.script.contains("Table.NestedJoin"));
+        assert_eq!(reopened.pages.len(), 1);
+        assert_eq!(reopened.pages[0].visuals.len(), 1);
+        assert_eq!(reopened.pages[0].visuals[0].visual_type, "card");
     }
 }

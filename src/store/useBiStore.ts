@@ -28,6 +28,7 @@ import {
 import { EtlQuery, EtlStep, EtlSource } from '../types/etl';
 import { etlApply, etlFromM, etlLoadRaw } from '../services/etl/etlClient';
 import { uniqueStepName } from '../services/etl/stepNaming';
+import { findActiveRelationshipConflict, activateRelationshipExclusive, dedupeActiveRelationships } from '../lib/relationshipRules';
 import {
   buildSlicerFilterValue,
   findSyncSiblings,
@@ -230,6 +231,9 @@ interface BiState {
 
   addRelationship: (rel: Relationship) => void;
   deleteRelationship: (id: string) => void;
+  /** v0.12-D (bug #3b): ativa um relacionamento e desativa qualquer
+   * outro já ativo no mesmo par de tabelas (regra do Power BI). */
+  activateRelationship: (id: string) => void;
 
   addMeasure: (measure: Measure) => void;
   updateMeasure: (id: string, partial: Partial<Measure>) => void;
@@ -867,6 +871,7 @@ async function pushModelToRustAsync(
         fromColumn: r.fromColumn,
         toTable: r.toTable,
         toColumn: r.toColumn,
+        cardinality: r.cardinality,
         crossFilterDirection: r.crossFilterDirection,
         isActive: r.isActive,
       })),
@@ -1657,8 +1662,21 @@ export const useBiStore = create<BiState>((set, get) => {
     },
 
     addRelationship: (rel) => {
-      const newRels = [...get().relationships, rel];
+      // Bug #3b (v0.12-D): o Power BI só permite UM relacionamento ATIVO
+      // por par de tabelas. Um segundo nasce INATIVO (linha tracejada),
+      // nunca bloqueado — o usuário ainda pode ativá-lo depois (e aí o
+      // outro desativa, ver `activateRelationship`).
+      const conflict = rel.isActive ? findActiveRelationshipConflict(get().relationships, get().tables, rel) : undefined;
+      const toAdd: Relationship = conflict ? { ...rel, isActive: false } : rel;
+      const newRels = [...get().relationships, toAdd];
       set(s => ({ relationships: newRels, dataVersion: s.dataVersion + 1 }));
+      if (conflict) {
+        get().setRefreshStatus({
+          type: 'warning',
+          message: `Já existe um relacionamento ativo entre ${conflict.fromTable} e ${conflict.toTable} (${conflict.fromColumn} → ${conflict.toColumn}). O novo relacionamento foi criado INATIVO — use USERELATIONSHIP() no DAX ou ative-o na lista abaixo (isso desativa o outro).`,
+          timestamp: new Date().toLocaleTimeString('pt-BR'),
+        });
+      }
       pushModelToRustAsync(get().tables, newRels, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1666,6 +1684,14 @@ export const useBiStore = create<BiState>((set, get) => {
 
     deleteRelationship: (id) => {
       const newRels = get().relationships.filter(r => r.id !== id);
+      set(s => ({ relationships: newRels, dataVersion: s.dataVersion + 1 }));
+      pushModelToRustAsync(get().tables, newRels, get().measures, () =>
+        set(s => ({ dataVersion: s.dataVersion + 1 }))
+      );
+    },
+
+    activateRelationship: (id) => {
+      const newRels = activateRelationshipExclusive(get().relationships, get().tables, id);
       set(s => ({ relationships: newRels, dataVersion: s.dataVersion + 1 }));
       pushModelToRustAsync(get().tables, newRels, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
@@ -3562,16 +3588,31 @@ export const useBiStore = create<BiState>((set, get) => {
 
       const daxQueries = (state.daxQueries && state.daxQueries.length > 0) ? state.daxQueries : get().daxQueries;
 
+      // Bug #3b (v0.12-D): projeto salvo pode ter vindo com mais de um
+      // relacionamento ATIVO no mesmo par de tabelas (versões antigas do
+      // app deixavam criar). O motor Rust já usa só o primeiro; aqui a
+      // UI corrige o estado e avisa — nunca falha em silêncio.
+      const { relationships: fixedRelationships, deactivatedIds } = dedupeActiveRelationships(
+        state.relationships || [],
+        state.tables || []
+      );
+
       set(s => ({
         language: (state.language as SupportedLocale) || get().language,
         currency: (state.currency as SupportedCurrency) || get().currency,
         projectName: state.projectName || 'Projeto InsightHub',
         projectId: state.projectId || s.projectId,
         sourcePbipPath: state.sourcePbipPath ?? null,
-        refreshStatus: null,
+        refreshStatus: deactivatedIds.length > 0
+          ? {
+              type: 'warning' as const,
+              message: `${deactivatedIds.length} relacionamento(s) ativo(s) duplicado(s) no mesmo par de tabelas foram desativados automaticamente ao abrir o projeto (o Power BI só permite um ativo por par).`,
+              timestamp: new Date().toLocaleTimeString('pt-BR'),
+            }
+          : null,
         dataVersion: s.dataVersion + 1,
         tables: state.tables || [],
-        relationships: state.relationships || [],
+        relationships: fixedRelationships,
         measures: state.measures || [],
         pages: state.pages || [],
         activePageId: state.activePageId || state.pages?.[0]?.id || defaultPageId,

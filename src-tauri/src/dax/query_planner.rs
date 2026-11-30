@@ -2224,8 +2224,7 @@ mod tests {
                 to_table: "dCategoria".into(),
                 to_column: "CatID".into(),
                 cross_filter_direction: "single".into(),
-                is_active: true,
-            }],
+                is_active: true, cardinality: "N:1".into(), }],
             measures: vec![],
         });
         model
@@ -2422,16 +2421,14 @@ mod tests {
                     to_table: "dCategoria".into(),
                     to_column: "CatID".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
                 DaxRelationshipInput {
                     from_table: "fFast".into(),
                     from_column: "CatID".into(),
                     to_table: "dOutro".into(),
                     to_column: "Id".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
             ],
             measures: vec![],
         });
@@ -2448,8 +2445,7 @@ mod tests {
                 to_table: "dCategoria".into(),
                 to_column: "CatID".into(),
                 cross_filter_direction: "both".into(),
-                is_active: true,
-            }],
+                is_active: true, cardinality: "N:1".into(), }],
             measures: vec![],
         });
         assert!(try_vectorized_star_group_agg(&both_dir, &base_ctx, "dCategoria", "Categoria", &y_names, "fFast", "SUM").is_none());
@@ -2464,8 +2460,7 @@ mod tests {
                 to_table: "dCategoria".into(),
                 to_column: "CatID".into(),
                 cross_filter_direction: "single".into(),
-                is_active: false,
-            }],
+                is_active: false, cardinality: "N:1".into(), }],
             measures: vec![],
         });
         assert!(try_vectorized_star_group_agg(&inactive, &base_ctx, "dCategoria", "Categoria", &y_names, "fFast", "SUM").is_none());
@@ -2571,16 +2566,14 @@ mod tests {
                     to_table: "dCal".into(),
                     to_column: "Data".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
                 DaxRelationshipInput {
                     from_table: "fLanc".into(),
                     from_column: "Linha".into(),
                     to_table: "dEstrutura".into(),
                     to_column: "Linha".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
             ],
             measures: vec![DaxMeasureInput { name: "DRE Valor".into(),
                 table_name: "fLanc".into(),

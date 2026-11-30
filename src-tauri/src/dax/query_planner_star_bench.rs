@@ -80,8 +80,7 @@ fn sync_payload() -> DaxModelSyncPayload {
             to_table: "dim_cat".into(),
             to_column: "CatID".into(),
             cross_filter_direction: "single".into(),
-            is_active: true,
-        }],
+            is_active: true, cardinality: "N:1".into(), }],
         measures: vec![],
     }
 }

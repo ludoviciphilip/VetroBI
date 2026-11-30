@@ -213,8 +213,7 @@ fn open_pbip_project(
                     to_table: r.to_table.clone(),
                     to_column: r.to_column.clone(),
                     cross_filter_direction: r.cross_filter_direction.clone(),
-                    is_active: r.is_active,
-                })
+                    is_active: r.is_active, cardinality: "N:1".into(), })
                 .collect(),
             measures: summary
                 .tables
@@ -247,6 +246,25 @@ fn open_pbix_file(path: String) -> Result<PbiProjectSummary, String> {
 #[tauri::command]
 fn save_pbip_project(target_dir: String, payload: ExportPbipPayload) -> Result<String, String> {
     pbi::pbip_writer::save_pbip_project(&PathBuf::from(target_dir), &payload)
+}
+
+/// Grava texto arbitrário num caminho absoluto escolhido pelo diálogo de
+/// salvar do Tauri (plugin dialog). Usado pela exportação `.insight`: o
+/// frontend monta o JSON e pede o caminho via `save()` do plugin-dialog;
+/// este comando só escreve, sem silenciar erros (ver bug #1 do v0.12-D:
+/// o `<a download>` antigo falhava sem aviso dentro do webview Tauri).
+#[tauri::command]
+fn save_text_file(path: String, content: String) -> Result<String, String> {
+    let target = PathBuf::from(&path);
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Falha ao preparar o diretório de destino: {e}"))?;
+        }
+    }
+    std::fs::write(&target, content)
+        .map_err(|e| format!("Falha ao gravar o arquivo em {}: {e}", target.display()))?;
+    Ok(path)
 }
 
 #[tauri::command]
@@ -725,6 +743,7 @@ pub fn run() {
             open_pbip_project,
             open_pbix_file,
             save_pbip_project,
+            save_text_file,
             sync_model_to_rust,
             set_rls_roles,
             set_active_roles,

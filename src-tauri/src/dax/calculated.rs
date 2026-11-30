@@ -308,8 +308,7 @@ mod tests {
             to_table: "Categories".into(),
             to_column: "Id".into(),
             cross_filter_direction: "single".into(),
-            is_active: true,
-        };
+            is_active: true, cardinality: "N:1".into(), };
         model.sync_from_payload(DaxModelSyncPayload {
             tables: vec![sales, categories],
             relationships: vec![rel],
