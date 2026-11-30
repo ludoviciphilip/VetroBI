@@ -17,6 +17,8 @@ import { Table, Measure, Column } from '../../types/bi';
 import { DAX_FUNCTIONS_LIST } from '../../lib/daxFunctionCatalog';
 import { UnifiedDaxValidationResult } from '../../bridge/nativeDax';
 import { UdfManager } from '../../lib/model/udfManager';
+import { DAX_SNIPPETS } from '../../lib/intellisense';
+import { buildModelParts, resolveDaxSnippet } from '../../lib/snippetResolver';
 
 export interface FormulaEditorProps {
   value: string;
@@ -44,10 +46,15 @@ export interface FormulaEditorProps {
 interface SuggestionItem {
   label: string;
   insertText: string;
-  kind: 'function' | 'column' | 'measure' | 'table' | 'keyword';
+  kind: 'function' | 'column' | 'measure' | 'table' | 'keyword' | 'snippet';
   detail?: string;
   syntax?: string;
   category?: string;
+  /** v0.12 Rodada 4 (Frente H): snippet que o modelo atual não consegue
+   * resolver (ex.: sem tabela de calendário) — aparece na lista, desabilitado,
+   * com o motivo em `detail` (ver `snippetResolver.resolveDaxSnippet`). Nunca
+   * é inserido ao escolher. */
+  disabled?: boolean;
 }
 
 export const FormulaEditor: React.FC<FormulaEditorProps> = ({
@@ -168,8 +175,29 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
       });
     }
 
+    // v0.12 Rodada 4 (Frente H): snippets ("Snippet: ...") no contexto de
+    // medida (`dialect === 'dax'`) -- mesma resolução de nomes reais do
+    // modelo que `getDaxCompletions` (src/lib/intellisense.ts) já usa, mas
+    // SEM pular os desabilitados: aparecem junto das funções, acinzentados,
+    // com o motivo em `detail` (ver `SuggestionItem.disabled`).
+    if (dialect === 'dax') {
+      const modelParts = buildModelParts(tables, measures);
+      for (const snip of DAX_SNIPPETS) {
+        const resolved = resolveDaxSnippet(snip.id, modelParts);
+        list.push({
+          label: `Snippet: ${snip.title}`,
+          insertText: resolved.enabled ? resolved.measureBody : '',
+          kind: 'snippet',
+          detail: resolved.enabled ? snip.description : resolved.disabledReason,
+          syntax: resolved.enabled ? resolved.measureBody : undefined,
+          category: 'Snippets',
+          disabled: !resolved.enabled,
+        });
+      }
+    }
+
     return list;
-  }, [tables, measures, columns]);
+  }, [tables, measures, columns, dialect]);
 
   // Validation: when the caller supplies its own Rust-backed result
   // (`externalValidation`), show THAT instead of computing a separate one
@@ -193,7 +221,10 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
   }, [value, externalValidation]);
 
   // Track cursor position and trigger autocomplete
-  const handleKeyUpOrClick = () => {
+  const handleKeyUpOrClick = (e?: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Ctrl+Espaço já foi tratado em `handleKeyDown` (lista completa); não deixa
+    // o keyup re-filtrar pelo prefixo da posição atual e sobrescrever.
+    if (e && e.ctrlKey && e.code === 'Space') return;
     if (!textareaRef.current) return;
     const pos = textareaRef.current.selectionStart;
     setCursorPos(pos);
@@ -255,6 +286,7 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
   };
 
   const applySuggestion = (item: SuggestionItem) => {
+    if (item.disabled) return;
     if (!textareaRef.current) return;
     const pos = textareaRef.current.selectionStart;
     const textBefore = value.slice(0, pos);
@@ -287,6 +319,20 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // v0.12 Rodada 4 (Frente H): Ctrl+Espaço abre a lista completa (funções +
+    // snippets, inclusive desabilitados), sem depender do prefixo digitado —
+    // paridade com o atalho padrão de IntelliSense (VS Code, Power BI Desktop).
+    if (e.ctrlKey && e.code === 'Space') {
+      e.preventDefault();
+      setSuggestionPrefix('');
+      setSuggestionTrigger('');
+      // Sem limite de 25/50 itens aqui: funções DAX (400+) viriam antes dos
+      // snippets na lista e os cortariam fora de uma janela pequena.
+      setSuggestions(allSymbols);
+      setSelectedSuggestionIdx(0);
+      setShowSuggestions(allSymbols.length > 0);
+      return;
+    }
     if (!showSuggestions || suggestions.length === 0) return;
 
     if (e.key === 'ArrowDown') {
@@ -543,7 +589,7 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyUp={handleKeyUpOrClick}
-          onClick={handleKeyUpOrClick}
+          onClick={() => handleKeyUpOrClick()}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           rows={rows}
@@ -567,10 +613,13 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
                 key={item.label + idx}
                 onClick={() => applySuggestion(item)}
                 onMouseEnter={() => setSelectedSuggestionIdx(idx)}
-                className={`px-2.5 py-1.5 rounded-lg cursor-pointer flex items-center justify-between transition-colors ${
-                  idx === selectedSuggestionIdx
-                    ? 'bg-amber-500/20 text-amber-200 border border-amber-500/30'
-                    : 'text-slate-300 hover:bg-slate-800'
+                title={item.disabled ? item.detail : undefined}
+                className={`px-2.5 py-1.5 rounded-lg flex items-center justify-between transition-colors ${
+                  item.disabled
+                    ? 'opacity-50 cursor-not-allowed text-slate-500'
+                    : idx === selectedSuggestionIdx
+                    ? 'bg-amber-500/20 text-amber-200 border border-amber-500/30 cursor-pointer'
+                    : 'text-slate-300 hover:bg-slate-800 cursor-pointer'
                 }`}
               >
                 <div className="flex items-center gap-2 overflow-hidden">
@@ -582,6 +631,8 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
                         ? 'bg-purple-500/20 text-purple-300'
                         : item.kind === 'column'
                         ? 'bg-emerald-500/20 text-emerald-300'
+                        : item.kind === 'snippet'
+                        ? 'bg-pink-500/20 text-pink-300'
                         : 'bg-amber-500/20 text-amber-300'
                     }`}
                   >
@@ -591,6 +642,8 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
                       ? '[M]'
                       : item.kind === 'column'
                       ? '[C]'
+                      : item.kind === 'snippet'
+                      ? 'snip'
                       : 'tab'}
                   </span>
                   <div className="flex flex-col truncate">

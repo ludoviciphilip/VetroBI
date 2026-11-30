@@ -283,8 +283,24 @@ export interface VisualDataConfig {
     rowSubtotals?: boolean[];
     /** Subtotal de coluna ligado/desligado por nível (`matrixColumnFields`). */
     columnSubtotals?: boolean[];
-    /** Posição dos totais: antes (topo/esquerda) ou depois (padrão) dos filhos. */
+    /** Posição dos totais: antes (topo/esquerda, padrão — comportamento de
+     * antes desta frente) ou depois dos filhos. */
     totalPosition?: 'first' | 'last';
+    // --- Rodada 4, Frente H (v0.12): liga/desliga GERAL + total geral independente ---
+    /** Liga/desliga GERAL dos subtotais de linha (some-se ao array por nível
+     * acima: um nível só aparece quando os dois estão ligados). Padrão `true`. */
+    rowSubtotalsEnabled?: boolean;
+    /** Liga/desliga GERAL dos subtotais de coluna. Padrão `true`. */
+    columnSubtotalsEnabled?: boolean;
+    /** Rótulo customizável do subtotal/total (padrão `'Total'`, como no Power BI
+     * Desktop: Formatação → Subtotais → Texto). */
+    subtotalLabel?: string;
+    /** Total geral — coluna "Total" à direita (soma de cada LINHA). Independente
+     * dos subtotais por nível: desligar não muda nenhuma folha nem subtotal. */
+    rowTotals?: boolean;
+    /** Total geral — linha "Total geral" no rodapé (soma de cada COLUNA). */
+    columnTotals?: boolean;
+    // --- fim Rodada 4 ---
   };
   // --- fim Bloco I ---
   kpiTarget?: number;

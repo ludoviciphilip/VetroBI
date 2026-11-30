@@ -409,6 +409,15 @@ export const Ribbon: React.FC<{
             matrixRowFields: v.dataConfig.matrixRowFields ?? [],
             // v0.11 Rodada 2 (Frente I): N níveis nas COLUNAS no round-trip .pbip.
             matrixColumnFields: v.dataConfig.matrixColumnFields ?? [],
+            // v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível no round-trip .pbip.
+            matrixRowSubtotalsEnabled: v.dataConfig.matrixFormat?.rowSubtotalsEnabled ?? null,
+            matrixColumnSubtotalsEnabled: v.dataConfig.matrixFormat?.columnSubtotalsEnabled ?? null,
+            matrixRowSubtotalsPerLevel: v.dataConfig.matrixFormat?.rowSubtotals ?? [],
+            matrixColumnSubtotalsPerLevel: v.dataConfig.matrixFormat?.columnSubtotals ?? [],
+            matrixRowSubtotalsPosition: v.dataConfig.matrixFormat?.totalPosition === 'first' ? 'Top' : v.dataConfig.matrixFormat?.totalPosition === 'last' ? 'Bottom' : null,
+            matrixSubtotalLabel: v.dataConfig.matrixFormat?.subtotalLabel ?? null,
+            matrixRowTotals: v.dataConfig.matrixFormat?.rowTotals ?? null,
+            matrixColumnTotals: v.dataConfig.matrixFormat?.columnTotals ?? null,
           })),
         })),
         themeName: state.activeThemeId || theme || 'VetroTheme',

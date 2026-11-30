@@ -39,8 +39,19 @@ describe('migrateDrillConfigs', () => {
     const chart = vis({ type: 'column', dataConfig: { tableId: 't', xAxisField: 'Data', drillFields: ['X'] } });
     const pages = [page([flat, already, chart])];
     const out = migrateDrillConfigs(pages);
-    expect(out[0].visuals[0]).toBe(flat);
-    expect(out[0].visuals[1]).toBe(already);
+    // v0.12 Rodada 4 (Frente H): `flat` É uma matriz sem `matrixFormat` — ganha
+    // o padrão explícito "tudo ligado" (`migrateMatrixSubtotals`), então deixa
+    // de ser a MESMA referência (mesmo não tendo mudado nada de linhas/colunas).
+    expect(out[0].visuals[0]).not.toBe(flat);
+    expect(out[0].visuals[0].dataConfig.matrixFormat).toEqual({
+      rowSubtotalsEnabled: true,
+      columnSubtotalsEnabled: true,
+      rowTotals: true,
+      columnTotals: true,
+    });
+    // `already` também é matriz sem `matrixFormat`: mesmo motivo, não é mais a mesma referência.
+    expect(out[0].visuals[1]).not.toBe(already);
+    expect(out[0].visuals[1].dataConfig.matrixRowFields).toEqual(['A', 'B', 'C']);
     expect(out[0].visuals[2]).toBe(chart);
     expect(migrateDrillConfigs(migrateDrillConfigs(pages))).toEqual(out);
   });
@@ -81,10 +92,42 @@ describe('migrateDrillConfigs', () => {
     const explicitlyEmpty = vis({ dataConfig: { tableId: 't', xAxisField: 'Categoria', legendField: 'Regiao', matrixColumnFields: [] } });
     const pages = [page([noLegend, already, explicitlyEmpty])];
     const out = migrateDrillConfigs(pages);
-    expect(out[0].visuals[0]).toBe(noLegend);
+    // v0.12 Rodada 4 (Frente H): as três são matrizes sem `matrixFormat` —
+    // nenhuma fica com a MESMA referência (ganham o padrão "tudo ligado"),
+    // mas nenhuma delas tem `matrixColumnFields` tocado (continua o mesmo teste de antes).
+    expect(out[0].visuals[0]).not.toBe(noLegend);
     expect(out[0].visuals[0].dataConfig.matrixColumnFields).toBeUndefined();
-    expect(out[0].visuals[1]).toBe(already); // já tinha matrixColumnFields: não sobrescreve
-    expect(out[0].visuals[2]).toBe(explicitlyEmpty); // [] já é "definido": idempotente
+    expect(out[0].visuals[1]).not.toBe(already);
+    expect(out[0].visuals[1].dataConfig.matrixColumnFields).toEqual(['Regiao', 'Cidade']); // já tinha: não sobrescreve
+    expect(out[0].visuals[2]).not.toBe(explicitlyEmpty);
+    expect(out[0].visuals[2].dataConfig.matrixColumnFields).toEqual([]); // [] já é "definido": idempotente
     expect(migrateDrillConfigs(migrateDrillConfigs(pages))).toEqual(out);
+  });
+});
+
+describe('migrateMatrixSubtotals (v0.12 Rodada 4, Frente H)', () => {
+  it('matriz antiga (sem matrixFormat) ganha o padrão explícito "tudo ligado"', () => {
+    const old = vis({ dataConfig: { tableId: 't', xAxisField: 'Categoria' } });
+    const [p] = migrateDrillConfigs([page([old])]);
+    expect(p.visuals[0].dataConfig.matrixFormat).toEqual({
+      rowSubtotalsEnabled: true,
+      columnSubtotalsEnabled: true,
+      rowTotals: true,
+      columnTotals: true,
+    });
+  });
+
+  it('idempotente: não sobrescreve matrixFormat já definido (mesmo parcial/custom)', () => {
+    const custom = vis({ dataConfig: { tableId: 't', xAxisField: 'Categoria', matrixFormat: { rowSubtotalsEnabled: false } } });
+    const [p] = migrateDrillConfigs([page([custom])]);
+    expect(p.visuals[0]).toBe(custom);
+    expect(p.visuals[0].dataConfig.matrixFormat).toEqual({ rowSubtotalsEnabled: false });
+  });
+
+  it('não roda em visuais que não são matriz', () => {
+    const chart = vis({ type: 'column', dataConfig: { tableId: 't', xAxisField: 'Categoria' } });
+    const [p] = migrateDrillConfigs([page([chart])]);
+    expect(p.visuals[0]).toBe(chart);
+    expect(p.visuals[0].dataConfig.matrixFormat).toBeUndefined();
   });
 });

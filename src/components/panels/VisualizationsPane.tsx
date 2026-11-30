@@ -31,6 +31,7 @@ import { SlicerSyncPanel } from '../report/slicer';
 import { ActionButtonBookmarkConfig } from '../report/bookmarks';
 import { PageTooltipSettings, TooltipCard } from '../report/tooltipPage';
 import { DrillLevelsEditor } from '../report/drill/DrillLevelsEditor';
+import { MatrixSubtotalsPanel } from '../report/drill/MatrixSubtotalsPanel';
 import { DRILLABLE_VISUAL_TYPES } from '../../lib/drill';
 
 const visualTypes: { type: VisualType; label: string; icon: any }[] = [
@@ -633,6 +634,14 @@ export const VisualizationsPane: React.FC = React.memo(() => {
               className="rounded border-slate-300 text-amber-500 focus:ring-amber-400"
             />
           </div>
+
+          {/* v0.12 Rodada 4 (Frente H): Subtotais/Totais da matriz. */}
+          {selectedVisual.type === 'matrix' && (
+            <MatrixSubtotalsPanel
+              visual={selectedVisual}
+              onChange={patch => updateVisual(selectedVisual.id, { dataConfig: { ...selectedVisual.dataConfig, ...patch } })}
+            />
+          )}
 
           {/* Mostrar BLANK como 0 */}
           <div className="flex items-center justify-between py-1 border-t border-slate-100">
