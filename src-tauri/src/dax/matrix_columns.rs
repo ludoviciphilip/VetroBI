@@ -185,6 +185,10 @@ fn row_values_for_leaves(
         .collect()
 }
 
+// Recursive tree walk: the 8 arguments are the traversal state (model,
+// request, context, path and output accumulators); bundling them in a struct
+// would only move the same fields around.
+#[allow(clippy::too_many_arguments)]
 fn walk_rows(
     model: &DaxModel,
     req: &NativeVisualQueryRequest,
@@ -284,7 +288,7 @@ pub fn pivot_matrix_columns(model: &DaxModel, req: &NativeVisualQueryRequest, ba
         // de `build_matrix_nodes`) — mesmo contexto que `walk_rows` monta
         // para a profundidade 0, sem interseção de coluna.
         if row.key.is_null() && row.label == BLANK_BUCKET_LABEL && row.row_total.is_none() {
-            let row_ctx = row_context_for_path(model, req, base_ctx, &[row.key.clone()]);
+            let row_ctx = row_context_for_path(model, req, base_ctx, std::slice::from_ref(&row.key));
             row.row_total = eval_field_opt(model, &row_ctx, &req.table_id, &primary, agg);
         }
     }
