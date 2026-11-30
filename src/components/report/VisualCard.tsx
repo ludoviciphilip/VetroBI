@@ -62,6 +62,9 @@ import { ActionButtonVisual } from './visuals/ActionButtonVisual';
 import { TextboxVisual } from './visuals/TextboxVisual';
 import { CardKpiVisual } from './visuals/CardKpiVisual';
 import { MultiCardVisual } from './visuals/MultiCardVisual';
+import { SlicerVisual } from './visuals/SlicerVisual';
+import { LegacyMatrixVisual } from './visuals/LegacyMatrixVisual';
+import { TableVisual } from './visuals/TableVisual';
 
 export interface SnapGuide {
   orientation: 'v' | 'h';
@@ -1141,425 +1144,54 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
             currSymbol={currSymbol}
           />
         ) : visual.type === 'slicer' ? (
-          (() => {
-            const rawSlicerCol = visual.dataConfig.xAxisField || 'Canal';
-            const [hintTbl, hintCol] = rawSlicerCol.includes('.')
-              ? rawSlicerCol.split('.', 2)
-              : [visual.dataConfig.tableId, rawSlicerCol];
-            const targetTableObj = tables.find(
-              t => t.id === hintTbl || t.name === hintTbl || t.id === visual.dataConfig.tableId || t.name === visual.dataConfig.tableId
-            );
-            const slicerCol = hintCol;
-            const slicerColumn = targetTableObj?.columns.find(c => c.name.toLowerCase() === slicerCol.toLowerCase());
-            const mode = visual.dataConfig.slicerConfig?.mode || 'dropdown';
-            const hasSelection =
-              mode === 'between'
-                ? Boolean(visual.dataConfig.slicerConfig?.between?.start || visual.dataConfig.slicerConfig?.between?.end)
-                : mode === 'relative-date'
-                  ? false
-                  : (visual.dataConfig.slicerConfig?.selectedValues?.length || 0) > 0;
-
-            return (
-              <div className="flex flex-col h-full justify-center p-2 space-y-2 overflow-auto">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1">
-                    <Filter className="w-3 h-3 text-amber-500" /> {t.visualCard.selectField} {slicerCol}:
-                  </label>
-                  {hasSelection && (
-                    <button
-                      onClick={() => updateSlicerSelection(visual.id, { selectedValues: [], between: {} })}
-                      className="text-[10px] text-amber-600 dark:text-amber-400 hover:text-amber-800 dark:hover:text-amber-300 font-semibold cursor-pointer"
-                    >
-                      {t.common.clear}
-                    </button>
-                  )}
-                </div>
-                <SlicerBody
-                  visual={visual}
-                  table={targetTableObj}
-                  column={slicerColumn}
-                  categories={queryResult.categories}
-                  categoryKeys={(queryResult as { categoryKeys?: unknown[][] }).categoryKeys}
-                />
-              </div>
-            );
-          })()
+          <SlicerVisual
+            visual={visual}
+            tables={tables}
+            categories={queryResult.categories}
+            categoryKeys={(queryResult as { categoryKeys?: unknown[][] }).categoryKeys}
+            onClearSelection={(visualId) => updateSlicerSelection(visualId, { selectedValues: [], between: {} })}
+            selectFieldLabelText={t.visualCard.selectField}
+            clearLabelText={t.common.clear}
+          />
         ) : visual.type === 'matrix' && drill.renderMatrix ? (
           drill.renderMatrix(isCurrencyField, onMatrixRowHover, onCellMouseLeave)
         ) : visual.type === 'matrix' ? (
-          (() => {
-            const { categories, series } = queryResult;
-            const onlyNums = (arr: (number | null | undefined)[]): number[] =>
-              arr.filter((v): v is number => v !== null && v !== undefined && Number.isFinite(v));
-            const sumNullable = (vals: (number | null | undefined)[]): number | null => {
-              const nums = onlyNums(vals);
-              return nums.length === 0 ? null : nums.reduce((a, b) => a + b, 0);
-            };
-            const colTotals = series.map(s => sumNullable(s.data));
-            const colTotalsNums = onlyNums(colTotals);
-            const rowTotals = categories.map((_, rIdx) => sumNullable(series.map(s => s.data[rIdx])));
-            const rowTotalsNums = onlyNums(rowTotals);
-            const grandTotal = sumNullable(rowTotals);
-            const primaryY = visual.dataConfig.yAxisFields?.[0] || '';
-            const useCurr = isCurrencyField(primaryY);
-            const childHierarchyField = visual.dataConfig.drillFields?.[0];
-            const matrixRowField = visual.dataConfig.xAxisField;
-            const fmtCell = (val: number | null | undefined, colName?: string) => {
-              if (val === null || val === undefined || Number.isNaN(val)) return '';
-              if (colName) {
-                const m = measures.find(ms => ms.name.toLowerCase() === colName.toLowerCase());
-                if (m?.formatString) return formatValue(val, m.formatString);
-                if (m?.format === 'percentage' || colName.includes('%')) return formatPercent(val);
-                if (m?.format === 'currency' || isCurrencyField(colName)) return formatCurrency(val);
-              }
-              return useCurr ? formatCurrency(val) : formatNumber(val);
-            };
-
-            const getChildRows = (parentCat: string) => {
-              if (!childHierarchyField) return null;
-              const res = expandedMatrixChildRows[parentCat];
-              if (!res) return null;
-              return { categories: res.categories, series: res.series };
-            };
-
-            return (
-              <div className="w-full h-full overflow-auto text-xs">
-                <table className="min-w-full border-separate border-spacing-0 text-left">
-                  <thead className="bg-slate-100 dark:bg-slate-800">
-                    <tr>
-                      <th
-                        aria-sort={matrixRowField ? ariaSortFor(matrixRowField) : 'none'}
-                        onClick={() => {
-                          if (matrixRowField) applySortPatch(patchForHeaderClick(visual, matrixRowField));
-                        }}
-                        title={t.visualCard.sortColumnHint}
-                        className="group/th sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 px-2.5 py-1.5 font-bold text-slate-800 dark:text-slate-100 border-b border-r border-slate-200 dark:border-slate-700 cursor-pointer hover:text-amber-600 select-none"
-                      >
-                        <span className="inline-flex items-center gap-1">
-                          {visual.dataConfig.xAxisField || 'Linhas'}
-                          {matrixRowField && renderSortArrow(matrixRowField)}
-                        </span>
-                      </th>
-                      {series.map(s => (
-                        <th
-                          key={s.name}
-                          aria-sort={ariaSortFor(s.name)}
-                          onClick={() => applySortPatch(patchForHeaderClick(visual, s.name))}
-                          title={t.visualCard.sortColumnHint}
-                          className="group/th sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 px-2.5 py-1.5 font-semibold text-right text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700 cursor-pointer hover:text-amber-600 select-none"
-                        >
-                          <span className="inline-flex items-center justify-end gap-1 w-full">
-                            {visual.dataConfig.legendField && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setCrossFilter(visual.dataConfig.tableId, visual.dataConfig.legendField!, s.name);
-                                }}
-                                className="p-0.5 rounded text-slate-400 hover:text-amber-600 hover:bg-slate-200 dark:hover:bg-slate-700"
-                                title={`Filtrar por ${s.name}`}
-                              >
-                                <Filter className="w-2.5 h-2.5" />
-                              </button>
-                            )}
-                            {renderSortArrow(s.name)}
-                            {s.name}
-                          </span>
-                        </th>
-                      ))}
-                      {series.length > 1 && (
-                        <th className="sticky top-0 z-10 px-2.5 py-1.5 font-bold text-right text-slate-900 dark:text-amber-300 border-b border-l border-slate-200 dark:border-slate-700 bg-slate-200 dark:bg-slate-800">
-                          Total
-                        </th>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
-                    {categories.map((cat, rIdx) => {
-                      const isExpanded = Boolean(childHierarchyField && expandedMatrixRows[cat]);
-                      const childData = isExpanded ? getChildRows(cat) : null;
-                      return (
-                        <React.Fragment key={cat}>
-                          <tr className="hover:bg-amber-50/50 dark:hover:bg-slate-800/60">
-                            <td
-                              onClick={() => {
-                                if (visual.dataConfig.xAxisField) {
-                                  setCrossFilter(visual.dataConfig.tableId, visual.dataConfig.xAxisField, cat);
-                                }
-                              }}
-                              onMouseEnter={(e) => onCellMouseEnter(e, cat)}
-                              onMouseLeave={onCellMouseLeave}
-                              className="px-2.5 py-1 font-semibold text-slate-700 dark:text-slate-200 border-r border-slate-200 dark:border-slate-800 cursor-pointer hover:text-amber-600 whitespace-nowrap"
-                            >
-                              <div className="flex items-center gap-1">
-                                {childHierarchyField && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setExpandedMatrixRows(prev => ({ ...prev, [cat]: !prev[cat] }));
-                                    }}
-                                    className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 cursor-pointer"
-                                    title={isExpanded ? 'Recolher nível' : 'Expandir sub-nível'}
-                                  >
-                                    {isExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                                  </button>
-                                )}
-                                <span>{cat}</span>
-                              </div>
-                            </td>
-                            {series.map(s => {
-                              const rawCell = s.data[rIdx];
-                              if (rawCell === null || rawCell === undefined || Number.isNaN(rawCell)) {
-                                return (
-                                  <td
-                                    key={s.name}
-                                    onMouseEnter={(e) => onCellMouseEnter(e, cat, visual.dataConfig.legendField ? s.name : undefined)}
-                                    onMouseLeave={onCellMouseLeave}
-                                    className="px-2.5 py-1 text-right font-mono text-slate-600 dark:text-slate-300 whitespace-nowrap"
-                                  />
-                                );
-                              }
-                              const cellVal = Number(rawCell);
-                              const cellFormat = getFieldFormat(activeFormats(visual), s.name, cellVal, onlyNums(s.data), resolverFromSeries(series, rIdx));
-                              return (
-                                <FormattedCell
-                                  key={s.name}
-                                  format={cellFormat}
-                                  onMouseEnter={(e) => onCellMouseEnter(e, cat, visual.dataConfig.legendField ? s.name : undefined)}
-                                  onMouseLeave={onCellMouseLeave}
-                                  className="px-2.5 py-1 text-right font-mono text-slate-600 dark:text-slate-300 whitespace-nowrap"
-                                >
-                                  {fmtCell(cellVal, s.name)}
-                                </FormattedCell>
-                              );
-                            })}
-                            {series.length > 1 && (
-                              <td
-                                className="px-2.5 py-1 text-right font-mono font-bold text-slate-900 dark:text-slate-100 border-l border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 whitespace-nowrap"
-                                style={rowTotals[rIdx] !== null ? styleForTotalCell(activeFormats(visual), primaryY, rowTotals[rIdx]!, rowTotalsNums) : undefined}
-                              >
-                                {fmtCell(rowTotals[rIdx])}
-                              </td>
-                            )}
-                          </tr>
-                          {isExpanded && childData && (() => {
-                            const childRowTotals = childData.categories.map((_, ci) =>
-                              sumNullable(childData.series.map(cs => cs.data[ci]))
-                            );
-                            const childRowTotalsNums = onlyNums(childRowTotals);
-                            return childData.categories.map((childCat, cIdx) => {
-                              const childRowTotal = childRowTotals[cIdx];
-                              return (
-                              <tr key={`${cat}::${childCat}`} className="bg-slate-50/70 dark:bg-slate-800/30">
-                                <td className="pl-7 pr-2.5 py-1 text-[11px] text-slate-600 dark:text-slate-300 border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
-                                  {childCat}
-                                </td>
-                                {series.map((s, sIdx) => {
-                                  const cs = childData.series.find(x => x.name === s.name) || childData.series[sIdx];
-                                  return (
-                                    <td
-                                      key={s.name}
-                                      className="px-2.5 py-1 text-right font-mono text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap"
-                                    >
-                                      {fmtCell(cs?.data[cIdx] ?? null, s.name)}
-                                    </td>
-                                  );
-                                })}
-                                {series.length > 1 && (
-                                  <td
-                                    className="px-2.5 py-1 text-right font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap"
-                                    style={childRowTotal !== null ? styleForTotalCell(activeFormats(visual), primaryY, childRowTotal, childRowTotalsNums) : undefined}
-                                  >
-                                    {fmtCell(childRowTotal)}
-                                  </td>
-                                )}
-                              </tr>
-                              );
-                            });
-                          })()}
-                        </React.Fragment>
-                      );
-                    })}
-                  </tbody>
-                  <tfoot className="bg-slate-100 dark:bg-slate-800 font-bold">
-                    <tr>
-                      <td className="bg-slate-100 dark:bg-slate-800 px-2.5 py-1.5 text-slate-900 dark:text-amber-300 border-t-2 border-r border-slate-300 dark:border-slate-700">
-                        Total Geral
-                      </td>
-                      {colTotals.map((tot, cIdx) => (
-                        <td
-                          key={series[cIdx]?.name || cIdx}
-                          className="bg-slate-100 dark:bg-slate-800 px-2.5 py-1.5 text-right font-mono text-slate-900 dark:text-amber-300 border-t-2 border-slate-300 dark:border-slate-700 whitespace-nowrap"
-                          style={tot !== null ? styleForTotalCell(activeFormats(visual), series[cIdx]?.name || '', tot, colTotalsNums) : undefined}
-                        >
-                          {fmtCell(tot, series[cIdx]?.name)}
-                        </td>
-                      ))}
-                      {series.length > 1 && (
-                        <td
-                          className="bg-slate-100 dark:bg-slate-800 px-2.5 py-1.5 text-right font-mono text-slate-950 dark:text-amber-400 border-t-2 border-l border-slate-300 dark:border-slate-700 whitespace-nowrap"
-                          style={grandTotal !== null ? styleForTotalCell(activeFormats(visual), primaryY, grandTotal, [grandTotal]) : undefined}
-                        >
-                          {fmtCell(grandTotal)}
-                        </td>
-                      )}
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-            );
-          })()
+          <LegacyMatrixVisual
+            visual={visual}
+            categories={queryResult.categories}
+            series={queryResult.series}
+            measures={measures}
+            isCurrencyField={isCurrencyField}
+            setCrossFilter={setCrossFilter}
+            onCellMouseEnter={onCellMouseEnter}
+            onCellMouseLeave={onCellMouseLeave}
+            expandedMatrixRows={expandedMatrixRows}
+            setExpandedMatrixRows={setExpandedMatrixRows}
+            expandedMatrixChildRows={expandedMatrixChildRows}
+            sortColumnHintText={t.visualCard.sortColumnHint}
+            ariaSortFor={ariaSortFor}
+            renderSortArrow={renderSortArrow}
+            onHeaderSortClick={(field) => applySortPatch(patchForHeaderClick(visual, field))}
+          />
         ) : visual.type === 'table' ? (
-          (() => {
-            // v0.11 Rodada 2, Frente E: native path — paginated, with the
-            // total row and column min/max computed by the engine over ALL
-            // rows (never `table.rows`, the 5.000-row preview). Falls back
-            // to the old TS raw-rows render when not under Tauri or the
-            // native query hasn't resolved yet (first paint).
-            if (nativeTableResult) {
-              const cols = nativeTableResult.columns;
-              const nativeRows = nativeTableResult.rows.map(r =>
-                Object.fromEntries(cols.map((c, i) => [c, r.values[i]]))
-              );
-              const minMax = nativeTableResult.columnMinMax || {};
-              const tableFormats = activeFormats(visual);
-              const totalRowVals = nativeTableResult.totalRow?.values;
-              const pageStart = tableOffset;
-              const pageEnd = Math.min(tableOffset + nativeRows.length, nativeTableResult.totalRowCount);
-              return (
-                <div className="w-full h-full flex flex-col">
-                  <div className="flex-1 overflow-auto text-xs">
-                    <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-700 text-left">
-                      <thead className="bg-slate-50 dark:bg-slate-800 sticky top-0">
-                        <tr>
-                          {cols.map(col => (
-                            <th
-                              key={col}
-                              aria-sort={ariaSortFor(col)}
-                              onClick={() => applySortPatch(patchForHeaderClick(visual, col))}
-                              title={t.visualCard.sortColumnHint}
-                              className="group/th px-2 py-1 font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 cursor-pointer hover:text-amber-700 dark:hover:text-amber-400 select-none"
-                            >
-                              <span className="inline-flex items-center gap-1">
-                                {col}
-                                {renderSortArrow(col)}
-                              </span>
-                            </th>
-                          ))}
-                          <th className="px-1.5 py-1 font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 w-12 text-center">Drill</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
-                        {nativeRows.map((row, i) => {
-                          const firstCol = cols[0] || 'Categoria';
-                          const firstVal = row[firstCol];
-                          return (
-                            <tr key={i} className="hover:bg-amber-50/50 dark:hover:bg-slate-800/60 group/row">
-                              {cols.map(col => {
-                                const colVal = row[col];
-                                // Gradient/data-bar domain over the FULL result (engine
-                                // min/max), not just this page — [min, max] is enough
-                                // since computeFormatForValue only takes Math.min/max.
-                                const mm = minMax[col];
-                                const colVisible = mm ? [mm[0], mm[1]] : [];
-                                const cellFormat = getFieldFormat(tableFormats, col, colVal, colVisible, resolverFromRows(nativeRows, row));
-                                return (
-                                  <FormattedCell
-                                    key={col}
-                                    format={cellFormat}
-                                    onClick={() => {
-                                      if (colVal !== undefined && colVal !== null) {
-                                        setCrossFilter(visual.dataConfig.tableId, col, colVal);
-                                        setDrillPop({ field: col, value: colVal });
-                                      }
-                                    }}
-                                    onMouseEnter={(e) => onCellMouseEnter(e, colVal, undefined, col)}
-                                    onMouseLeave={onCellMouseLeave}
-                                    className="px-2 py-1 text-slate-600 dark:text-slate-300 truncate max-w-[120px] cursor-pointer hover:text-amber-800 dark:hover:text-amber-400 hover:font-semibold"
-                                    title={`Filtrar ou detalhar por ${col}: ${colVal}`}
-                                  >
-                                    {typeof colVal === 'number' && isCurrencyField(col) ? formatCurrency(colVal) : colVal === null || colVal === undefined ? t.matrix.blank : String(colVal)}
-                                  </FormattedCell>
-                                );
-                              })}
-                              <td className="px-1 py-0.5 text-center">
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    const primaryCol = visual.dataConfig.xAxisField || firstCol;
-                                    const primaryVal = row[primaryCol] !== undefined ? row[primaryCol] : firstVal;
-                                    setDrillPop({ field: primaryCol, value: primaryVal });
-                                  }}
-                                  className="p-1 text-slate-400 hover:text-amber-700 dark:hover:text-amber-400 hover:bg-amber-100 dark:hover:bg-slate-800 rounded transition-colors"
-                                  title="Fazer Drill-Through nesta linha"
-                                >
-                                  <Target className="w-3 h-3" />
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                      {totalRowVals && (
-                        <tfoot className="bg-slate-100 dark:bg-slate-800 font-bold sticky bottom-0">
-                          <tr>
-                            {cols.map((col, i) => {
-                              const v = totalRowVals[i];
-                              return (
-                                <td
-                                  key={col}
-                                  className="px-2 py-1 text-slate-900 dark:text-amber-300 border-t-2 border-slate-300 dark:border-slate-700 whitespace-nowrap"
-                                >
-                                  {i === 0 && typeof v !== 'number' ? 'Total Geral' : typeof v === 'number' ? (isCurrencyField(col) ? formatCurrency(v) : formatNumber(v)) : ''}
-                                </td>
-                              );
-                            })}
-                            <td className="border-t-2 border-slate-300 dark:border-slate-700" />
-                          </tr>
-                        </tfoot>
-                      )}
-                    </table>
-                  </div>
-                  {/* v0.11 Rodada 2, Frente E: offset/limit pagination — never loads every row at once. */}
-                  <div className="flex items-center justify-between px-2 py-1 text-[11px] text-slate-500 dark:text-slate-400 border-t border-slate-100 dark:border-slate-800">
-                    <span>
-                      {nativeTableResult.totalRowCount === 0
-                        ? 'Sem linhas'
-                        : `${pageStart + 1}–${pageEnd} de ${nativeTableResult.totalRowCount.toLocaleString('pt-BR')} linhas`}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        disabled={tableOffset === 0}
-                        onClick={() => setTableOffset(Math.max(0, tableOffset - NATIVE_TABLE_PAGE_SIZE))}
-                        className="px-1.5 py-0.5 rounded hover:bg-slate-200/60 dark:hover:bg-slate-700/60 disabled:opacity-30 disabled:cursor-not-allowed"
-                        title="Página anterior"
-                      >
-                        <ArrowLeft className="w-3 h-3" />
-                      </button>
-                      <button
-                        disabled={pageEnd >= nativeTableResult.totalRowCount}
-                        onClick={() => setTableOffset(tableOffset + NATIVE_TABLE_PAGE_SIZE)}
-                        className="px-1.5 py-0.5 rounded hover:bg-slate-200/60 dark:hover:bg-slate-700/60 disabled:opacity-30 disabled:cursor-not-allowed"
-                        title="Próxima página"
-                      >
-                        <ArrowRight className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            }
-
-            // v0.12 Rodada 2 Frente D2: sem `nativeTableResult` só significa
-            // "a consulta nativa ainda não respondeu" (o app é só desktop —
-            // não existe mais o fallback que agregava `table.rows` no navegador).
-            return (
-              <div className="w-full h-full flex items-center justify-center text-slate-400 dark:text-slate-500 text-xs">
-                Carregando…
-              </div>
-            );
-          })()
+          <TableVisual
+            visual={visual}
+            nativeTableResult={nativeTableResult}
+            tableOffset={tableOffset}
+            setTableOffset={setTableOffset}
+            nativeTablePageSize={NATIVE_TABLE_PAGE_SIZE}
+            isCurrencyField={isCurrencyField}
+            setCrossFilter={setCrossFilter}
+            onDrillPopoverRequest={(field, value) => setDrillPop({ field, value })}
+            onCellMouseEnter={onCellMouseEnter}
+            onCellMouseLeave={onCellMouseLeave}
+            sortColumnHintText={t.visualCard.sortColumnHint}
+            blankText={t.matrix.blank}
+            loadingText="Carregando…"
+            ariaSortFor={ariaSortFor}
+            renderSortArrow={renderSortArrow}
+            onHeaderSortClick={(field) => applySortPatch(patchForHeaderClick(visual, field))}
+          />
         ) : (
           <ErrorBoundary fallbackTitle="Falha na renderização deste gráfico">
             <ReactECharts
