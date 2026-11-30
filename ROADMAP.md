@@ -140,6 +140,17 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
 ---
 
 ## `v0.13.0` — Produtividade no Desktop & CLI
+
+> **Prioridade 1, a partir do uso real:** a tela de relacionamentos é bem mais confusa que a do Power BI, e o que ela faz automaticamente às vezes atrapalha mais do que ajuda. Regra da nova tela: **nada muda em silêncio**. O app pode sugerir, mas quem decide é o usuário.
+
+- [ ] **Editor de relacionamentos no padrão do Power BI:**
+  - **Diálogo de criar e editar:** as duas tabelas lado a lado, com prévia das primeiras linhas e a coluna escolhida por clique; cardinalidade (N:1, 1:1, 1:N, N:N), direção do filtro cruzado (Única ou Ambas) e a opção "Tornar este relacionamento ativo".
+  - **Cardinalidade validada contra os dados:** uma escolha que os dados contradizem (o lado "1" com valores repetidos) é recusada com uma explicação, em vez de o motor inverter sem avisar. A sugestão automática aparece como sugestão, com o motivo ("valores únicos em X").
+  - **Diagrama com linhas entre as tabelas:** "1" e "*" nas pontas, uma seta no **sentido real do filtro** (dupla quando for Ambas) e linha tracejada para o inativo. Arrastar uma coluna até outra cria o relacionamento, e um duplo clique na linha abre a edição.
+  - **Lista de relacionamentos clara:** cada item diz quem filtra quem, por exemplo "dCalendario filtra fAberturas", e avisa quando uma tabela de calendário ou dimensão não filtra a fato, com a correção sugerida.
+  - **"Auto Detectar Relações"** mostra uma prévia do que vai criar, com cardinalidade e direção, e só aplica o que o usuário confirmar.
+  - **Ativar ou desativar** pede confirmação e mostra qual relacionamento vai ficar inativo no lugar.
+  - O que entra já na `v0.12.1`: validação da cardinalidade, aviso de relacionamento inválido, sentido do filtro na lista, 1:1 filtrando nos dois sentidos e a correção do Atualizar infinito depois de editar um relacionamento.
 - [ ] **Associação de arquivos:** abrir `.pbip`, `.pbix` e `.insight` com duplo clique (Linux e Windows).
 - [ ] **Paleta de comandos (`Ctrl+K`)** para páginas, medidas, tabelas, visuais e ações; **múltiplas janelas**.
 - [ ] **Exportação:** PDF multipágina em alta resolução, PNG por visual, CSV/Excel dos dados (filtrados) de qualquer visual.
