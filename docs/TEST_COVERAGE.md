@@ -1,4 +1,128 @@
+# Cobertura de testes do crate Rust (`src-tauri`)
+
+## v0.12, Rodada 4 (Frente I) — nova medição
+
+Medido com o mesmo `cargo-llvm-cov`, mas com `CARGO_TARGET_DIR` dedicado
+(`src-tauri/target-cov`, que já existia de uma medição anterior, para não
+competir pelo `target` normal usado por `cargo test`/`clippy`):
+
+```sh
+cd src-tauri
+flock /mnt/jogos/.vetrobi-cargo.lock systemd-run --user --wait --collect --pipe --quiet \
+  -p WorkingDirectory="$PWD" -p Nice=19 -p CPUQuota=200% \
+  -E CARGO_TARGET_DIR='/mnt/jogos/Power BI on Linux/src-tauri/target-cov' \
+  cargo llvm-cov --lib --test dax_corpus --summary-only -j 2
+```
+
+**Importante:** o relatório bruto do `cargo llvm-cov` nesta máquina também
+lista entradas de `PrismBI-coverage/...` a 0% — resíduo de objetos de uma
+outra pasta de trabalho que compartilhou esse mesmo `target-cov` numa
+medição anterior (ver `docs/V012.md`: nunca se deve tocar em
+`/mnt/jogos/Power BI on Linux`, mas o cache de cobertura antigo já tinha
+instrumentação dela). Os números abaixo **excluem** essas linhas e somam
+só os arquivos com prefixo `VetroBI-quality/src-tauri/...` (este
+worktree) — a mesma filtragem seria necessária em qualquer nova medição
+enquanto esse `target-cov` não for recriado do zero.
+
+### Antes / depois desta rodada (crate inteiro, `--lib --test dax_corpus`)
+
+| Métrica | Antes (base da v0.12, Rodada 3) | Depois (Rodada 4, Frente I) | Meta |
+|---|---|---|---|
+| Funções cobertas | 75,63% (2864 funções, 698 sem cobertura) | **76,51%** (2874 funções, 675 sem cobertura) | 85% |
+| Linhas cobertas | 81,15% (28529 linhas, 5379 sem cobertura) | **82,04%** (28669 linhas, 5150 sem cobertura) | — |
+
+A base "antes" é ligeiramente diferente do `79,86%`/`75,06%` registrado no
+cabeçalho da rodada de v0.10 abaixo porque o crate cresceu bastante desde
+então (Rodadas 1–3 da v0.12: grupos de cálculo, RLS, `NAMEOF`, split de
+`query_planner.rs`/`etl/sql.rs`, nova matriz de colunas); o número correto
+para comparar com esta rodada é o medido no início desta mesma tarefa
+(75,63%/81,15%), não o da v0.10.
+
+**Não foi possível chegar a 85% de funções nesta rodada** — o gap (698
+funções sem teste no início, 675 ao final) é grande demais para fechar no
+tempo desta frente sozinha. O que avançou: `connectors::manager.rs` saiu
+de **0% para ~55%** de funções cobertas (7 testes novos, ver abaixo); o
+resto do orçamento foi para zerar o clippy (prioridade da tarefa) e
+revisar os docs. Veja a lista de módulos prioritários abaixo, na ordem que
+dá mais ganho por esforço.
+
+### Módulos com menos cobertura, por função (depois desta rodada)
+
+Exclui arquivos de benchmark (`#[ignore]`, `*_bench.rs`), `tests_real_rhino.rs`
+(precisa do projeto real do Luis, não disponível aqui) e `lib.rs`/`main.rs`
+(comandos `#[tauri::command]`, exigem `tauri::State`/janela real — sem
+harness de teste de comando Tauri headless no projeto, documentado desde a
+v0.10).
+
+| Arquivo | Funções | Sem cobertura | % funções | % linhas |
+|---|---|---|---|---|
+| `connectors/keyring_store.rs` | 22 | 14 | 36,4% | 50,0% |
+| `dax/pushdown/translate.rs` | 21 | 12 | 42,9% | 63,6% |
+| `dax/visual_calcs/formula.rs` | 19 | 9 | 52,6% | 52,0% |
+| `dax/duckdb_load.rs` | 61 | 28 | 54,1% | 67,5% |
+| `pbi/mod.rs` | 64 | 29 | 54,7% | 66,3% |
+| `connectors/manager.rs` | 58 | 26 | 55,2% | 81,6% |
+| `dax/pushdown/literal.rs` | 14 | 6 | 57,1% | 38,6% |
+| `etl/raw.rs` | 54 | 22 | 59,3% | 76,2% |
+| `dax/pushdown/mod.rs` | 32 | 13 | 59,4% | 79,7% |
+| `etl/commands.rs` | 33 | 13 | 60,6% | 73,3% |
+| `updater.rs` | 87 | 32 | 63,2% | 71,7% |
+| `engine/duckdb_store.rs` | 119 | 41 | 65,5% | 81,5% |
+| `pbi/m_loader.rs` | 83 | 28 | 66,3% | 73,8% |
+| `project_store/mod.rs` | 50 | 14 | 72,0% | 89,1% |
+| `pbi/pbip_writer.rs` | 106 | 29 | 72,6% | 88,1% |
+
+Dos módulos citados na tarefa como prioritários:
+
+- **`connectors::manager.rs`**: endereçado nesta rodada (0% → ~55%, ver
+  "Testes novos" abaixo). O que falta é majoritariamente Postgres/MySQL
+  reais (já documentado como dependente de rede/servidor em
+  `COMPATIBILITY.md`) e o branch `ParquetGlob` de `connect`, que sempre
+  tenta instalar a extensão `httpfs` mesmo para um glob local — teria que
+  mudar o próprio código para evitar rede num teste, fora do escopo de
+  "refatoração não muda comportamento".
+- **`pbi/pbip_writer.rs`**: já relativamente bem coberto (72,6% funções/
+  88,1% linhas); as 29 funções que faltam não foram endereçadas nesta
+  rodada por falta de tempo.
+- **`etl/m_from.rs`**, **`etl/sql/*`**: já estavam em bom estado antes
+  desta rodada (87,3% e entre 83–100% por arquivo, respectivamente) — não
+  precisaram de testes novos.
+- **`project_store`**: 72,0% funções / 89,1% linhas, não endereçado nesta
+  rodada.
+- **`migrate_legacy`**: já estava em 92,9% de funções antes desta rodada
+  (ver tabela "antes" no corpo deste arquivo, seção v0.10) — não listado
+  entre os piores, não precisou de testes novos.
+- **`updater`** (sem rede): a lógica pura (`evaluate_release`,
+  `classify_install`, `parse_sha256sums`, `verify_detached_signature`,
+  `is_newer_version`) já está 100% testada desde a v0.10; o que falta
+  (`check_for_updates`, `download_and_install_update`, `http_get_bytes`,
+  `detect_install_kind`) faz rede real ou lê `std::env::current_exe()` do
+  processo de teste — não endereçado nesta rodada pelo mesmo motivo já
+  documentado.
+
+### Testes novos desta rodada
+
+- **`src/connectors/manager.rs`** (`mod tests`, novo neste arquivo) — 7
+  testes, nenhum com `#[ignore]`: usa um arquivo `.duckdb` real criado em
+  disco (tipo `DuckdbFile`, que não declara `required_extension` — zero
+  rede) para exercitar `connect`, `list_schemas`, `list_tables`,
+  `preview_table`, `query_preview` (SQL livre contra o catálogo anexado),
+  `import_table` tanto por `ImportSource::Table` quanto por
+  `ImportSource::Sql` (cobrindo `with_default_catalog`, o `USE`/restore em
+  volta da consulta do usuário), `disconnect`, e os caminhos de erro
+  (`connection_id` desconhecido em cada operação, tabela inexistente).
+  Todos os asserts comparam valores reais (contagem de linhas, nomes de
+  coluna, resultado de `SELECT COUNT(*)`), não só `is_ok()`.
+- Um ajuste de teste existente em `dax/functions.rs`
+  (`test_scalar_math_text_date_financial_functions`): o literal `3.141`
+  passado para `ROUNDUP` disparava `clippy::approx_constant` (muito perto
+  de `f64::consts::PI`); trocado por `7.891`/`7.9`, sem mudar o que o
+  teste verifica (comportamento de `ROUNDUP` com 2 casas decimais).
+
+---
+
 # Cobertura de testes do crate Rust (`src-tauri`) — v0.10, rodada 1
+
 
 Medido com `cargo-llvm-cov` (instrumentação LLVM, não contagem de `#[test]`).
 Comando usado (via `systemd-run`, target dir dedicado para não recompilar o
