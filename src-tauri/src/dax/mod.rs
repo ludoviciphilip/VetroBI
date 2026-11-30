@@ -767,6 +767,21 @@ pub struct DaxRelationshipInput {
     pub to_column: String,
     pub cross_filter_direction: String,
     pub is_active: bool,
+    /// Bug #3c (v0.12-D): cardinalidade declarada ("1:N", "N:1", "1:1",
+    /// "N:N"). Antes deste campo, a propagação de filtro assumia sempre
+    /// `to_table`=lado 1 / `from_table`=lado N, então um relacionamento
+    /// real "1:N" (`from_table` é o lado 1) propagava filtro ao contrário
+    /// — ver `DaxModel::compute_relationship_cardinality_sides`, que
+    /// combina este campo com a unicidade real dos dados (payloads
+    /// antigos sem o campo, ou com um valor desatualizado, ainda caem no
+    /// caminho certo). `#[serde(default)]` = `"N:1"` (mesmo comportamento
+    /// de antes de este campo existir).
+    #[serde(default = "default_cardinality")]
+    pub cardinality: String,
+}
+
+fn default_cardinality() -> String {
+    "N:1".to_string()
 }
 
 /// v0.12 Frente A2: one `calculationItem` of a TMDL `calculationGroup`
@@ -1083,6 +1098,15 @@ pub struct DaxModel {
     /// v0.12 Frente A2: simulated user returned by `USERPRINCIPALNAME()`/
     /// `USERNAME()` (`set_simulated_user` Tauri command). Empty by default.
     pub simulated_user: String,
+    /// Bug #3c (v0.12-D): qual lado é o "1" (dimensão) de cada relacionamento
+    /// em `relationships`, descoberto pelos DADOS (unicidade real da coluna),
+    /// não pela posição `from`/`to` nem por um campo de cardinalidade digitado
+    /// pelo usuário — exatamente como o Power BI decide ao criar o
+    /// relacionamento. `true` = `from_table` é o lado 1 (precisa inverter a
+    /// propagação de filtro, que por padrão assume `to`=1/`from`=N).
+    /// Calculado uma vez em `sync_from_payload` (não a cada avaliação — uma
+    /// contagem de distintos custa caro em tabelas grandes).
+    relationship_from_is_one: Vec<bool>,
 }
 
 impl Default for DaxModel {
@@ -1107,6 +1131,7 @@ impl DaxModel {
             roles: Vec::new(),
             active_roles: Vec::new(),
             simulated_user: String::new(),
+            relationship_from_is_one: Vec::new(),
         }
     }
 
@@ -1251,6 +1276,71 @@ impl DaxModel {
         self.calculated_errors.extend(table_errors);
         let column_errors = crate::dax::calculated::materialize_calculated_columns(self, &calc_column_inputs);
         self.calculated_errors.extend(column_errors);
+        self.relationship_from_is_one = self.compute_relationship_cardinality_sides();
+    }
+
+    /// Bug #3c (v0.12-D): para cada relacionamento, decide qual lado é o
+    /// "1" (dimensão) combinando dois sinais:
+    /// 1. A cardinalidade DECLARADA (`DaxRelationshipInput::cardinality`,
+    ///    vinda da UI/TMDL) — "1:N" diz explicitamente que `from_table` é
+    ///    o lado 1; honra essa escolha explícita.
+    /// 2. Quando a cardinalidade é a default ("N:1", inclusive em
+    ///    payloads antigos sem o campo) MAS os dados mostram que só
+    ///    `from_table` tem valores únicos (nunca `to_table`), confia nos
+    ///    DADOS — exatamente como o Power BI detecta na criação. Isso
+    ///    cobre o caso real do Luis: um projeto salvo antes deste campo
+    ///    existir, com `dCalendario` (único) do lado `from`.
+    /// Nunca troca o lado quando os dois lados são únicos (1:1) ou nenhum
+    /// é (N:N) — mantém o padrão de sempre (`to`=1) para não alterar o
+    /// comportamento já coberto pelo corpus. Calculado uma vez por sync,
+    /// nunca por avaliação (contagem de distintos custa caro).
+    fn compute_relationship_cardinality_sides(&self) -> Vec<bool> {
+        self.relationships
+            .iter()
+            .map(|rel| {
+                if rel.cardinality.eq_ignore_ascii_case("1:N") {
+                    return true;
+                }
+                if !rel.cardinality.eq_ignore_ascii_case("N:1") {
+                    // "1:1"/"N:N" (ou outro valor inesperado): mantém o padrão.
+                    return false;
+                }
+                let from_k = rel.from_table.to_lowercase();
+                let to_k = rel.to_table.to_lowercase();
+                let to_unique = self
+                    .tables
+                    .get(&to_k)
+                    .and_then(|t| t.get_col_idx(&rel.to_column).map(|c| (t, c)))
+                    .map(|(t, c)| Self::column_is_unique(&self.column_keys(&to_k, t, c)))
+                    .unwrap_or(false);
+                if to_unique {
+                    return false; // default: to = lado 1 (sem mudança)
+                }
+                let from_unique = self
+                    .tables
+                    .get(&from_k)
+                    .and_then(|t| t.get_col_idx(&rel.from_column).map(|c| (t, c)))
+                    .map(|(t, c)| Self::column_is_unique(&self.column_keys(&from_k, t, c)))
+                    .unwrap_or(false);
+                from_unique
+            })
+            .collect()
+    }
+
+    /// `true` quando toda chave não-BLANK aparece no máximo uma vez.
+    fn column_is_unique(keys: &[ValueKey]) -> bool {
+        let mut seen: HashSet<&ValueKey> = HashSet::with_capacity(keys.len());
+        let mut non_blank = 0usize;
+        for k in keys {
+            if matches!(k, ValueKey::Blank) {
+                continue;
+            }
+            non_blank += 1;
+            if !seen.insert(k) {
+                return false;
+            }
+        }
+        non_blank > 0
     }
 
     pub fn get_table(&self, name: &str) -> Option<&DaxTableData> {
@@ -1438,6 +1528,16 @@ impl DaxModel {
             .map(|o| (o.from_table.to_lowercase(), o.to_table.to_lowercase()))
             .collect();
 
+        // Bug #3b (v0.12-D): o Power BI só permite UM relacionamento ATIVO
+        // por par de tabelas. Um projeto salvo por uma versão antiga do
+        // app pode ter chegado aqui com dois (ou mais) relacionamentos
+        // marcados `is_active: true` no mesmo par — sem este dedupe, os
+        // dois propagavam filtro ao mesmo tempo e a INTERSEÇÃO zerava
+        // tudo (exatamente o "zera completamente" relatado). Mantém só o
+        // primeiro (ordem de carga) ativo por par; os demais do mesmo par
+        // viram efetivamente inativos nesta avaliação.
+        let mut active_pairs_seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+
         for (rel_idx, rel) in self.relationships.iter().enumerate() {
             let mut eff = rel.clone();
             let from_l = rel.from_table.to_lowercase();
@@ -1474,6 +1574,12 @@ impl DaxModel {
                 }
             }
             if eff.is_active {
+                let pair_key = if from_l <= to_l { (from_l.clone(), to_l.clone()) } else { (to_l.clone(), from_l.clone()) };
+                if !active_pairs_seen.insert(pair_key) {
+                    // Já existe outro relacionamento ativo nesse par: esta
+                    // entrada não propaga filtro nesta avaliação.
+                    continue;
+                }
                 effective_rels.push((rel_idx, eff));
             }
         }
@@ -1504,25 +1610,42 @@ impl DaxModel {
                 let from_k = rel.from_table.to_lowercase();
                 let to_k = rel.to_table.to_lowercase();
 
-                // Dimension (to_table) -> Fact (from_table)
-                if src_key == to_k {
-                    if let (Some(to_tbl), Some(from_tbl)) =
-                        (self.tables.get(&to_k), self.tables.get(&from_k))
+                // Bug #3c (v0.12-D): o lado "1" (dimensão) nem sempre é
+                // `to_table` — um relacionamento "1:N" tem `from_table`
+                // como o lado 1 (ex.: a UI/auto-detecção pode ter montado
+                // `fromTable=dCalendario` quando dCalendario é quem tem
+                // valores únicos). Antes este código assumia sempre
+                // to=1/from=N, então um relacionamento importado ou criado
+                // com a cardinalidade real "1:N" propagava filtro ao
+                // contrário (ou não propagava nada), dando o "zera
+                // completamente" relatado. Resolve o lado 1/"N" pela
+                // cardinalidade de verdade, não pela posição from/to.
+                let swapped = self.relationship_from_is_one.get(rel_idx).copied().unwrap_or(false);
+                let (one_k, many_k, one_col_name, many_col_name): (String, String, &str, &str) = if swapped {
+                    (from_k.clone(), to_k.clone(), rel.from_column.as_str(), rel.to_column.as_str())
+                } else {
+                    (to_k.clone(), from_k.clone(), rel.to_column.as_str(), rel.from_column.as_str())
+                };
+
+                // Dimensão (lado 1) -> Fato (lado N)
+                if src_key == one_k {
+                    if let (Some(one_tbl), Some(many_tbl)) =
+                        (self.tables.get(&one_k), self.tables.get(&many_k))
                     {
-                        if let (Some(to_col), Some(from_col)) = (
-                            to_tbl.get_col_idx(&rel.to_column),
-                            from_tbl.get_col_idx(&rel.from_column),
+                        if let (Some(one_col), Some(many_col)) = (
+                            one_tbl.get_col_idx(one_col_name),
+                            many_tbl.get_col_idx(many_col_name),
                         ) {
                             // Dimensão -> fato pode ser reaplicada sempre que a
                             // dimensão encolher de novo (máscaras só encolhem, então
                             // termina). Só a volta fato -> dimensão é marcada como
                             // usada, para evitar o "bounce-back" bidirecional.
-                            let to_mask = &table_masks[&to_k];
-                            let to_keys = self.column_keys(&to_k, to_tbl, to_col);
-                            let allowed_keys: HashSet<&ValueKey> = to_keys
+                            let one_mask = &table_masks[&one_k];
+                            let one_keys = self.column_keys(&one_k, one_tbl, one_col);
+                            let allowed_keys: HashSet<&ValueKey> = one_keys
                                 .iter()
                                 .enumerate()
-                                .filter(|(i, _)| to_mask[*i])
+                                .filter(|(i, _)| one_mask[*i])
                                 .map(|(_, k)| k)
                                 .collect();
                             // v0.12 Frente B (paridade de agrupamento): um fato
@@ -1538,62 +1661,62 @@ impl DaxModel {
                             // dimensão também está — isto é, nenhum filtro
                             // direto/intervalo/tupla ativo na dimensão excluiria
                             // uma linha hipotética toda em branco.
-                            let blank_member_visible = self.blank_member_visible(&to_k, ctx);
+                            let blank_member_visible = self.blank_member_visible(&one_k, ctx);
                             let full_dim_keys: HashSet<&ValueKey> = if blank_member_visible {
-                                to_keys.iter().collect()
+                                one_keys.iter().collect()
                             } else {
                                 HashSet::new()
                             };
 
-                            let from_keys = self.column_keys(&from_k, from_tbl, from_col);
-                            let from_mask = table_masks.get_mut(&from_k).unwrap();
+                            let many_keys = self.column_keys(&many_k, many_tbl, many_col);
+                            let many_mask = table_masks.get_mut(&many_k).unwrap();
                             let mut changed = false;
-                            for (r_idx, k) in from_keys.iter().enumerate() {
-                                if from_mask[r_idx] {
+                            for (r_idx, k) in many_keys.iter().enumerate() {
+                                if many_mask[r_idx] {
                                     let is_orphan = blank_member_visible && !full_dim_keys.contains(k);
                                     if !allowed_keys.contains(k) && !is_orphan {
-                                        from_mask[r_idx] = false;
+                                        many_mask[r_idx] = false;
                                         changed = true;
                                     }
                                 }
                             }
                             if changed {
-                                queue.push_back(from_k.clone());
+                                queue.push_back(many_k.clone());
                             }
                         }
                     }
                 }
 
-                // Fact (from_table) -> Dimension (to_table) when crossFilterDirection == "both"
-                if src_key == from_k && rel.cross_filter_direction.eq_ignore_ascii_case("both") {
-                    if let (Some(from_tbl), Some(to_tbl)) =
-                        (self.tables.get(&from_k), self.tables.get(&to_k))
+                // Fato (lado N) -> Dimensão (lado 1) quando crossFilterDirection == "both"
+                if src_key == many_k && rel.cross_filter_direction.eq_ignore_ascii_case("both") {
+                    if let (Some(many_tbl), Some(one_tbl)) =
+                        (self.tables.get(&many_k), self.tables.get(&one_k))
                     {
-                        if let (Some(from_col), Some(to_col)) = (
-                            from_tbl.get_col_idx(&rel.from_column),
-                            to_tbl.get_col_idx(&rel.to_column),
+                        if let (Some(many_col), Some(one_col)) = (
+                            many_tbl.get_col_idx(many_col_name),
+                            one_tbl.get_col_idx(one_col_name),
                         ) {
                             used_rels.insert(rel_idx);
-                            let from_mask = &table_masks[&from_k];
-                            let from_keys = self.column_keys(&from_k, from_tbl, from_col);
-                            let allowed_keys: HashSet<&ValueKey> = from_keys
+                            let many_mask = &table_masks[&many_k];
+                            let many_keys = self.column_keys(&many_k, many_tbl, many_col);
+                            let allowed_keys: HashSet<&ValueKey> = many_keys
                                 .iter()
                                 .enumerate()
-                                .filter(|(i, _)| from_mask[*i])
+                                .filter(|(i, _)| many_mask[*i])
                                 .map(|(_, k)| k)
                                 .collect();
 
-                            let to_keys = self.column_keys(&to_k, to_tbl, to_col);
-                            let to_mask = table_masks.get_mut(&to_k).unwrap();
+                            let one_keys = self.column_keys(&one_k, one_tbl, one_col);
+                            let one_mask = table_masks.get_mut(&one_k).unwrap();
                             let mut changed = false;
-                            for (r_idx, k) in to_keys.iter().enumerate() {
-                                if to_mask[r_idx] && !allowed_keys.contains(k) {
-                                    to_mask[r_idx] = false;
+                            for (r_idx, k) in one_keys.iter().enumerate() {
+                                if one_mask[r_idx] && !allowed_keys.contains(k) {
+                                    one_mask[r_idx] = false;
                                     changed = true;
                                 }
                             }
                             if changed {
-                                queue.push_back(to_k);
+                                queue.push_back(one_k);
                             }
                         }
                     }
@@ -1798,16 +1921,14 @@ mod propagation_tests {
                     to_table: "d_Produto".into(),
                     to_column: "ProdID".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
                 DaxRelationshipInput {
                     from_table: "d_Produto".into(),
                     from_column: "CatID".into(),
                     to_table: "d_Categoria".into(),
                     to_column: "CatID".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
             ],
             measures: vec![],
         });
@@ -1829,6 +1950,80 @@ mod propagation_tests {
             let v = model.evaluate_dax("SUM(f_Vendas[Valor])", &ctx).unwrap();
             assert_eq!(v, DaxValue::Integer(1));
         }
+    }
+
+    /// Bug #3b (v0.12-D): reproduz o cenário do Luis — dCalendario e
+    /// fAberturas acabam com DOIS relacionamentos ATIVOS ao mesmo tempo
+    /// (ex.: Data<->Data e Mês/Ano<->Mês/Ano), estado que uma versão
+    /// antiga do app deixava salvar. Sem o dedupe por par de tabelas, os
+    /// dois propagavam filtro simultaneamente e a interseção zerava o
+    /// total sempre que o mês filtrado tinha uma data que não batia
+    /// exatamente nos dois relacionamentos ao mesmo tempo (aqui: nenhum
+    /// filtro aplicado já deveria somar tudo, e soma mesmo assim).
+    #[test]
+    fn duplicate_active_relationships_same_pair_do_not_zero_the_total() {
+        let mut model = DaxModel::new();
+        model.sync_from_payload(DaxModelSyncPayload {
+            tables: vec![
+                DaxTableInput {
+                    calculation_group: None, column_format_strings: Default::default(), duckdb_table: None,
+                    name: "dCalendario".into(),
+                    columns: vec!["Data".into(), "MesAno".into()],
+                    rows: rows(
+                        &["Data", "MesAno"],
+                        &[
+                            &[json!("2026-01-01"), json!("Jan/2026")],
+                            &[json!("2026-02-01"), json!("Fev/2026")],
+                        ],
+                    ),
+                    column_types: vec![],
+                    sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new(),
+                },
+                DaxTableInput {
+                    calculation_group: None, column_format_strings: Default::default(), duckdb_table: None,
+                    name: "fAberturas".into(),
+                    columns: vec!["Data".into(), "MesAno".into(), "Valor".into()],
+                    rows: rows(
+                        &["Data", "MesAno", "Valor"],
+                        &[
+                            &[json!("2026-01-01"), json!("Jan/2026"), json!(100)],
+                            &[json!("2026-02-01"), json!("Fev/2026"), json!(200)],
+                        ],
+                    ),
+                    column_types: vec![],
+                    sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new(),
+                },
+            ],
+            // Dois relacionamentos ATIVOS no mesmo par (dCalendario<->fAberturas),
+            // por colunas diferentes — exatamente o estado relatado pelo Luis.
+            relationships: vec![
+                DaxRelationshipInput {
+                    from_table: "dCalendario".into(), from_column: "Data".into(),
+                    to_table: "fAberturas".into(), to_column: "Data".into(),
+                    cross_filter_direction: "single".into(), is_active: true, cardinality: "1:N".into(), },
+                DaxRelationshipInput {
+                    from_table: "dCalendario".into(), from_column: "MesAno".into(),
+                    to_table: "fAberturas".into(), to_column: "MesAno".into(),
+                    cross_filter_direction: "single".into(), is_active: true, cardinality: "1:N".into(), },
+            ],
+            measures: vec![],
+        });
+
+        let ctx = build_filter_context(&[], &model);
+        let v = model.evaluate_dax("SUM(fAberturas[Valor])", &ctx).unwrap();
+        // Sem filtro nenhum, a soma tem de ser o total real (300), nunca
+        // BLANK/0 por conta da interseção dos dois relacionamentos ativos.
+        assert_eq!(v, DaxValue::Integer(300));
+
+        // Com filtro de mês em dCalendario, só o 1º relacionamento (Data)
+        // propaga (o 2º foi deduplicado) — resultado determinístico e
+        // igual ao que o 1º relacionamento sozinho produziria.
+        let ctx_filtered = build_filter_context(
+            &[NativeFilterInput { table_id: "dCalendario".into(), column: "Data".into(), values: vec![json!("2026-01-01")], ..Default::default() }],
+            &model,
+        );
+        let v_filtered = model.evaluate_dax("SUM(fAberturas[Valor])", &ctx_filtered).unwrap();
+        assert_eq!(v_filtered, DaxValue::Integer(100));
     }
 }
 
@@ -1887,9 +2082,9 @@ mod bench_tests {
                 },
             ],
             relationships: vec![
-                DaxRelationshipInput { from_table: "Fato".into(), from_column: "Dim1Id".into(), to_table: "Dim1".into(), to_column: "Id".into(), cross_filter_direction: "single".into(), is_active: true },
-                DaxRelationshipInput { from_table: "Fato".into(), from_column: "Dim2Id".into(), to_table: "Dim2".into(), to_column: "Id".into(), cross_filter_direction: "single".into(), is_active: true },
-                DaxRelationshipInput { from_table: "Fato".into(), from_column: "Dim3Id".into(), to_table: "Dim3".into(), to_column: "Id".into(), cross_filter_direction: "single".into(), is_active: true },
+                DaxRelationshipInput { from_table: "Fato".into(), from_column: "Dim1Id".into(), to_table: "Dim1".into(), to_column: "Id".into(), cross_filter_direction: "single".into(), is_active: true, cardinality: "N:1".into() },
+                DaxRelationshipInput { from_table: "Fato".into(), from_column: "Dim2Id".into(), to_table: "Dim2".into(), to_column: "Id".into(), cross_filter_direction: "single".into(), is_active: true, cardinality: "N:1".into() },
+                DaxRelationshipInput { from_table: "Fato".into(), from_column: "Dim3Id".into(), to_table: "Dim3".into(), to_column: "Id".into(), cross_filter_direction: "single".into(), is_active: true, cardinality: "N:1".into() },
             ],
             measures: vec![],
         });

@@ -86,8 +86,7 @@ fn base_fixture(conn: &Connection) -> DaxModel {
             to_table: "dCategoria".into(),
             to_column: "Id".into(),
             cross_filter_direction: "single".into(),
-            is_active: true,
-        }],
+            is_active: true, cardinality: "N:1".into(), }],
         vec![],
     )
 }
@@ -173,8 +172,7 @@ fn real_sem_dados_text_category_stays_distinct_from_blank_member_key() {
             to_table: "dCategoria".into(),
             to_column: "Id".into(),
             cross_filter_direction: "single".into(),
-            is_active: true,
-        }],
+            is_active: true, cardinality: "N:1".into(), }],
         vec![],
     );
     let r = req("column", Some("dCategoria.Nome"), &["Valor"], Some("SUM"));
@@ -262,8 +260,7 @@ fn calculate_simple_column_filter_measure_matches_dax() {
             to_table: "dCategoria".into(),
             to_column: "Id".into(),
             cross_filter_direction: "single".into(),
-            is_active: true,
-        }],
+            is_active: true, cardinality: "N:1".into(), }],
         vec![DaxMeasureInput { name: "ValorNorte".into(),
             table_name: "fVendas".into(),
             formula: "CALCULATE(SUM(fVendas[Valor]), fVendas[Regiao] = \"Norte\")".into(), format_string: None }],
@@ -298,6 +295,7 @@ fn inactive_relationship_rejects_pushdown_and_dax_fallback_stays_correct() {
             to_column: "Id".into(),
             cross_filter_direction: "single".into(),
             is_active: false, // <- the case under test
+            cardinality: "N:1".into(),
         }],
         vec![],
     );
@@ -334,8 +332,7 @@ fn bidirectional_relationship_rejects_pushdown_and_dax_fallback_stays_correct() 
             to_table: "dCategoria".into(),
             to_column: "Id".into(),
             cross_filter_direction: "both".into(), // <- the case under test
-            is_active: true,
-        }],
+            is_active: true, cardinality: "N:1".into(), }],
         vec![],
     );
     let r = req("column", Some("dCategoria.Nome"), &["Valor"], Some("SUM"));
@@ -451,8 +448,7 @@ fn blank_matches_blank_across_the_relationship() {
             to_table: "dCategoria".into(),
             to_column: "Id".into(),
             cross_filter_direction: "single".into(),
-            is_active: true,
-        }],
+            is_active: true, cardinality: "N:1".into(), }],
         vec![],
     );
     let r = req("column", Some("dCategoria.Nome"), &["Valor"], Some("SUM"));
@@ -491,8 +487,7 @@ fn count_family_is_blank_not_zero_for_member_without_facts() {
             to_table: "dCategoria".into(),
             to_column: "Id".into(),
             cross_filter_direction: "single".into(),
-            is_active: true,
-        }],
+            is_active: true, cardinality: "N:1".into(), }],
         vec![],
     );
     for agg in ["COUNT", "DISTINCTCOUNT"] {
@@ -530,8 +525,7 @@ fn distinctcount_counts_blank_as_a_value() {
             to_table: "dCategoria".into(),
             to_column: "Id".into(),
             cross_filter_direction: "single".into(),
-            is_active: true,
-        }],
+            is_active: true, cardinality: "N:1".into(), }],
         vec![],
     );
     let r = req("column", Some("dCategoria.Nome"), &["Valor"], Some("DISTINCTCOUNT"));
@@ -569,8 +563,7 @@ fn calculate_filter_overriding_outer_filter_falls_back_to_dax() {
             to_table: "dCategoria".into(),
             to_column: "Id".into(),
             cross_filter_direction: "single".into(),
-            is_active: true,
-        }],
+            is_active: true, cardinality: "N:1".into(), }],
         vec![DaxMeasureInput { name: "ValorSul".into(),
             table_name: "fVendas".into(),
             formula: "CALCULATE(SUM(fVendas[Valor]), fVendas[Regiao] = \"Sul\")".into(), format_string: None }],
@@ -623,8 +616,7 @@ fn aggregating_a_dimension_column_falls_back_to_dax() {
             to_table: "dCategoria".into(),
             to_column: "Id".into(),
             cross_filter_direction: "single".into(),
-            is_active: true,
-        }],
+            is_active: true, cardinality: "N:1".into(), }],
         vec![],
     );
     // Grouped by category, but the y-field ("Meta") lives on the dimension,
@@ -724,8 +716,7 @@ fn case_insensitive_grouping_folds_to_one_member_and_pushdown_falls_back() {
             to_table: "dRegiao".into(),
             to_column: "Id".into(),
             cross_filter_direction: "single".into(),
-            is_active: true,
-        }],
+            is_active: true, cardinality: "N:1".into(), }],
         vec![],
     );
     let r = req("column", Some("dRegiao.Nome"), &["Valor"], Some("SUM"));
@@ -775,8 +766,7 @@ fn relationship_key_matches_case_insensitively_but_not_accent_insensitively() {
             to_table: "dCategoria".into(),
             to_column: "Codigo".into(),
             cross_filter_direction: "single".into(),
-            is_active: true,
-        }],
+            is_active: true, cardinality: "N:1".into(), }],
         vec![],
     );
     let r = req("column", Some("dCategoria.Nome"), &["Valor"], Some("SUM"));
@@ -862,8 +852,7 @@ fn generic_engine_path_also_attributes_orphans_to_blank_member() {
                 to_table: "dCategoria".into(),
                 to_column: "Id".into(),
                 cross_filter_direction: "single".into(),
-                is_active: true,
-            },
+                is_active: true, cardinality: "N:1".into(), },
             // A second relationship, so `try_vectorized_star_group_agg`
             // bails out (its contract is EXACTLY one relationship) and the
             // generic `collect_sorted_entries`/`get_visible_row_indices`
@@ -874,8 +863,7 @@ fn generic_engine_path_also_attributes_orphans_to_blank_member() {
                 to_table: "dOutra".into(),
                 to_column: "Id".into(),
                 cross_filter_direction: "single".into(),
-                is_active: true,
-            },
+                is_active: true, cardinality: "N:1".into(), },
         ],
         measures: vec![],
     });

@@ -255,6 +255,7 @@ fn build_model(m: &CorpusModel) -> DaxModel {
                 to_column: tc,
                 cross_filter_direction: r.cross_filter.clone(),
                 is_active: r.active,
+                cardinality: "N:1".to_string(),
             }
         })
         .collect();

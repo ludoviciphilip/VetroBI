@@ -71,16 +71,14 @@ fn model() -> DaxModel {
         to_table: "dCalendario".into(),
         to_column: "Data".into(),
         cross_filter_direction: "single".into(),
-        is_active: true,
-    };
+        is_active: true, cardinality: "N:1".into(), };
     let rel_cat = DaxRelationshipInput {
         from_table: "fFato".into(),
         from_column: "Categoria".into(),
         to_table: "dCategorias".into(),
         to_column: "Categoria".into(),
         cross_filter_direction: "single".into(),
-        is_active: true,
-    };
+        is_active: true, cardinality: "N:1".into(), };
     let measures = vec![
         DaxMeasureInput { name: "ValorBase".into(),
             table_name: "fFato".into(),
@@ -183,16 +181,14 @@ fn model_with_format_strings() -> DaxModel {
         to_table: "dCalendario".into(),
         to_column: "Data".into(),
         cross_filter_direction: "single".into(),
-        is_active: true,
-    };
+        is_active: true, cardinality: "N:1".into(), };
     let rel_cat = DaxRelationshipInput {
         from_table: "fFato".into(),
         from_column: "Categoria".into(),
         to_table: "dCategorias".into(),
         to_column: "Categoria".into(),
         cross_filter_direction: "single".into(),
-        is_active: true,
-    };
+        is_active: true, cardinality: "N:1".into(), };
     let measures = vec![
         DaxMeasureInput {
             name: "ValorBase".into(),

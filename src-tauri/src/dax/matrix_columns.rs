@@ -527,16 +527,14 @@ mod tests {
                     to_table: "dCategoria".into(),
                     to_column: "Id".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
                 DaxRelationshipInput {
                     from_table: "fVendas".into(),
                     from_column: "RegiaoId".into(),
                     to_table: "dRegiao".into(),
                     to_column: "Id".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
             ],
             measures: Vec::new(),
         });
@@ -643,8 +641,7 @@ mod tests {
                 to_table: "dCategoria".into(),
                 to_column: "Id".into(),
                 cross_filter_direction: "single".into(),
-                is_active: true,
-            }],
+                is_active: true, cardinality: "N:1".into(), }],
             measures: Vec::new(),
         });
 

@@ -110,8 +110,7 @@ fn rhino_remove_steps_apply_then_refresh_all_returns() {
                     to_table: r.to_table.clone(),
                     to_column: r.to_column.clone(),
                     cross_filter_direction: r.cross_filter_direction.clone(),
-                    is_active: r.is_active,
-                })
+                    is_active: r.is_active, cardinality: "N:1".into(), })
                 .collect(),
             measures: summary
                 .tables
