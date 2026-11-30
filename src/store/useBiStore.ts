@@ -27,7 +27,7 @@ import {
 } from '../types/bi';
 import { EtlQuery, EtlStep, EtlSource } from '../types/etl';
 import { etlApply, etlFromM, etlLoadRaw } from '../services/etl/etlClient';
-import { uniqueStepName, dedupeImportedSteps } from '../services/etl/stepNaming';
+import { uniqueStepName } from '../services/etl/stepNaming';
 import {
   buildSlicerFilterValue,
   findSyncSiblings,
@@ -2822,14 +2822,16 @@ export const useBiStore = create<BiState>((set, get) => {
           } else if (src.kind !== 'opaqueM' && !fileKinds.includes(src.kind)) {
             query = { ...parsed.query, name };
           }
-          if (query) {
-            // M importado não passa pelo `addQueryStep` (que já dedupa nomes
-            // de etapa criados pela UI): duas etapas "Mesclado Adicionado" no
-            // M de origem ficariam com o MESMO nome e a segunda se
-            // autorreferenciaria no M gerado. Dedupa nome de etapa e de
-            // coluna de saída aqui, como o Power BI.
-            query = { ...query, steps: dedupeImportedSteps(query.steps, table.columns.map(c => c.name)) };
-          }
+          // O parser Rust (`etl_from_m`/`dedupe_imported_steps`) já garante
+          // nomes únicos de etapa e de coluna nova, só quando há colisão
+          // REAL dentro da própria consulta (docs/V012.md, bug #2). Rodar
+          // outro dedupe aqui, usando `table.columns` (o esquema FINAL da
+          // tabela, vindo do TMDL) como "colunas já existentes", é o que
+          // causava o bug: toda coluna adicionada por uma etapa (ex.
+          // "Semestre", "Mês/Ano") já está nesse esquema final por
+          // definição, então SEMPRE colidia e virava ".1" mesmo sem
+          // duplicata nenhuma no M. Não reprocessar — o resultado do Rust já
+          // está certo.
           for (const w of parsed.warnings) console.warn(`[ETL] ${name}: ${w}`);
         } catch (e) {
           console.warn(`[ETL] ${name}: M não convertido, usando snapshot da tabela`, e);
