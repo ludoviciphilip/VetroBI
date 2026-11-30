@@ -236,6 +236,29 @@ pub struct PbiVisualMeta {
     pub background_color: Option<String>,
     #[serde(default)]
     pub border_color: Option<String>,
+    // --- v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível na matriz ---
+    /// `objects.subTotals[0].properties.rowSubtotals` — liga/desliga GERAL.
+    #[serde(default)]
+    pub matrix_row_subtotals_enabled: Option<bool>,
+    #[serde(default)]
+    pub matrix_column_subtotals_enabled: Option<bool>,
+    /// Por nível (`perRowLevel`): índices com `levelSubtotalEnabled: false` nas
+    /// entradas seguintes de `subTotals`, alinhados com `matrixRowFields`.
+    #[serde(default)]
+    pub matrix_row_subtotals_per_level: Vec<bool>,
+    #[serde(default)]
+    pub matrix_column_subtotals_per_level: Vec<bool>,
+    /// `rowSubtotalsPosition` ("Top" | "Bottom").
+    #[serde(default)]
+    pub matrix_row_subtotals_position: Option<String>,
+    /// `rowSubtotalsLabel`.
+    #[serde(default)]
+    pub matrix_subtotal_label: Option<String>,
+    /// `objects.total[0].properties.rowTotals`/`columnTotals`.
+    #[serde(default)]
+    pub matrix_row_totals: Option<bool>,
+    #[serde(default)]
+    pub matrix_column_totals: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -650,6 +673,14 @@ pub fn parse_legacy_report_json(json_str: &str) -> Result<Vec<PbiPageMeta>, Stri
                     slicer_show_search: None,
                     background_color: None,
                     border_color: None,
+                    matrix_row_subtotals_enabled: None,
+                    matrix_column_subtotals_enabled: None,
+                    matrix_row_subtotals_per_level: Vec::new(),
+                    matrix_column_subtotals_per_level: Vec::new(),
+                    matrix_row_subtotals_position: None,
+                    matrix_subtotal_label: None,
+                    matrix_row_totals: None,
+                    matrix_column_totals: None,
                 });
             }
         }

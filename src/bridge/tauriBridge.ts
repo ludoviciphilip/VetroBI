@@ -175,6 +175,15 @@ export interface PbiVisualMeta {
   /** v0.10 Frente H (round-trip de VisualFormatConfig.backgroundColor/borderColor). */
   backgroundColor?: string | null;
   borderColor?: string | null;
+  // --- v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível ---
+  matrixRowSubtotalsEnabled?: boolean | null;
+  matrixColumnSubtotalsEnabled?: boolean | null;
+  matrixRowSubtotalsPerLevel?: boolean[];
+  matrixColumnSubtotalsPerLevel?: boolean[];
+  matrixRowSubtotalsPosition?: string | null;
+  matrixSubtotalLabel?: string | null;
+  matrixRowTotals?: boolean | null;
+  matrixColumnTotals?: boolean | null;
 }
 
 export interface PbiPageMeta {
@@ -307,6 +316,15 @@ export interface ExportPbipPayload {
       /** v0.11 Rodada 2 (Frente I): campos das COLUNAS da matriz hierárquica
        * (N níveis). O 1º espelha legendField e não é duplicado na exportação. */
       matrixColumnFields?: string[];
+      // --- v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível ---
+      matrixRowSubtotalsEnabled?: boolean | null;
+      matrixColumnSubtotalsEnabled?: boolean | null;
+      matrixRowSubtotalsPerLevel?: boolean[];
+      matrixColumnSubtotalsPerLevel?: boolean[];
+      matrixRowSubtotalsPosition?: string | null;
+      matrixSubtotalLabel?: string | null;
+      matrixRowTotals?: boolean | null;
+      matrixColumnTotals?: boolean | null;
     }[];
   }[];
   themeName?: string | null;

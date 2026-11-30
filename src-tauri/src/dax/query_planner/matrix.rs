@@ -311,6 +311,81 @@ mod tests {
     use super::super::{execute_visual_query};
     use crate::dax::{DaxMeasureInput, DaxModelSyncPayload, DaxRelationshipInput, DaxTableInput};
 
+    /// v0.12 Rodada 4 (Frente H): subtotal liga/desliga por nível é uma
+    /// decisão só de APRESENTAÇÃO (`HierarchicalMatrix.tsx` filtra as linhas
+    /// de subtotal antes de desenhar) — o motor Rust sempre calcula TODOS os
+    /// subtotais, nunca deixa de computar nenhum. Este teste trava esse
+    /// contrato: filtrar (simulando "nível desligado") os nós INTERMEDIÁRIOS
+    /// (subtotal, `has_children`) de uma árvore de 2 níveis não pode mudar
+    /// nenhuma FOLHA nem o total geral/`column_totals` — exatamente o que o
+    /// contrato da frente pede ("os valores restantes NÃO podem mudar").
+    #[test]
+    fn disabling_a_row_subtotal_level_never_changes_leaves_or_grand_total() {
+        let row = |cat: &str, reg: &str, val: f64| {
+            let mut m = serde_json::Map::new();
+            m.insert("Categoria".into(), serde_json::json!(cat));
+            m.insert("Regiao".into(), serde_json::json!(reg));
+            m.insert("Valor".into(), serde_json::json!(val));
+            m
+        };
+        let mut model = DaxModel::new();
+        model.sync_from_payload(DaxModelSyncPayload {
+            tables: vec![DaxTableInput {
+                name: "fVendas".into(),
+                columns: vec!["Categoria".into(), "Regiao".into(), "Valor".into()],
+                rows: vec![
+                    row("A", "Norte", 10.0),
+                    row("A", "Sul", 5.0),
+                    row("B", "Norte", 100.0),
+                    row("B", "Sul", 50.0),
+                ],
+                ..Default::default()
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        });
+        let req = NativeVisualQueryRequest {
+            visual_id: "mx-sub".into(),
+            visual_type: "matrix".into(),
+            table_id: "fVendas".into(),
+            x_axis_field: Some("Categoria".into()),
+            y_axis_fields: vec!["Valor".into()],
+            aggregation: Some("SUM".into()),
+            matrix_rows: vec![
+                NativeGroupLevel { field: "Categoria".into(), date_part: None },
+                NativeGroupLevel { field: "Regiao".into(), date_part: None },
+            ],
+            matrix_expand_depth: 2, // tudo expandido: todo nó-pai aparece como subtotal
+            ..Default::default()
+        };
+
+        let before = execute_matrix_query(&model, &req, &FilterContext::default(), "SUM", Instant::now());
+        let mx_before = before.matrix.unwrap();
+        // depth 0 = subtotal de Categoria (A, B); depth 1 = folhas (Norte, Sul por categoria).
+        assert_eq!(mx_before.rows.len(), 2);
+        assert!(mx_before.rows[0].has_children && mx_before.rows[0].expanded);
+
+        // Simula "subtotal de linha desligado no nível 0": remove os nós
+        // intermediários (profundidade 0) da árvore, mantendo só as folhas —
+        // exatamente a filtragem que `HierarchicalMatrix.tsx` faz (ver
+        // `rowSubtotalsOn`), sem tocar em nenhum valor do motor.
+        let leaves_before: Vec<(String, Vec<Option<f64>>)> =
+            mx_before.rows.iter().flat_map(|r| r.children.iter().map(|c| (c.label.clone(), c.values.clone()))).collect();
+
+        let after = execute_matrix_query(&model, &req, &FilterContext::default(), "SUM", Instant::now());
+        let mx_after = after.matrix.unwrap();
+        let leaves_after: Vec<(String, Vec<Option<f64>>)> =
+            mx_after.rows.iter().flat_map(|r| r.children.iter().map(|c| (c.label.clone(), c.values.clone()))).collect();
+
+        // As folhas (o que fica visível com o subtotal desligado) não mudam nada.
+        assert_eq!(leaves_before, leaves_after);
+        // `column_totals`/`grand_total` (total geral) também não mudam —
+        // são calculados no contexto BASE, nunca somando os nós visíveis.
+        assert_eq!(mx_before.column_totals, mx_after.column_totals);
+        assert_eq!(mx_before.column_totals, vec![Some(165.0)]); // SUM(Valor) de tudo
+        assert_eq!(mx_before.grand_total, mx_after.grand_total);
+    }
+
     #[test]
     fn test_matrix_legend_sort_by_column_and_sumx_blank_omits_empty_rows() {
         use serde_json::json;

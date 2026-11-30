@@ -168,6 +168,26 @@ pub struct ExportVisualPayload {
     /// igual a `matrix_row_fields`/`x_axis_field`); vazio = só a legenda (1 nível).
     #[serde(default)]
     pub matrix_column_fields: Vec<String>,
+    // --- v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível ---
+    #[serde(default)]
+    pub matrix_row_subtotals_enabled: Option<bool>,
+    #[serde(default)]
+    pub matrix_column_subtotals_enabled: Option<bool>,
+    /// Indexado como `matrix_row_fields`/`matrix_column_fields` (sem duplicar
+    /// o 1º nível de novo — mesmo tamanho da lista completa de níveis).
+    #[serde(default)]
+    pub matrix_row_subtotals_per_level: Vec<bool>,
+    #[serde(default)]
+    pub matrix_column_subtotals_per_level: Vec<bool>,
+    /// `'first' | 'last'` (TS) -> `"Top" | "Bottom"` no PBIR.
+    #[serde(default)]
+    pub matrix_row_subtotals_position: Option<String>,
+    #[serde(default)]
+    pub matrix_subtotal_label: Option<String>,
+    #[serde(default)]
+    pub matrix_row_totals: Option<bool>,
+    #[serde(default)]
+    pub matrix_column_totals: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -765,6 +785,15 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
                     objects_map.insert("values".into(), values_card);
                 }
             }
+            // v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível na matriz.
+            if vis.visual_type == "matrix" {
+                if let Some(subtotals) = build_pbir_matrix_subtotal_objects(vis) {
+                    objects_map.insert("subTotals".into(), subtotals);
+                }
+                if let Some(totals) = build_pbir_matrix_total_objects(vis) {
+                    objects_map.insert("total".into(), totals);
+                }
+            }
             if !objects_map.is_empty() {
                 visual_inner.insert("objects".into(), serde_json::Value::Object(objects_map));
             }
@@ -1103,6 +1132,86 @@ fn build_pbir_cond_format_entry(cf: &ExportCondFormatPayload) -> Option<serde_js
         "properties": { prop_name: prop_value },
         "selector": { "metadata": cf.apply_to }
     }))
+}
+
+/// v0.12 Rodada 4 (Frente H): `objects.subTotals` do `pivotTable` — entrada 0
+/// com as propriedades gerais (`rowSubtotals`/`columnSubtotals`/
+/// `rowSubtotalsPosition`/`rowSubtotalsLabel`), e uma entrada por nível
+/// DESLIGADO (`levelSubtotalEnabled: false`, com `selector.metadata` = campo
+/// qualificado) — níveis ligados (padrão) não geram entrada, mantendo o
+/// arquivo pequeno. Esquema conferido contra `pbip::extract_pbir_matrix_subtotals`
+/// (mesma fonte/doc) — ver o comentário lá para a referência oficial.
+fn build_pbir_matrix_subtotal_objects(vis: &ExportVisualPayload) -> Option<serde_json::Value> {
+    let mut general = serde_json::Map::new();
+    if let Some(v) = vis.matrix_row_subtotals_enabled {
+        general.insert("rowSubtotals".into(), json!({ "expr": { "Literal": { "Value": if v { "true" } else { "false" } } } }));
+    }
+    if let Some(v) = vis.matrix_column_subtotals_enabled {
+        general.insert("columnSubtotals".into(), json!({ "expr": { "Literal": { "Value": if v { "true" } else { "false" } } } }));
+    }
+    if let Some(ref pos) = vis.matrix_row_subtotals_position {
+        let pbi_pos = if pos.eq_ignore_ascii_case("first") { "Top" } else { "Bottom" };
+        general.insert("rowSubtotalsPosition".into(), json!({ "expr": { "Literal": { "Value": format!("'{}'", pbi_pos) } } }));
+    }
+    if let Some(ref label) = vis.matrix_subtotal_label {
+        if !label.trim().is_empty() {
+            let esc = label.replace('\'', "''");
+            general.insert("rowSubtotalsLabel".into(), json!({ "expr": { "Literal": { "Value": format!("'{}'", esc) } } }));
+        }
+    }
+
+    let mut entries = Vec::new();
+    if !general.is_empty() {
+        entries.push(json!({ "properties": serde_json::Value::Object(general) }));
+    }
+    let qualify = |f: &str| if f.contains('.') { f.to_string() } else { format!("{}.{}", vis.table_id, f) };
+    for (i, field) in vis.matrix_row_subtotals_per_level.iter().enumerate() {
+        if *field {
+            continue;
+        }
+        if let Some(name) = vis.matrix_row_fields.get(i) {
+            entries.push(json!({
+                "properties": { "levelSubtotalEnabled": { "expr": { "Literal": { "Value": "false" } } } },
+                "selector": { "metadata": qualify(name) }
+            }));
+        }
+    }
+    for (i, field) in vis.matrix_column_subtotals_per_level.iter().enumerate() {
+        if *field {
+            continue;
+        }
+        if let Some(name) = vis.matrix_column_fields.get(i) {
+            entries.push(json!({
+                "properties": { "levelSubtotalEnabled": { "expr": { "Literal": { "Value": "false" } } } },
+                "selector": { "metadata": qualify(name) }
+            }));
+        }
+    }
+    if entries.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Array(entries))
+    }
+}
+
+/// `objects.total`: `rowTotals`/`columnTotals` (total geral, independente dos
+/// subtotais por nível — ver docstring de `extract_pbir_matrix_totals`
+/// quanto à procedência do nome). Só grava quando algum dos dois valores
+/// vem definido (visual criado/editado nesta frente, ou migrado — ver
+/// `migrateMatrixSubtotals` em `src/lib/migrations/drill.ts`).
+fn build_pbir_matrix_total_objects(vis: &ExportVisualPayload) -> Option<serde_json::Value> {
+    let mut props = serde_json::Map::new();
+    if let Some(v) = vis.matrix_row_totals {
+        props.insert("rowTotals".into(), json!({ "expr": { "Literal": { "Value": if v { "true" } else { "false" } } } }));
+    }
+    if let Some(v) = vis.matrix_column_totals {
+        props.insert("columnTotals".into(), json!({ "expr": { "Literal": { "Value": if v { "true" } else { "false" } } } }));
+    }
+    if props.is_empty() {
+        None
+    } else {
+        Some(json!([{ "properties": serde_json::Value::Object(props) }]))
+    }
 }
 
 /// Gravação de todos os `ConditionalFormat` do visual no card `objects.values`.
@@ -2034,5 +2143,98 @@ mod tests {
         assert_eq!(reopened.pages.len(), 1);
         assert_eq!(reopened.pages[0].visuals.len(), 1);
         assert_eq!(reopened.pages[0].visuals[0].visual_type, "card");
+    }
+
+    /// v0.12 Rodada 4 (Frente H): round-trip de `objects.subTotals`/`objects.total`
+    /// — grava um nível de linha desligado, um nível de coluna desligado, posição
+    /// "Top", rótulo customizado e os dois grand totals desligados; reabre e
+    /// confere que tudo volta IGUAL (nomes PBIR: `rowSubtotals`/`columnSubtotals`/
+    /// `rowSubtotalsPosition`/`rowSubtotalsLabel` em `subTotals`, `levelSubtotalEnabled`
+    /// com `selector.metadata` por nível, `rowTotals`/`columnTotals` em `total`).
+    #[test]
+    fn test_pbip_round_trip_matrix_subtotals_and_totals() {
+        let dir = tempdir().unwrap();
+        let payload = ExportPbipPayload {
+            project_name: "Projeto Matriz Subtotais".into(),
+            tables: vec![ExportTablePayload {
+                calculation_group: None,
+                name: "fVendas".into(),
+                is_hidden: Some(false),
+                m_script: None,
+                columns: vec![
+                    ExportColumnPayload { name: "Regiao".into(), data_type: "text".into(), ..Default::default() },
+                    ExportColumnPayload { name: "Cidade".into(), data_type: "text".into(), ..Default::default() },
+                ],
+                is_calculated: None,
+                calculated_expression: None,
+            }],
+            measures: vec![ExportMeasurePayload {
+                name: "Total Vendas".into(),
+                table_name: "fVendas".into(),
+                formula: "SUM(fVendas[Valor])".into(),
+                format_string: None,
+                display_folder: None,
+                description: None,
+            }],
+            pages: vec![ExportPagePayload {
+                id: "page1".into(),
+                name: "Página 1".into(),
+                width: 1280.0,
+                height: 720.0,
+                filters: vec![],
+                visuals: vec![ExportVisualPayload {
+                    id: "mx1".into(),
+                    visual_type: "matrix".into(),
+                    title: "Matriz".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    w: 400.0,
+                    h: 300.0,
+                    table_id: "fVendas".into(),
+                    x_axis_field: Some("Regiao".into()),
+                    y_axis_fields: vec!["Total Vendas".into()],
+                    matrix_row_fields: vec!["Regiao".into(), "Cidade".into()],
+                    matrix_row_subtotals_enabled: Some(true),
+                    matrix_column_subtotals_enabled: Some(false),
+                    matrix_row_subtotals_per_level: vec![true, false],
+                    matrix_row_subtotals_position: Some("first".into()),
+                    matrix_subtotal_label: Some("Subtotal".into()),
+                    matrix_row_totals: Some(true),
+                    matrix_column_totals: Some(false),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        };
+
+        let pbip_path = save_pbip_project(dir.path(), &payload).expect("save pbip");
+        let visual_json = fs::read_to_string(
+            dir.path()
+                .join("Projeto Matriz Subtotais.Report")
+                .join("definition")
+                .join("pages")
+                .join("page1")
+                .join("visuals")
+                .join("mx1")
+                .join("visual.json"),
+        )
+        .expect("visual.json deve existir");
+        assert!(visual_json.contains("subTotals"), "visual.json:\n{visual_json}");
+        assert!(visual_json.contains("levelSubtotalEnabled"));
+        assert!(visual_json.contains("Cidade"), "nível desligado deve referenciar o campo certo");
+        assert!(visual_json.contains("rowSubtotalsPosition"));
+        assert!(visual_json.contains("Subtotal"), "rótulo customizado deve estar no arquivo");
+        assert!(visual_json.contains("rowTotals"));
+        assert!(visual_json.contains("columnTotals"));
+
+        let reopened = open_pbip_project(Path::new(&pbip_path), None).expect("reopen pbip");
+        let v = &reopened.pages[0].visuals[0];
+        assert_eq!(v.matrix_row_subtotals_enabled, Some(true));
+        assert_eq!(v.matrix_column_subtotals_enabled, Some(false));
+        assert_eq!(v.matrix_row_subtotals_per_level, vec![true, false]);
+        assert_eq!(v.matrix_row_subtotals_position.as_deref(), Some("Top"));
+        assert_eq!(v.matrix_subtotal_label.as_deref(), Some("Subtotal"));
+        assert_eq!(v.matrix_row_totals, Some(true));
+        assert_eq!(v.matrix_column_totals, Some(false));
     }
 }
