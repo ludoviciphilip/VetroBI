@@ -10,7 +10,7 @@ import {
   CalculationGroup,
   UserDefinedFunction,
 } from '../../types/bi';
-import { findActiveRelationshipConflict, activateRelationshipExclusive } from '../../lib/relationshipRules';
+import { findActiveRelationshipConflict, activateRelationshipExclusive, checkRelationshipCardinality } from '../../lib/relationshipRules';
 import { renameMeasureReferences } from '../../lib/model/dependencyGraph';
 import { syncWhatIfWithModel } from '../../lib/migrations';
 import {
@@ -24,7 +24,7 @@ import {
 } from '../../bridge/tauriBridge';
 import { getSampleDatasets } from '../../data/sampleDatasets';
 import { hasEtlQuery } from '../helpers/etlQuery';
-import { withTimeout } from '../helpers/async';
+import { withTimeout, REFRESH_ALL_CEILING_MS } from '../helpers/async';
 import { rewriteTableRefsInDax } from '../helpers/daxRefs';
 import { mergeRefreshedColumns, nativePayloadToColumns, inferColumnsFromJsonRows } from '../helpers/tableData';
 import { pushModelToRustAsync } from '../rustSync';
@@ -428,6 +428,13 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
   },
 
   refreshAllData: async () => {
+    // v0.12.1 (rede de segurança extra — ver `REFRESH_ALL_CEILING_MS`): a
+    // função real roda numa closure `runRefreshAll`; o `Promise.race` com o
+    // teto global garante que o botão "Atualizar" NUNCA fica preso além de
+    // ~10 minutos e que `isRefreshingData` sempre volta a `false`, mesmo se
+    // a execução real (que continua em segundo plano até terminar sozinha)
+    // demorar mais que isso por alguma fonte externa lenta.
+    const runRefreshAll = async (): Promise<{ refreshedTables: string[]; warnings: string[]; error?: string }> => {
     set({ isRefreshingData: true });
     const nowTime = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     const refreshedTables: string[] = [];
@@ -608,6 +615,26 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
     } finally {
       set({ isRefreshingData: false });
     }
+    };
+
+    let ceilingTimer: ReturnType<typeof setTimeout> | undefined;
+    const ceiling = new Promise<{ refreshedTables: string[]; warnings: string[]; error?: string }>(resolve => {
+      ceilingTimer = setTimeout(() => {
+        set({
+          isRefreshingData: false,
+          refreshStatus: {
+            type: 'error',
+            message: `Atualização excedeu o tempo máximo (${Math.round(REFRESH_ALL_CEILING_MS / 60_000)} min) e foi interrompida pela interface. Os dados já atualizados até agora foram mantidos; tente atualizar de novo ou verifique a fonte mais lenta.`,
+            timestamp: new Date().toLocaleTimeString('pt-BR'),
+          },
+        });
+        resolve({ refreshedTables: [], warnings: ['Atualização interrompida pelo teto global de tempo.'], error: 'global-timeout' });
+      }, REFRESH_ALL_CEILING_MS);
+    });
+
+    return Promise.race([runRefreshAll(), ceiling]).finally(() => {
+      if (ceilingTimer) clearTimeout(ceilingTimer);
+    });
   },
 
   duplicateTable: (id) => {
@@ -666,6 +693,53 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
     pushModelToRustAsync(get().tables, newRels, get().measures, () =>
       set(s => ({ dataVersion: s.dataVersion + 1 }))
     );
+  },
+
+  updateRelationship: (id, partial, opts) => {
+    const existing = get().relationships.find(r => r.id === id);
+    if (!existing) {
+      return { ok: false, message: 'Relacionamento não encontrado.' };
+    }
+    const candidate: Relationship = { ...existing, ...partial };
+
+    // v0.12.1 (fix do bug novo do Luis): valida a cardinalidade contra a
+    // unicidade real dos dados ANTES de tocar no estado — nunca salva (nem
+    // sincroniza com o Rust) uma escolha inválida em silêncio. `force`
+    // deixa o usuário confirmar mesmo assim (fica marcado como inválido na
+    // Visão de Modelo, nunca invertido por baixo dos panos).
+    if (!opts?.force) {
+      const fromTbl = get().tables.find(t => t.id === candidate.fromTable || t.name === candidate.fromTable);
+      const toTbl = get().tables.find(t => t.id === candidate.toTable || t.name === candidate.toTable);
+      const validity = checkRelationshipCardinality(fromTbl, candidate.fromColumn, toTbl, candidate.toColumn, candidate.cardinality);
+      if (!validity.valid) {
+        return { ok: false, message: validity.message, suggested: validity.suggested };
+      }
+    }
+
+    // Mesma exclusividade de par ativo que `addRelationship`: só um
+    // relacionamento ATIVO por par de tabelas.
+    const conflict = candidate.isActive
+      ? findActiveRelationshipConflict(get().relationships, get().tables, candidate)
+      : undefined;
+    const finalRel: Relationship = conflict ? { ...candidate, isActive: false } : candidate;
+
+    const newRels = get().relationships.map(r => (r.id === id ? finalRel : r));
+    set(s => ({ relationships: newRels, dataVersion: s.dataVersion + 1 }));
+    if (conflict) {
+      get().setRefreshStatus({
+        type: 'warning',
+        message: `Já existe um relacionamento ativo entre ${conflict.fromTable} e ${conflict.toTable} (${conflict.fromColumn} → ${conflict.toColumn}). Este relacionamento foi salvo INATIVO — ative-o na lista abaixo (isso desativa o outro).`,
+        timestamp: new Date().toLocaleTimeString('pt-BR'),
+      });
+    }
+    // Uma ÚNICA chamada de sync por edição — nunca um laço: `addRelationship`/
+    // `deleteRelationship`/`activateRelationship` seguem o mesmo padrão (uma
+    // chamada fire-and-forget que só reage ao próprio `onSynced`, nunca a um
+    // subscribe/effect que observe `relationships` e reaplique a edição).
+    pushModelToRustAsync(get().tables, newRels, get().measures, () =>
+      set(s => ({ dataVersion: s.dataVersion + 1 }))
+    );
+    return { ok: true };
   },
 
   activateRelationship: (id) => {

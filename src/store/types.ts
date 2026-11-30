@@ -60,6 +60,19 @@ export interface ModelSlice {
 
   addRelationship: (rel: Relationship) => void;
   deleteRelationship: (id: string) => void;
+  /** v0.12.1: edita um relacionamento já existente (cardinalidade, direção
+   * do filtro cruzado, colunas) pelo mesmo caminho que `addRelationship`
+   * — mesma checagem de conflito de par ativo, mesmo `pushModelToRustAsync`
+   * (uma única chamada, nunca um laço). Retorna `{ok:false}` sem aplicar
+   * nada quando a cardinalidade escolhida contradiz os dados (ver
+   * `checkRelationshipCardinality`), a menos que `force` seja `true`
+   * (usuário confirmou mesmo assim — o relacionamento fica salvo como
+   * inválido, com aviso na Visão de Modelo, nunca invertido em silêncio). */
+  updateRelationship: (
+    id: string,
+    partial: Partial<Pick<Relationship, 'fromTable' | 'fromColumn' | 'toTable' | 'toColumn' | 'cardinality' | 'crossFilterDirection' | 'isActive'>>,
+    opts?: { force?: boolean }
+  ) => { ok: boolean; message?: string; suggested?: Relationship['cardinality'] };
   /** v0.12-D (bug #3b): ativa um relacionamento e desativa qualquer
    * outro já ativo no mesmo par de tabelas (regra do Power BI). */
   activateRelationship: (id: string) => void;
