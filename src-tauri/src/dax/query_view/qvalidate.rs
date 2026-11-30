@@ -292,7 +292,7 @@ fn measure_cycle_dfs(model: &DaxModel, name: &str, path: &mut Vec<String>, visit
         cycle.push(name.to_string());
         return Some(cycle);
     }
-    let Some(m) = model.get_measure(name) else { return None };
+    let m = model.get_measure(name)?;
     let Ok(ast) = parse_dax(&m.formula) else { return None };
     visiting.insert(key.clone());
     path.push(name.to_string());

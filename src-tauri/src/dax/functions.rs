@@ -418,12 +418,7 @@ fn wildcard_match_from(hay: &[char], hi: usize, tok: &[WildcardToken], ti: usize
 /// Finds the first char offset in `hay` where `tok` matches (DAX SEARCH semantics:
 /// the pattern need not consume the rest of the haystack).
 fn wildcard_find(hay: &[char], tok: &[WildcardToken]) -> Option<usize> {
-    for start in 0..=hay.len() {
-        if wildcard_match_from(hay, start, tok, 0) {
-            return Some(start);
-        }
-    }
-    None
+    (0..=hay.len()).find(|&start| wildcard_match_from(hay, start, tok, 0))
 }
 
 /// Evaluates pure scalar DAX functions (Math/Trig, Text, Date/Time, Info, Financial).
@@ -832,7 +827,7 @@ pub fn try_eval_scalar_fn(fname: &str, args: &[DaxValue]) -> Result<Option<DaxVa
         "EXACT" => DaxValue::Boolean(arg_str(0) == arg_str(1)),
         "VALUE" => {
             let s = arg_str(0);
-            let cleaned = s.trim().replace("R$", "").replace('$', "").replace(' ', "");
+            let cleaned = s.trim().replace("R$", "").replace(['$', ' '], "");
             let parsed = if cleaned.contains(',') && cleaned.contains('.') {
                 cleaned.replace('.', "").replace(',', ".").parse::<f64>()
             } else {
@@ -1460,8 +1455,8 @@ mod tests {
     #[test]
     fn test_scalar_math_text_date_financial_functions() {
         assert_eq!(
-            try_eval_scalar_fn("ROUNDUP", &[DaxValue::number_smart(3.141), DaxValue::number_smart(2.0)]).unwrap(),
-            Some(DaxValue::number_smart(3.15))
+            try_eval_scalar_fn("ROUNDUP", &[DaxValue::number_smart(7.891), DaxValue::number_smart(2.0)]).unwrap(),
+            Some(DaxValue::number_smart(7.9))
         );
         assert_eq!(
             try_eval_scalar_fn("MROUND", &[DaxValue::number_smart(17.0), DaxValue::number_smart(5.0)]).unwrap(),

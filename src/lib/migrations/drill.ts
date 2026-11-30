@@ -32,11 +32,32 @@ function migrateMatrixColumns(visual: Visual): Visual {
   return { ...visual, dataConfig: { ...dc, matrixColumnFields: [dc.legendField] } };
 }
 
+/**
+ * v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível na matriz.
+ * Relatórios antigos (sem `matrixFormat` nenhum) ganham o padrão explícito
+ * "tudo ligado" (`rowSubtotalsEnabled`/`columnSubtotalsEnabled`/`rowTotals`/
+ * `columnTotals: true`), igual ao comportamento de antes desta frente — essa
+ * matriz já mostrava todo subtotal/total sem nenhum jeito de desligar.
+ * Idempotente: não roda de novo se `matrixFormat` já existe (edição no v0.12+).
+ */
+function migrateMatrixSubtotals(visual: Visual): Visual {
+  const dc = visual.dataConfig;
+  if (visual.type !== 'matrix' || !dc) return visual;
+  if (dc.matrixFormat) return visual;
+  return {
+    ...visual,
+    dataConfig: {
+      ...dc,
+      matrixFormat: { rowSubtotalsEnabled: true, columnSubtotalsEnabled: true, rowTotals: true, columnTotals: true },
+    },
+  };
+}
+
 export function migrateDrillConfigs(pages: Page[]): Page[] {
   if (!Array.isArray(pages)) return pages;
   return pages.map(page => {
     if (!Array.isArray(page.visuals)) return page;
-    const visuals = page.visuals.map(migrateVisual).map(migrateMatrixColumns);
+    const visuals = page.visuals.map(migrateVisual).map(migrateMatrixColumns).map(migrateMatrixSubtotals);
     return visuals.every((v, i) => v === page.visuals[i]) ? page : { ...page, visuals };
   });
 }

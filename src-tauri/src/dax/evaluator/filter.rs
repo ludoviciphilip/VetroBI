@@ -151,7 +151,7 @@ pub(super) fn eval_first_last_nonblank(
             distinct_vals.push((v.value_key(), v.clone()));
         }
     }
-    distinct_vals.sort_by(|a, b| a.1.as_display_string().cmp(&b.1.as_display_string()));
+    distinct_vals.sort_by_key(|a| a.1.as_display_string());
     if fname == "LASTNONBLANK" {
         distinct_vals.reverse();
     }
@@ -176,10 +176,9 @@ pub(super) fn apply_calculate_modifier(
     row_stack: &[RowContext<'_>],
     vars: &HashMap<String, DaxValue>,
 ) -> Result<(), String> {
-    match expr {
-        Expr::Call { name, args } => {
-            let upper = name.trim().to_uppercase();
-            match upper.as_str() {
+    if let Expr::Call { name, args } = expr {
+        let upper = name.trim().to_uppercase();
+        match upper.as_str() {
                 "REMOVEFILTERS" | "ALL" => {
                     if args.is_empty() {
                         next_ctx.filters.clear();
@@ -516,11 +515,8 @@ pub(super) fn apply_calculate_modifier(
                     }
                     return Ok(());
                 }
-                _ => {}
-            }
+            _ => {}
         }
-        // Handle Boolean column predicate: e.g., dCategorias[DRE] == "Sim" or dCategorias[Saída de Caixa]
-        _ => {}
     }
 
     // Collect referenced table from predicate
@@ -698,7 +694,7 @@ pub(super) fn eval_lookupvalue(
         .get_col_idx(res_col)
         .ok_or_else(|| format!("Coluna '{}[{}]' não encontrada em LOOKUPVALUE", res_table, res_col))?;
 
-    let has_alternate = args.len() >= 4 && args.len() % 2 == 0;
+    let has_alternate = args.len() >= 4 && args.len().is_multiple_of(2);
     let pairs_end = if has_alternate { args.len() - 1 } else { args.len() };
     let alternate = if has_alternate {
         evaluate_ast(&args[args.len() - 1], model, ctx, row_stack, vars)?

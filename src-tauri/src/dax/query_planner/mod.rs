@@ -318,7 +318,7 @@ fn execute_visual_query_dax(
     let raw_cat = req.x_axis_field.as_deref().unwrap_or("");
     let (cat_tbl_name, cat_col) = resolve_table_and_col(model, &req.table_id, raw_cat);
 
-    if let Some(ref leg_raw) = req.legend_field.as_ref().filter(|s| !s.trim().is_empty()) {
+    if let Some(leg_raw) = req.legend_field.as_ref().filter(|s| !s.trim().is_empty()) {
         // v0.12 Frente B: computed here (not above, unconditionally) — see
         // the perf note on the fast-path `else` branch below for why.
         let cat_entries = collect_sorted_entries(model, &cat_tbl_name, &cat_col, &base_ctx, true);

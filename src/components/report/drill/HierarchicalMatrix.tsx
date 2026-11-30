@@ -188,6 +188,17 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
     return any ? acc : null;
   };
 
+  // v0.12 Rodada 4 (Frente H): subtotal de linha liga/desliga GERAL + por nível.
+  // `rowSubtotalsOn(depth)` só vale para a linha "extra" que um grupo EXPANDIDO
+  // mostra (seu próprio agregado, ao lado dos filhos) — um grupo RECOLHIDO
+  // continua aparecendo sempre (é a única forma de ver aquele grupo), então
+  // desligar o subtotal nunca esconde folha nem muda nenhum valor, só a linha
+  // de subtotal em si. Mesmo princípio de `columnSubtotalsOn` abaixo.
+  const mf = dc.matrixFormat;
+  const rowSubtotalsMasterOn = mf?.rowSubtotalsEnabled !== false;
+  const rowSubtotalsOn = (depth: number) => rowSubtotalsMasterOn && (mf?.rowSubtotals?.[depth] ?? true) !== false;
+  const rowTotalPosition: 'first' | 'last' = mf?.totalPosition ?? 'first';
+
   const rows: FlatRow[] = useMemo(() => {
     if (!data) return [];
     const base = buildVisualSortSpec(visual, tables, measures);
@@ -207,13 +218,23 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
     const walk = (nodes: MatrixNode[], depth: number, path: unknown[]) => {
       for (const n of sortSiblings(nodes, seriesNames, specFor(depth, nodes))) {
         const p = [...path, n.key];
-        out.push({ node: n, depth, path: p });
-        if (n.expanded) walk(n.children, depth + 1, p);
+        if (!n.expanded) {
+          // Recolhido: única representação do grupo, sempre visível.
+          out.push({ node: n, depth, path: p });
+          continue;
+        }
+        const pushSubtotal = () => {
+          if (rowSubtotalsOn(depth)) out.push({ node: n, depth, path: p });
+        };
+        if (rowTotalPosition === 'first') pushSubtotal();
+        walk(n.children, depth + 1, p);
+        if (rowTotalPosition === 'last') pushSubtotal();
       }
     };
     walk(data.rows, 0, []);
     return out;
-  }, [data, visual, tables, measures, levels, seriesNames, dc.sortField, dc.sortOrder, dc.limit]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, visual, tables, measures, levels, seriesNames, dc.sortField, dc.sortOrder, dc.limit, mf, rowTotalPosition]);
 
   if (error) {
     return (
@@ -238,7 +259,14 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
   const sortBy = (field: string) => updateVisual(visual.id, { dataConfig: { ...dc, ...patchForHeaderClick(visual, field) } });
 
   const rowField = levels[0]?.field;
-  const showTotalCol = hasPivotColumns ? true : seriesNames.length > 1;
+  // v0.12 Rodada 4 (Frente H): total geral independente dos subtotais por
+  // nível — `rowTotals` liga/desliga a coluna "Total" à direita (soma de cada
+  // LINHA), `columnTotals` liga/desliga a linha "Total geral" no rodapé (soma
+  // de cada COLUNA). Nenhum dos dois muda valor de folha nem de subtotal.
+  const rowTotalsOn = mf?.rowTotals !== false;
+  const columnTotalsOn = mf?.columnTotals !== false;
+  const totalColLabel = mf?.subtotalLabel?.trim() || mt.total;
+  const showTotalCol = rowTotalsOn && (hasPivotColumns ? true : seriesNames.length > 1);
   // Com legenda (ou N níveis nas colunas) o total da linha vem do motor (medida sem o
   // filtro da coluna). Sem legenda e com várias medidas, mantém o comportamento antigo.
   const rowTotalOf = (n: MatrixNode): number | null =>
@@ -314,7 +342,7 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
                     rowSpan={headerRowSpanTotal}
                     className="sticky top-0 z-10 px-2.5 py-1.5 font-bold text-right text-slate-900 dark:text-amber-300 border-b border-l border-slate-200 dark:border-slate-700 bg-slate-200 dark:bg-slate-800 align-bottom"
                   >
-                    {mt.total}
+                    {totalColLabel}
                   </th>
                 )}
               </tr>
@@ -361,7 +389,7 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
               ))}
               {showTotalCol && (
                 <th className="sticky top-0 z-10 px-2.5 py-1.5 font-bold text-right text-slate-900 dark:text-amber-300 border-b border-l border-slate-200 dark:border-slate-700 bg-slate-200 dark:bg-slate-800">
-                  {mt.total}
+                  {totalColLabel}
                 </th>
               )}
             </tr>
@@ -502,6 +530,7 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
             v0.11 Rodada 2/Frente I) e no total geral, cada grupo com a própria
             escala (ver `rowTotalsByDepth`, `colTotalsVisible`, `[grandTotal]`). */}
         <tfoot className="bg-slate-100 dark:bg-slate-800 font-bold">
+          {columnTotalsOn && (
           <tr>
             <td className="bg-slate-100 dark:bg-slate-800 px-2.5 py-1.5 text-slate-900 dark:text-amber-300 border-t-2 border-r border-slate-300 dark:border-slate-700">
               {mt.grandTotal}
@@ -528,6 +557,7 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
               </td>
             )}
           </tr>
+          )}
         </tfoot>
       </table>
     </div>

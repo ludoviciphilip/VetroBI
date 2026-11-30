@@ -651,6 +651,10 @@ fn build_partition_groups(
     Ok(CachedPartitionGroups { groups: out })
 }
 
+// too_many_arguments: internal helper bundling the window-function evaluation
+// context; splitting it into a struct would churn every call site for no
+// behavior change, so it's kept as a flat argument list.
+#[allow(clippy::too_many_arguments)]
 fn prepare_partition(
     clauses: &WindowClauses<'_>,
     rel_tbl: &DaxTableData,
@@ -817,7 +821,7 @@ pub(super) fn eval_offset<'a>(
     let prep = prepare_partition(
         &clauses,
         rel_tbl,
-        &rel_indices,
+        rel_indices,
         &rel_ctx,
         model,
         ctx,
@@ -869,7 +873,7 @@ pub(super) fn eval_index<'a>(
     let prep = prepare_partition(
         &clauses,
         rel_tbl,
-        &rel_indices,
+        rel_indices,
         &rel_ctx,
         model,
         ctx,
@@ -961,7 +965,7 @@ pub(super) fn eval_window<'a>(
     let prep = prepare_partition(
         &clauses,
         rel_tbl,
-        &rel_indices,
+        rel_indices,
         &rel_ctx,
         model,
         ctx,
@@ -1036,7 +1040,7 @@ pub(super) fn eval_rank(
     let prep = prepare_partition(
         &clauses,
         rel_tbl,
-        &rel_indices,
+        rel_indices,
         &rel_ctx,
         model,
         ctx,
@@ -1073,7 +1077,7 @@ pub(super) fn eval_rownumber(
     let prep = prepare_partition(
         &clauses,
         rel_tbl,
-        &rel_indices,
+        rel_indices,
         &rel_ctx,
         model,
         ctx,

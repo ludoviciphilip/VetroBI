@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn compile_types_step(ctx: &mut CompileCtx<'_>, chain: &Chain, p: String, vis: Vec<String>, kind: &StepKind) -> Result<String, String> {
+pub(super) fn compile_types_step(ctx: &mut CompileCtx<'_>, chain: &Chain, p: String, _vis: Vec<String>, kind: &StepKind) -> Result<String, String> {
     Ok(match kind {
         StepKind::ChangeType { columns, culture } => {
             let cul = match culture_info(culture.as_deref()) {

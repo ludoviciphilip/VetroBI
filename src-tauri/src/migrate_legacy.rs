@@ -182,7 +182,7 @@ mod tests {
         );
         write_file(&old.join("databases/indexeddb/marker.db"), b"idb-data");
 
-        migrate_legacy_app_dirs(&[base.clone()]);
+        migrate_legacy_app_dirs(std::slice::from_ref(&base));
 
         let new_dir = base.join(CURRENT_IDENTIFIER);
         assert!(new_dir.join(MIGRATION_MARKER).exists());
@@ -207,7 +207,7 @@ mod tests {
         let new_dir = base.join(CURRENT_IDENTIFIER);
         write_file(&new_dir.join("localstorage/x.localstorage"), b"fresh-vetrobi-data");
 
-        migrate_legacy_app_dirs(&[base.clone()]);
+        migrate_legacy_app_dirs(std::slice::from_ref(&base));
 
         // Não sobrescreveu, e não gravou marcador (não migrou de fato).
         assert_eq!(
@@ -225,14 +225,14 @@ mod tests {
         let old = base.join(LEGACY_IDENTIFIER);
         write_file(&old.join("localstorage/x.localstorage"), b"original");
 
-        migrate_legacy_app_dirs(&[base.clone()]);
+        migrate_legacy_app_dirs(std::slice::from_ref(&base));
 
         // Simula o usuário usando o VetroBI depois da migração: dado novo.
         let new_dir = base.join(CURRENT_IDENTIFIER);
         fs::write(new_dir.join("localstorage/x.localstorage"), b"edited-by-vetrobi").unwrap();
 
         // Segunda chamada (ex.: próxima abertura do app) não deve tocar nada.
-        migrate_legacy_app_dirs(&[base.clone()]);
+        migrate_legacy_app_dirs(std::slice::from_ref(&base));
 
         assert_eq!(
             fs::read(new_dir.join("localstorage/x.localstorage")).unwrap(),
@@ -251,7 +251,7 @@ mod tests {
         write_file(&old.join("CacheStorage/a/b/c.bin"), &binary);
         write_file(&old.join("hsts-storage.sqlite"), b"sqlite-header-bytes");
 
-        migrate_legacy_app_dirs(&[base.clone()]);
+        migrate_legacy_app_dirs(std::slice::from_ref(&base));
 
         let new_dir = base.join(CURRENT_IDENTIFIER);
         assert_eq!(fs::read(new_dir.join("storage/default/x/file")).unwrap(), binary);
@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn does_nothing_when_legacy_dir_does_not_exist() {
         let base = temp_base("no-legacy");
-        migrate_legacy_app_dirs(&[base.clone()]);
+        migrate_legacy_app_dirs(std::slice::from_ref(&base));
         assert!(!base.join(CURRENT_IDENTIFIER).exists());
         fs::remove_dir_all(&base).ok();
     }
@@ -305,7 +305,7 @@ mod tests {
         let old = base.join(LEGACY_IDENTIFIER);
         assert!(old.is_dir(), "pasta de origem {} não existe", old.display());
 
-        migrate_legacy_app_dirs(&[base.clone()]);
+        migrate_legacy_app_dirs(std::slice::from_ref(&base));
 
         let new_dir = base.join(CURRENT_IDENTIFIER);
         assert!(new_dir.join(MIGRATION_MARKER).exists(), "marcador não gravado");
@@ -326,7 +326,7 @@ mod tests {
         let old = base.join(LEGACY_IDENTIFIER);
         write_file(&old.join("localstorage/x.localstorage"), b"data");
 
-        migrate_legacy_app_dirs(&[base.clone()]);
+        migrate_legacy_app_dirs(std::slice::from_ref(&base));
 
         // PrismBI antigo continua intacto, para não quebrar uma instalação
         // dele que ainda exista ao lado.

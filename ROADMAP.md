@@ -135,7 +135,7 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
 - [x] **Power Query:** engrenagem preenchida também em Agrupar, Mesclar Consultas e Coluna de Índice; nomes únicos de etapa e coluna no parser M em Rust (`etl_from_m`), não só no frontend.
 - [ ] **Matriz:** subtotal liga/desliga por nível (linhas e colunas).
 - [ ] **Autocomplete de snippets** ligado ao editor de fórmulas de medida.
-- [ ] **Qualidade:** nova medição de cobertura com meta de **85% das funções** no Rust; zero avisos em `cargo clippy` e `tsc --strict`; `docs/COMPATIBILITY.md` revisado contra o estado real.
+- [x] **Qualidade:** zero avisos em `cargo clippy --all-targets` e `tsc --strict` (confirmado; o projeto não usa eslint). Nova medição de cobertura: **76,51% das funções / 82,04% das linhas** (de 75,63%/81,15%), sem chegar à meta de 85% — ver `docs/TEST_COVERAGE.md` pelos módulos que faltam e o porquê. `docs/COMPATIBILITY.md` revisado contra o estado real (matriz com N níveis, grupos de cálculo/RLS/`NAMEOF` em Rust, só um relacionamento ativo por par, exportação `.insight`/`.pbip`).
 
 ---
 

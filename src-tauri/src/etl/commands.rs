@@ -16,6 +16,10 @@ use tauri::State;
 pub const DEFAULT_PREVIEW_LIMIT: usize = 1000;
 pub const MAX_PREVIEW_LIMIT: usize = 100_000;
 
+/// Best compiled prefix found so far while searching for the step that
+/// first fails at runtime: the compiled chain plus its preview rows/count.
+type LastOkPrefix = Option<(Compiled, (Vec<Map<String, JsonValue>>, usize))>;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FailedStep {
@@ -127,7 +131,7 @@ pub fn etl_preview_impl(
     let mut data = run_preview(&conn, &compiled, limit);
     // Runtime failure (compiles, but execution errors): find the first prefix that fails.
     if data.is_err() && compiled.applied > 0 {
-        let mut last_ok: Option<(Compiled, (Vec<Map<String, JsonValue>>, usize))> = None;
+        let mut last_ok: LastOkPrefix = None;
         for k in 0..compiled.applied {
             let c = compile(&conn, &q, Some(k)).map(|mut c| {
                 c.applied = c.applied.min(k + 1);
