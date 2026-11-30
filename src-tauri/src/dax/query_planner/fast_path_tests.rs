@@ -1,8 +1,11 @@
 // v0.12 Rodada 3, Frente G: dividido de `query_planner.rs` (refatoracao pura; so moveu codigo).
 
 use super::*;
-use super::super::{NativeVisualQueryRequest, execute_visual_query};
-use crate::dax::{DaxMeasureInput, DaxModelSyncPayload, DaxRelationshipInput, DaxTableInput};
+use super::super::{collect_sorted_entries, eval_field_opt};
+use crate::dax::{
+    build_filter_context, DaxMeasureInput, DaxModel, DaxModelSyncPayload, DaxRelationshipInput,
+    DaxTableInput, FilterContext, NativeFilterInput, ValueKey,
+};
 
 /// v0.11 Frente G: `try_vectorized_group_agg`'s fast path (no relationships,
 /// plain column y-fields on the same table as the category) must agree

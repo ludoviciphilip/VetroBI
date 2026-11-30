@@ -19,12 +19,13 @@ mod table;
 mod scatter;
 mod matrix;
 
-pub use fast_path::{try_vectorized_group_agg, try_vectorized_star_group_agg};
-pub use grouping::{
-    collect_groups, collect_sorted_entries, eval_field_opt, relationship_orphans_exist,
-    resolve_table_and_col, LevelGroup,
+pub(crate) use fast_path::{try_vectorized_group_agg, try_vectorized_star_group_agg};
+pub(crate) use grouping::{
+    collect_groups, collect_sorted_entries, eval_field_opt, eval_field_value,
+    relationship_orphans_exist, resolve_table_and_col, LevelGroup,
 };
-pub use matrix::{execute_levels_query, execute_matrix_query, NativeMatrixNode, NativeMatrixResult};
+pub use matrix::{NativeMatrixNode, NativeMatrixResult};
+pub(crate) use matrix::{execute_levels_query, execute_matrix_query};
 pub use scatter::{
     execute_scatter_query, NativeScatterPoint, NativeScatterQueryRequest, NativeScatterQueryResult,
     SCATTER_DEFAULT_MAX_POINTS,
@@ -34,7 +35,7 @@ pub use table::{execute_table_query, NativeTableQueryRequest, NativeTableQueryRe
 use crate::dax::{build_filter_context, functions, DaxModel, DaxValue, FilterContext, NativeFilterInput, ValueKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Instant;
 
 /// v0.10 Frente G: um nível de agrupamento (eixo de drill ou linha de matriz).
@@ -451,8 +452,6 @@ fn execute_visual_query_dax(
 /// Valor impossível usado quando o caminho de drill não casa com nada (um
 /// filtro com conjunto vazio seria ignorado por `build_filter_context`).
 const NO_MATCH_SENTINEL: &str = "\u{0}__vetrobi_drill_no_match__";
-const MAX_MATRIX_NODES: usize = 50_000;
-const MAX_LEVEL_CATEGORIES: usize = 10_000;
 
 /// Parte de uma data (via `functions::serial_to_civil`, o mesmo cálculo de
 /// YEAR/MONTH/DAY do motor): ano, trimestre 1-4, mês 1-12 ou dia 1-31.
@@ -558,46 +557,53 @@ pub(crate) fn build_query_context(model: &DaxModel, req: &NativeVisualQueryReque
 }
 
 #[cfg(test)]
+use crate::dax::{DaxMeasureInput, DaxModelSyncPayload, DaxRelationshipInput, DaxTableInput};
+
+#[cfg(test)]
+pub(crate) fn sample_model() -> DaxModel {
+    let mut model = DaxModel::new();
+    let make_row = |cat: &str, val: f64| {
+        let mut m = serde_json::Map::new();
+        m.insert("Categoria".into(), serde_json::Value::String(cat.into()));
+        m.insert("Valor".into(), serde_json::json!(val));
+        m
+    };
+    model.sync_from_payload(DaxModelSyncPayload {
+        tables: vec![DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None,
+            name: "fVendas".into(),
+            columns: vec!["Categoria".into(), "Valor".into()],
+            rows: vec![
+                make_row("A", 100.0),
+                make_row("A", 50.0),
+                make_row("B", 200.0),
+            ],
+            column_types: vec![],
+            sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
+        }],
+        relationships: Vec::<DaxRelationshipInput>::new(),
+        measures: vec![
+            DaxMeasureInput { name: "Receita".into(),
+                table_name: "fVendas".into(),
+                formula: "SUM(fVendas[Valor])".into(), format_string: None },
+            DaxMeasureInput { name: "Qtd".into(),
+                table_name: "fVendas".into(),
+                formula: "COUNTROWS(fVendas)".into(), format_string: None },
+        ],
+    });
+    model
+}
+
+#[cfg(test)]
 #[path = "tests_drill.rs"]
 mod drill_tests;
 
 #[cfg(test)]
+#[path = "query_planner_star_bench.rs"]
+mod star_bench;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dax::{DaxMeasureInput, DaxModelSyncPayload, DaxRelationshipInput, DaxTableInput};
-
-    fn sample_model() -> DaxModel {
-        let mut model = DaxModel::new();
-        let make_row = |cat: &str, val: f64| {
-            let mut m = serde_json::Map::new();
-            m.insert("Categoria".into(), serde_json::Value::String(cat.into()));
-            m.insert("Valor".into(), serde_json::json!(val));
-            m
-        };
-        model.sync_from_payload(DaxModelSyncPayload {
-            tables: vec![DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None,
-                name: "fVendas".into(),
-                columns: vec!["Categoria".into(), "Valor".into()],
-                rows: vec![
-                    make_row("A", 100.0),
-                    make_row("A", 50.0),
-                    make_row("B", 200.0),
-                ],
-                column_types: vec![],
-                sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
-            }],
-            relationships: Vec::<DaxRelationshipInput>::new(),
-            measures: vec![
-                DaxMeasureInput { name: "Receita".into(),
-                    table_name: "fVendas".into(),
-                    formula: "SUM(fVendas[Valor])".into(), format_string: None },
-                DaxMeasureInput { name: "Qtd".into(),
-                    table_name: "fVendas".into(),
-                    formula: "COUNTROWS(fVendas)".into(), format_string: None },
-            ],
-        });
-        model
-    }
 
     #[test]
     fn test_native_query_planner_card_multicard_slicer_and_grouped() {

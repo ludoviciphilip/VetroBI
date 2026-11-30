@@ -1,7 +1,7 @@
 // v0.12 Rodada 3, Frente G: dividido de `query_planner.rs` (refatoracao pura; so moveu codigo).
 
-use super::grouping::{cmp_json_for_sort, collect_groups, eval_field_opt, resolve_table_and_col};
-use super::NativeVisualQueryRequest;
+use super::grouping::{cmp_json_for_sort, collect_groups, eval_field_opt};
+use super::{NativeGroupLevel, NativeVisualQueryRequest};
 use crate::dax::{build_filter_context, DaxModel, FilterContext, NativeFilterInput};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
@@ -248,6 +248,8 @@ pub fn execute_table_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::sample_model;
+    use crate::dax::{DaxMeasureInput, DaxModelSyncPayload, DaxRelationshipInput, DaxTableInput};
 
     #[test]
     fn test_native_table_query_grouped_sort_total_over_all_rows() {

@@ -2,8 +2,9 @@
 
 use super::grouping::{eval_field_opt, resolve_table_and_col};
 use super::{collect_groups, NativeGroupLevel, NativeVisualQueryRequest};
-use crate::dax::{build_filter_context, DaxModel};
+use crate::dax::{build_filter_context, DaxModel, NativeFilterInput};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::time::Instant;
 
 // ===========================================================================
@@ -134,6 +135,8 @@ pub fn execute_scatter_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::sample_model;
+    use crate::dax::{DaxMeasureInput, DaxModelSyncPayload, DaxRelationshipInput, DaxTableInput};
 
     #[test]
     fn test_native_scatter_query_points_per_detail_value() {

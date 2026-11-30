@@ -1,9 +1,9 @@
 // v0.12 Rodada 3, Frente G: dividido de `query_planner.rs` (refatoracao pura; so moveu codigo).
 
-use super::grouping::{collect_sorted_entries, eval_field_opt, resolve_table_and_col, row_sort_key_opt};
+use super::grouping::{resolve_table_and_col, row_sort_key_opt};
 use crate::dax::{DaxModel, FilterContext, ValueKey};
 use serde_json::Value as JsonValue;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// v0.11 Frente G: single-pass vectorized group-by for the common shape of
 /// `execute_visual_query_dax`'s "standard grouped series" branch — one
@@ -421,10 +421,6 @@ pub(crate) fn try_vectorized_star_group_agg(
     }
     Some((out_cats, out_keys, grid))
 }
-
-#[cfg(test)]
-#[path = "query_planner_star_bench.rs"]
-mod star_bench;
 
 #[cfg(test)]
 #[path = "fast_path_tests.rs"]

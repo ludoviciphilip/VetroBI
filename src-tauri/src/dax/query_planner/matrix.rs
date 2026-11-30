@@ -1,10 +1,11 @@
 // v0.12 Rodada 3, Frente G: dividido de `query_planner.rs` (refatoracao pura; so moveu codigo).
 
-use super::grouping::{build_query_context, collect_groups, eval_field_opt, resolve_table_and_col};
-use super::NativeVisualQueryRequest;
-use crate::dax::{DaxModel, FilterContext};
+use super::grouping::{collect_groups, eval_field_opt};
+use super::{NativeGroupLevel, NativeVisualQueryRequest, NativeVisualQueryResult, NativeVisualSeries};
+use crate::dax::{DaxModel, DaxValue, FilterContext, ValueKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 /// Frente G: uma linha da matriz hierárquica. `values` é a medida avaliada no

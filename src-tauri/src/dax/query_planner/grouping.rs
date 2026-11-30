@@ -1,8 +1,9 @@
 // v0.12 Rodada 3, Frente G: dividido de `query_planner.rs` (refatoracao pura; so moveu codigo).
 
-use crate::dax::{DaxModel, DaxValue, FilterContext, ValueKey};
+use crate::dax::{DaxModel, FilterContext, ValueKey};
 use serde_json::Value as JsonValue;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use super::{date_part_of, NativeGroupLevel, NativeVisualQueryRequest};
 
 pub(crate) fn cmp_json_for_sort(a: &JsonValue, b: &JsonValue) -> std::cmp::Ordering {
     use std::cmp::Ordering;
