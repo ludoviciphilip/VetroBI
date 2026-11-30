@@ -2,10 +2,9 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Sigma, CheckCircle2, AlertCircle, Sparkles, BookOpen, Trash2 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBiStore } from '../../store/useBiStore';
-import { DaxEngine } from '../../engine/daxEngine';
-import { validateDaxFormula, UnifiedDaxValidationResult } from '../../engine/nativeDax';
+import { validateDaxFormula, UnifiedDaxValidationResult } from '../../bridge/nativeDax';
 import { Measure } from '../../types/bi';
-import { formatValue, formatCurrency, formatPercent, formatNumber } from '../../engine/dataEngine';
+import { formatValue } from '../../lib/formatter';
 import { FormulaEditor } from '../shared/FormulaEditor';
 
 export const CustomMeasureModal: React.FC = () => {
@@ -69,17 +68,16 @@ export const CustomMeasureModal: React.FC = () => {
     }
   }, [customMeasureModalOpen, editingMeasureId, measures, tables]);
 
-  // Real-time DAX validation + preview: native Rust (`dax_validate`) inside
-  // Tauri, TS engine fallback only in browser mode without Tauri (see
-  // `src/engine/nativeDax.ts`). `dax_validate` already evaluates the
-  // expression when it's valid, so one call covers both validation and the
-  // live preview value below.
+  // Real-time DAX validation + preview via `dax_validate` (Rust). That
+  // command already evaluates the expression when it's valid, so one
+  // call covers both validation and the live preview value below.
   const [validation, setValidation] = useState<UnifiedDaxValidationResult>({
     isValid: true,
+    valid: true,
     referencedTables: [],
     referencedColumns: [],
     referencedMeasures: [],
-    engine: 'ts-fallback',
+    engine: 'native',
   });
   useEffect(() => {
     if (!customMeasureModalOpen) return;
@@ -97,16 +95,8 @@ export const CustomMeasureModal: React.FC = () => {
 
   const previewState = useMemo(() => {
     if (!customMeasureModalOpen || !validation.isValid) return { value: null, error: null };
-    if (validation.engine === 'native') {
-      return { value: validation.sampleValue ?? null, error: null };
-    }
-    try {
-      const val = DaxEngine.evaluate(formula, tables, measures, []);
-      return { value: val, error: null };
-    } catch (err: any) {
-      return { value: null, error: err.message || 'Erro na avaliação da fórmula' };
-    }
-  }, [customMeasureModalOpen, formula, validation, tables, measures]);
+    return { value: validation.sampleValue ?? null, error: null };
+  }, [customMeasureModalOpen, validation]);
 
   if (!customMeasureModalOpen) return null;
 
@@ -344,6 +334,7 @@ export const CustomMeasureModal: React.FC = () => {
               measures={measures}
               placeholder="Ex.: [Total Vendas] - [Custo Total] ou DIVIDE([Vendas], [Meta])"
               rows={4}
+              externalValidation={validation}
             />
           </div>
 

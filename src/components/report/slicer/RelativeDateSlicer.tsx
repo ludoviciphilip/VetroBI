@@ -1,7 +1,7 @@
 import React from 'react';
 import { RelativeDateFilter, RelativeDateUnit } from '../../../types/bi';
 import { useTranslation } from '../../../i18n';
-import { resolveRelativeDate } from '../../../engine/relativeDate';
+import { resolveRelativeDate } from '../../../lib/relativeDate';
 
 const UNITS: RelativeDateUnit[] = ['days', 'weeks', 'months', 'quarters', 'years'];
 

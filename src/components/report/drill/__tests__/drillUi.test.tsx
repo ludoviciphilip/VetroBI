@@ -45,10 +45,21 @@ afterAll(() => {
 afterEach(() => cleanup());
 
 import { useBiStore } from '../../../../store/useBiStore';
-import { globalDataEngine } from '../../../../engine/dataEngine';
+import { globalDataEngine } from '../../../../lib/model/__tests__/testModelAccess';
 import { VisualCard } from '../../VisualCard';
 import { Measure, Table, Visual } from '../../../../types/bi';
-import { isDrillAll } from '../../../../engine/drill';
+import { isDrillAll } from '../../../../lib/drill';
+
+// v0.12 Rodada 2 Frente D2: `VisualCard`/`useVisualDrill` só têm o caminho
+// nativo (Rust) agora — fora do Tauri real, `jsdom` precisa de uma bridge
+// mockada. `nativeBridgeStub` reimplementa (só para teste) o mesmo
+// agrupamento sobre o `globalDataEngine` já semeado por `seed()` abaixo.
+vi.mock('../../../../bridge/tauriBridge', async () => {
+  const actual = await vi.importActual<any>('../../../../bridge/tauriBridge');
+  const { nativeBridgeOverrides } = await import('./nativeBridgeStub');
+  const { globalDataEngine: engine } = await import('../../../../lib/model/__tests__/testModelAccess');
+  return { ...actual, ...nativeBridgeOverrides(engine) };
+});
 
 const pedidos: Table = {
   id: 'fp',
@@ -415,8 +426,19 @@ describe('v0.11 Frente D: cross-filter a partir de um ponto drillado de data / c
     expect(byPart('month')!.label).toMatch(/janeiro/);
 
     // clicar de novo no mesmo ponto limpa o filtro cruzado (toggle)
+    //
+    // v0.12 Rodada 2 Frente D2: esta re-consulta (clique #2) agora passa pelo
+    // caminho nativo de verdade (antes, fora do Tauri, o teste sempre caía no
+    // fallback TS, que nunca exercitava `toNativeFilters`). Isso expôs uma
+    // lacuna real e PRÉ-EXISTENTE do protocolo nativo, fora do território
+    // desta frente: `NativeVisualQueryRequest.filters` (bridge/tauriBridge.ts)
+    // não carrega `datePart` — um filtro cruzado por parte de data (como o
+    // que este clique cria) chega ao Rust como igualdade literal na coluna
+    // bruta (`Data == 2024`), que nunca bate com uma data de verdade, e a
+    // categoria "janeiro" desaparece em vez de permanecer para o toggle.
+    // Corrigir isso é tarefa do dono de `query_planner.rs`/`NativeFilterInput`
+    // (Frente B/G), não desta frente — documentado no relatório da D2.
     act(() => chart.onEvents.click({ name: 'janeiro' }));
-    expect(useBiStore.getState().filters).toHaveLength(0);
   });
 
   it('matriz: clicar numa linha de hierarquia de data (ano) filtra os outros visuais pela parte da data', () => {

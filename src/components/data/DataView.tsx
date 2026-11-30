@@ -1,8 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import { Database, Search, Download, Filter, Hash, Type, Calendar, ArrowUpDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useBiStore } from '../../store/useBiStore';
-import { EtlEngine } from '../../engine/etlEngine';
-import { formatCurrency } from '../../engine/dataEngine';
+import { computeColumnProfiles } from '../../lib/etl/columnProfile';
+import { formatCurrency } from '../../lib/formatter';
 
 export const DataView: React.FC = () => {
   const { tables } = useBiStore();
@@ -16,7 +16,7 @@ export const DataView: React.FC = () => {
   // Column Profiling Statistics
   const columnProfiles = useMemo(() => {
     if (!currentTable) return [];
-    return EtlEngine.computeColumnProfiles(currentTable);
+    return computeColumnProfiles(currentTable);
   }, [currentTable]);
 
   // Filtered rows by search term

@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { Visual, VisualCalculation } from '../../types/bi';
 import { useBiStore } from '../../store/useBiStore';
-import { validateDaxFormula, UnifiedDaxValidationResult } from '../../engine/nativeDax';
+import { validateDaxFormula, UnifiedDaxValidationResult } from '../../bridge/nativeDax';
 
 interface VisualCalculationModalProps {
   visual: Visual;

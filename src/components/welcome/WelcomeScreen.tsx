@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBiStore } from '../../store/useBiStore';
-import { loadProjectFromStorage, ProjectState } from '../../engine/storage';
+import { loadProjectFromStorage, ProjectState } from '../../lib/storage';
 import { APP_VERSION } from '../../version';
 import { PowerBiImportModal } from '../modals/PowerBiImportModal';
 import daxConformance from '../../data/daxConformance.json';

@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { useBiStore } from '../../../../store/useBiStore';
 import { HierarchicalMatrix } from '../HierarchicalMatrix';
-import { COLLAPSED_MATRIX, DrillLevel } from '../../../../engine/drill';
+import { COLLAPSED_MATRIX, DrillLevel } from '../../../../lib/drill';
 import { MatrixQueryResult } from '../engineQuery';
 import { Visual } from '../../../../types/bi';
 

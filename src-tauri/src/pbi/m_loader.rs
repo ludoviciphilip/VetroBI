@@ -202,6 +202,38 @@ pub(crate) fn materialize_m_partition_legacy(
     }
 }
 
+/// Reapplies `m` (the table's own M partition) against the already-resolved
+/// local file path, through the same v0.9 ETL engine used when the Power
+/// Query editor is open (`etl_from_m` + `etl_load_raw_impl` + `etl_apply_inner`).
+/// `None` on anything the ETL engine can't yet handle (unsupported step,
+/// opaque source, …) — the caller falls back to the legacy raw import.
+fn refresh_via_etl(
+    table_name: &str,
+    m: &str,
+    resolved_path: &Path,
+    sheet_name: Option<&str>,
+    pbip_root: Option<&Path>,
+    db: &DuckDbStore,
+) -> Option<ImportedTablePayload> {
+    use crate::etl::model::{SourceKind, StepKind};
+    let parsed = crate::etl::m_from::query_from_m(table_name, m).ok()?;
+    let mut q = parsed.query;
+    if q.source.kind == SourceKind::OpaqueM {
+        return None;
+    }
+    if q.steps.iter().any(|s| matches!(s.kind, StepKind::OpaqueM { .. })) {
+        return None;
+    }
+    // Point the source straight at the file we already resolved (handles the
+    // Windows-path-in-M case the same way the frontend does for `ensureQuery`).
+    q.source.path = Some(resolved_path.to_string_lossy().to_string());
+    if let Some(sheet) = sheet_name.filter(|s| !s.trim().is_empty()) {
+        q.source.sheet = Some(sheet.to_string());
+    }
+    crate::etl::commands::etl_load_raw_impl(db, &q.name, &q.source, pbip_root).ok()?;
+    crate::etl::commands::etl_apply_inner(db, &q, table_name).ok()?
+}
+
 pub fn refresh_single_table(
     req: &RefreshTableRequest,
     db: &DuckDbStore,
@@ -246,34 +278,53 @@ pub fn refresh_single_table(
     };
 
     let src_lower = req.source_type.trim().to_lowercase();
-    let mut payload = match src_lower.as_str() {
-        "xlsx" | "xls" => {
-            if let Some(m) = req.m_script.as_deref().filter(|s| s.contains("Table.") || s.contains("Excel.Workbook")) {
-                let dummy_meta = PbiTableMeta {
-                    name: req.table_name.clone(),
-                    columns: vec![],
-                    measures: vec![],
-                    partitions: vec![],
-                    is_calculated: false,
-                    is_hidden: false,
-                    calculation_group: None,
-                };
-                load_excel_partition(
-                    &dummy_meta,
-                    m,
-                    pbip_root.as_deref().unwrap_or_else(|| resolved_path.parent().unwrap_or(Path::new("."))),
-                    db,
-                    req.sheet_name.as_deref(),
-                    Some(&resolved_path),
-                )?
-            } else {
-                db.import_xlsx_sheet(&resolved_path, req.sheet_name.as_deref(), Some(&req.table_name))?
+
+    // Reapply the FULL Power Query (M) through the v0.9 ETL engine first, so
+    // "Atualizar" keeps every step — including "Changed Type" — instead of
+    // just reloading the raw file. Without this, a table refreshed outside
+    // the Power Query editor (so `hasEtlQuery` in the store is still false)
+    // fell back to the regex-based legacy interpreter below, which never
+    // parses `Table.TransformColumnTypes`: every column came back as its
+    // calamine-inferred raw type, and a `dummy_meta` with no TMDL columns
+    // meant `load_excel_partition`'s own type fallback (`tmdl_types`) was
+    // always empty too — so every column landed as TEXT (see docs bug #1).
+    let via_etl = req
+        .m_script
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|m| refresh_via_etl(&req.table_name, m, &resolved_path, req.sheet_name.as_deref(), pbip_root.as_deref(), db));
+
+    let mut payload = match via_etl {
+        Some(p) => p,
+        None => match src_lower.as_str() {
+            "xlsx" | "xls" => {
+                if let Some(m) = req.m_script.as_deref().filter(|s| s.contains("Table.") || s.contains("Excel.Workbook")) {
+                    let dummy_meta = PbiTableMeta {
+                        name: req.table_name.clone(),
+                        columns: vec![],
+                        measures: vec![],
+                        partitions: vec![],
+                        is_calculated: false,
+                        is_hidden: false,
+                        calculation_group: None,
+                    };
+                    load_excel_partition(
+                        &dummy_meta,
+                        m,
+                        pbip_root.as_deref().unwrap_or_else(|| resolved_path.parent().unwrap_or(Path::new("."))),
+                        db,
+                        req.sheet_name.as_deref(),
+                        Some(&resolved_path),
+                    )?
+                } else {
+                    db.import_xlsx_sheet(&resolved_path, req.sheet_name.as_deref(), Some(&req.table_name))?
+                }
             }
-        }
-        "csv" | "tsv" => db.import_csv(&resolved_path, Some(&req.table_name))?,
-        "parquet" => db.import_parquet(&resolved_path, Some(&req.table_name))?,
-        "json" | "ndjson" => db.import_json_file(&resolved_path, Some(&req.table_name))?,
-        _ => return Err(format!("Tipo de fonte não suportado para atualização: {}", req.source_type)),
+            "csv" | "tsv" => db.import_csv(&resolved_path, Some(&req.table_name))?,
+            "parquet" => db.import_parquet(&resolved_path, Some(&req.table_name))?,
+            "json" | "ndjson" => db.import_json_file(&resolved_path, Some(&req.table_name))?,
+            _ => return Err(format!("Tipo de fonte não suportado para atualização: {}", req.source_type)),
+        },
     };
 
     payload.table_name = req.table_name.clone();

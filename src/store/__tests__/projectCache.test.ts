@@ -13,7 +13,7 @@ vi.mock('../../bridge/tauriBridge', async () => {
 
 import { useBiStore } from '../useBiStore';
 import { isTauriRuntime, projectCacheLoad } from '../../bridge/tauriBridge';
-import type { ProjectState } from '../../engine/storage';
+import type { ProjectState } from '../../lib/storage';
 
 function baseProjectState(overrides: Partial<ProjectState> = {}): ProjectState {
   return {

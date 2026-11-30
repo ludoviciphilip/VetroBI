@@ -615,16 +615,14 @@ mod tests {
                     to_table: "dCategorias".into(),
                     to_column: "Categoria".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
                 DaxRelationshipInput {
                     from_table: "fLançamentos".into(),
                     from_column: "Data".into(),
                     to_table: "dCalendario".into(),
                     to_column: "Data".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
             ],
             measures: vec![
                 DaxMeasureInput { name: "Valor Assinado".into(),
@@ -701,8 +699,7 @@ mod tests {
                 to_table: "dCal".into(),
                 to_column: "Data".into(),
                 cross_filter_direction: "single".into(),
-                is_active: true,
-            }],
+                is_active: true, cardinality: "N:1".into(), }],
             measures: vec![
                 DaxMeasureInput { name: "Receita".into(),
                     table_name: "fVendas".into(),
@@ -782,8 +779,7 @@ mod tests {
                 to_table: r.to_table.clone(),
                 to_column: r.to_column.clone(),
                 cross_filter_direction: r.cross_filter_direction.clone(),
-                is_active: r.is_active,
-            })
+                is_active: r.is_active, cardinality: "N:1".into(), })
             .collect();
         let measures_input: Vec<DaxMeasureInput> = summary
             .tables
@@ -931,8 +927,7 @@ mod tests {
                 to_table: "dCalendario".into(),
                 to_column: "Data".into(),
                 cross_filter_direction: "single".into(),
-                is_active: true,
-            }],
+                is_active: true, cardinality: "N:1".into(), }],
             measures: vec![
                 DaxMeasureInput { name: "Fat".into(),
                     table_name: "fLanc".into(),
@@ -1020,16 +1015,14 @@ mod tests {
                     to_table: "dCal".into(),
                     to_column: "Data".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
                 DaxRelationshipInput {
                     from_table: "dCal".into(),
                     from_column: "Data".into(),
                     to_table: "fAberturas".into(),
                     to_column: "Data".into(),
                     cross_filter_direction: "both".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
             ],
             measures: vec![DaxMeasureInput { name: "Fat".into(),
                 table_name: "fVendas".into(),
@@ -1085,16 +1078,14 @@ mod tests {
                     to_table: "dCal".into(),
                     to_column: "Data".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
                 DaxRelationshipInput {
                     from_table: "fPedidos".into(),
                     from_column: "DataEntrega".into(),
                     to_table: "dCal".into(),
                     to_column: "Data".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: false,
-                },
+                    is_active: false, cardinality: "N:1".into(), },
             ],
             measures: vec![
                 DaxMeasureInput { name: "Total".into(),
@@ -1164,6 +1155,7 @@ mod tests {
             to_column: to_col.into(),
             cross_filter_direction: "single".into(),
             is_active: true,
+            cardinality: "N:1".into(),
         }
     }
 

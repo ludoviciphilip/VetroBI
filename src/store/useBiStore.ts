@@ -26,8 +26,9 @@ import {
   CanvasSizeConfig,
 } from '../types/bi';
 import { EtlQuery, EtlStep, EtlSource } from '../types/etl';
-import { etlApply, etlFromM, etlLoadRaw, setBrowserRawProvider } from '../services/etl/etlClient';
-import { uniqueStepName, dedupeImportedSteps } from '../services/etl/stepNaming';
+import { etlApply, etlFromM, etlLoadRaw } from '../services/etl/etlClient';
+import { uniqueStepName } from '../services/etl/stepNaming';
+import { findActiveRelationshipConflict, activateRelationshipExclusive, dedupeActiveRelationships } from '../lib/relationshipRules';
 import {
   buildSlicerFilterValue,
   findSyncSiblings,
@@ -53,12 +54,10 @@ export interface ApplyAllQueriesResult {
 }
 import { tableToEtlSource } from '../services/etl/etlSource';
 import { getSampleDatasets, generateCalendarTable } from '../data/sampleDatasets';
-import { globalDataEngine } from '../engine/dataEngine';
-import { DaxEngine } from '../engine/daxEngine';
-import { saveProjectToStorage, loadProjectFromStorage, ProjectState, ensureProjectId, buildTableCacheMetas } from '../engine/storage';
-import { migrateProjectState, syncWhatIfWithModel } from '../engine/migrations';
-import { globalDuckDb } from '../engine/duckdbEngine';
-import { getEffectiveCanvasSize } from '../engine/shared/canvasPresets';
+import { renameMeasureReferences } from '../lib/model/dependencyGraph';
+import { saveProjectToStorage, loadProjectFromStorage, ProjectState, ensureProjectId, buildTableCacheMetas } from '../lib/storage';
+import { migrateProjectState, syncWhatIfWithModel } from '../lib/migrations';
+import { getEffectiveCanvasSize } from '../lib/canvasPresets';
 import {
   isTauriRuntime,
   syncModelToRust,
@@ -70,6 +69,7 @@ import {
   dbRefreshImport,
   projectCacheSave,
   projectCacheLoad,
+  queryDuckDbNative,
   NativeImportedTable,
   UpdateCheckResult,
 } from '../bridge/tauriBridge';
@@ -111,7 +111,7 @@ import {
   SupportedCurrency,
   setGlobalLocale,
   setGlobalCurrency,
-} from '../engine/shared/formatter';
+} from '../lib/formatter';
 import {
   ThemeMode,
   getStoredThemeMode,
@@ -231,6 +231,9 @@ interface BiState {
 
   addRelationship: (rel: Relationship) => void;
   deleteRelationship: (id: string) => void;
+  /** v0.12-D (bug #3b): ativa um relacionamento e desativa qualquer
+   * outro já ativo no mesmo par de tabelas (regra do Power BI). */
+  activateRelationship: (id: string) => void;
 
   addMeasure: (measure: Measure) => void;
   updateMeasure: (id: string, partial: Partial<Measure>) => void;
@@ -383,6 +386,10 @@ interface BiState {
   rlsRoles: RlsRole[];
   activeRole: string | null;
   setActiveRole: (roleId: string | null) => void;
+  syncRlsRolesToRust: () => void;
+  addRlsRole: (role: RlsRole) => void;
+  updateRlsRole: (id: string, partial: Partial<RlsRole>) => void;
+  deleteRlsRole: (id: string) => void;
   calculationGroups: CalculationGroup[];
   setCalculationGroups: (groups: CalculationGroup[]) => void;
   activeUser: {
@@ -864,6 +871,7 @@ async function pushModelToRustAsync(
         fromColumn: r.fromColumn,
         toTable: r.toTable,
         toColumn: r.toColumn,
+        cardinality: r.cardinality,
         crossFilterDirection: r.crossFilterDirection,
         isActive: r.isActive,
       })),
@@ -1021,7 +1029,6 @@ function clonePagesSnapshot(pages: Page[]): Page[] {
 export const useBiStore = create<BiState>((set, get) => {
   const initialData = getSampleDatasets();
   const initialSynced = syncWhatIfWithModel(initialWhatIf, initialData.tables, initialData.measures);
-  globalDataEngine.setSchema(initialSynced.tables, initialData.relationships, initialSynced.measures);
 
   const pushPagesHistory = (nextPages: Page[], extra: Partial<BiState> = {}) => {
     const past = [...get().historyPast, clonePagesSnapshot(get().pages)].slice(-MAX_CANVAS_HISTORY);
@@ -1079,8 +1086,6 @@ export const useBiStore = create<BiState>((set, get) => {
 
     setTables: (tables) => {
       set(s => ({ tables, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(tables, get().relationships, get().measures);
-      tables.forEach(t => globalDuckDb.registerTable(t));
       pushModelToRustAsync(tables, get().relationships, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1089,8 +1094,6 @@ export const useBiStore = create<BiState>((set, get) => {
     addTable: (table) => {
       const newTables = [...get().tables, table];
       set(s => ({ tables: newTables, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(newTables, get().relationships, get().measures);
-      globalDuckDb.registerTable(table);
       pushModelToRustAsync(newTables, get().relationships, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1099,8 +1102,6 @@ export const useBiStore = create<BiState>((set, get) => {
     addTables: (newTbls) => {
       const newTables = [...get().tables, ...newTbls];
       set(s => ({ tables: newTables, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(newTables, get().relationships, get().measures);
-      newTbls.forEach(t => globalDuckDb.registerTable(t));
       pushModelToRustAsync(newTables, get().relationships, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1109,9 +1110,7 @@ export const useBiStore = create<BiState>((set, get) => {
     updateTable: (id, partial) => {
       const newTables = get().tables.map(t => (t.id === id ? { ...t, ...partial } : t));
       set(s => ({ tables: newTables, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(newTables, get().relationships, get().measures);
       const updated = newTables.find(t => t.id === id);
-      if (updated) globalDuckDb.registerTable(updated);
       pushModelToRustAsync(newTables, get().relationships, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1125,7 +1124,6 @@ export const useBiStore = create<BiState>((set, get) => {
         r => !matchNames.has(r.fromTable) && !matchNames.has(r.toTable)
       );
       set(s => ({ tables: newTables, relationships: newRels, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(newTables, newRels, get().measures);
       pushModelToRustAsync(newTables, newRels, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1232,9 +1230,7 @@ export const useBiStore = create<BiState>((set, get) => {
         dataVersion: s.dataVersion + 1,
       }));
 
-      globalDataEngine.setSchema(newTables, newRels, newMeasures);
       const renamedTable = newTables.find(t => t.id === trimmed);
-      if (renamedTable) globalDuckDb.registerTable(renamedTable);
       pushModelToRustAsync(newTables, newRels, newMeasures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1281,9 +1277,7 @@ export const useBiStore = create<BiState>((set, get) => {
       );
 
       set(s => ({ tables: newTables, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(newTables, get().relationships, get().measures);
       const updatedTable = newTables.find(t => t.id === target.id);
-      if (updatedTable) globalDuckDb.registerTable(updatedTable);
       pushModelToRustAsync(newTables, get().relationships, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1585,8 +1579,6 @@ export const useBiStore = create<BiState>((set, get) => {
         const latestTables = get().tables;
         const latestRels = get().relationships;
         const latestMeasures = get().measures;
-        globalDataEngine.setSchema(latestTables, latestRels, latestMeasures);
-        latestTables.forEach(t => globalDuckDb.registerTable(t));
         await withTimeout(pushModelToRustAsync(latestTables, latestRels, latestMeasures), 'Sincronizar modelo');
         set(s => ({ dataVersion: s.dataVersion + 1 }));
 
@@ -1670,9 +1662,21 @@ export const useBiStore = create<BiState>((set, get) => {
     },
 
     addRelationship: (rel) => {
-      const newRels = [...get().relationships, rel];
+      // Bug #3b (v0.12-D): o Power BI só permite UM relacionamento ATIVO
+      // por par de tabelas. Um segundo nasce INATIVO (linha tracejada),
+      // nunca bloqueado — o usuário ainda pode ativá-lo depois (e aí o
+      // outro desativa, ver `activateRelationship`).
+      const conflict = rel.isActive ? findActiveRelationshipConflict(get().relationships, get().tables, rel) : undefined;
+      const toAdd: Relationship = conflict ? { ...rel, isActive: false } : rel;
+      const newRels = [...get().relationships, toAdd];
       set(s => ({ relationships: newRels, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(get().tables, newRels, get().measures);
+      if (conflict) {
+        get().setRefreshStatus({
+          type: 'warning',
+          message: `Já existe um relacionamento ativo entre ${conflict.fromTable} e ${conflict.toTable} (${conflict.fromColumn} → ${conflict.toColumn}). O novo relacionamento foi criado INATIVO — use USERELATIONSHIP() no DAX ou ative-o na lista abaixo (isso desativa o outro).`,
+          timestamp: new Date().toLocaleTimeString('pt-BR'),
+        });
+      }
       pushModelToRustAsync(get().tables, newRels, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1681,7 +1685,14 @@ export const useBiStore = create<BiState>((set, get) => {
     deleteRelationship: (id) => {
       const newRels = get().relationships.filter(r => r.id !== id);
       set(s => ({ relationships: newRels, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(get().tables, newRels, get().measures);
+      pushModelToRustAsync(get().tables, newRels, get().measures, () =>
+        set(s => ({ dataVersion: s.dataVersion + 1 }))
+      );
+    },
+
+    activateRelationship: (id) => {
+      const newRels = activateRelationshipExclusive(get().relationships, get().tables, id);
+      set(s => ({ relationships: newRels, dataVersion: s.dataVersion + 1 }));
       pushModelToRustAsync(get().tables, newRels, get().measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1690,7 +1701,6 @@ export const useBiStore = create<BiState>((set, get) => {
     addMeasure: (measure) => {
       const newMeasures = [...get().measures, measure];
       set(s => ({ measures: newMeasures, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(get().tables, get().relationships, newMeasures);
       pushModelToRustAsync(get().tables, get().relationships, newMeasures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1702,7 +1712,7 @@ export const useBiStore = create<BiState>((set, get) => {
         const oldName = target.name.trim();
         const newName = partial.name.trim();
         const allVisuals = get().pages.flatMap(p => p.visuals);
-        const { updatedMeasures, updatedVisuals } = DaxEngine.renameMeasure(oldName, newName, get().measures, allVisuals);
+        const { updatedMeasures, updatedVisuals } = renameMeasureReferences(oldName, newName, get().measures, allVisuals);
         const finalMeasures = updatedMeasures.map(m => (m.id === id ? { ...m, ...partial, name: newName } : m));
 
         const updatedPages = get().pages.map(p => ({
@@ -1711,7 +1721,6 @@ export const useBiStore = create<BiState>((set, get) => {
         }));
 
         set(s => ({ measures: finalMeasures, pages: updatedPages, dataVersion: s.dataVersion + 1 }));
-        globalDataEngine.setSchema(get().tables, get().relationships, finalMeasures);
         pushModelToRustAsync(get().tables, get().relationships, finalMeasures, () =>
           set(s => ({ dataVersion: s.dataVersion + 1 }))
         );
@@ -1720,7 +1729,6 @@ export const useBiStore = create<BiState>((set, get) => {
 
       const newMeasures = get().measures.map(m => (m.id === id ? { ...m, ...partial } : m));
       set(s => ({ measures: newMeasures, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(get().tables, get().relationships, newMeasures);
       pushModelToRustAsync(get().tables, get().relationships, newMeasures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -1729,7 +1737,6 @@ export const useBiStore = create<BiState>((set, get) => {
     deleteMeasure: (id) => {
       const newMeasures = get().measures.filter(m => m.id !== id);
       set(s => ({ measures: newMeasures, dataVersion: s.dataVersion + 1 }));
-      globalDataEngine.setSchema(get().tables, get().relationships, newMeasures);
       pushModelToRustAsync(get().tables, get().relationships, newMeasures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -2841,14 +2848,16 @@ export const useBiStore = create<BiState>((set, get) => {
           } else if (src.kind !== 'opaqueM' && !fileKinds.includes(src.kind)) {
             query = { ...parsed.query, name };
           }
-          if (query) {
-            // M importado não passa pelo `addQueryStep` (que já dedupa nomes
-            // de etapa criados pela UI): duas etapas "Mesclado Adicionado" no
-            // M de origem ficariam com o MESMO nome e a segunda se
-            // autorreferenciaria no M gerado. Dedupa nome de etapa e de
-            // coluna de saída aqui, como o Power BI.
-            query = { ...query, steps: dedupeImportedSteps(query.steps, table.columns.map(c => c.name)) };
-          }
+          // O parser Rust (`etl_from_m`/`dedupe_imported_steps`) já garante
+          // nomes únicos de etapa e de coluna nova, só quando há colisão
+          // REAL dentro da própria consulta (docs/V012.md, bug #2). Rodar
+          // outro dedupe aqui, usando `table.columns` (o esquema FINAL da
+          // tabela, vindo do TMDL) como "colunas já existentes", é o que
+          // causava o bug: toda coluna adicionada por uma etapa (ex.
+          // "Semestre", "Mês/Ano") já está nesse esquema final por
+          // definição, então SEMPRE colidia e virava ".1" mesmo sem
+          // duplicata nenhuma no M. Não reprocessar — o resultado do Rust já
+          // está certo.
           for (const w of parsed.warnings) console.warn(`[ETL] ${name}: ${w}`);
         } catch (e) {
           console.warn(`[ETL] ${name}: M não convertido, usando snapshot da tabela`, e);
@@ -3122,7 +3131,6 @@ export const useBiStore = create<BiState>((set, get) => {
     activeRole: null,
     setActiveRole: (roleId) => {
       const foundRole = roleId ? get().rlsRoles.find(r => r.id === roleId) || null : null;
-      DaxEngine.setActiveRole(foundRole);
       set({ activeRole: roleId });
       // v0.12 Frente A2: liga "visualizar como papel" ao motor Rust -- sem
       // isso, o filtro de RLS nunca existiu fora do motor TS (ver
@@ -3136,9 +3144,70 @@ export const useBiStore = create<BiState>((set, get) => {
       ).then(() => setActiveRoles(roleId ? [roleId] : [])).catch(() => {});
     },
     calculationGroups: [],
+    // v0.12 Rodada 2 Frente D2: editor manual de RLS/calc groups pela UI
+    // (GovernanceView.tsx) passou a gravar no store e sincronizar com o
+    // Rust de verdade -- antes só existia simulação "ver como papel" com
+    // papéis fixos; não dava para criar/editar nada.
+    syncRlsRolesToRust: () => {
+      setRlsRoles(
+        get().rlsRoles.map(r => ({
+          name: r.name,
+          tablePermissions: r.rules.map(rule => ({ table: rule.tableId, filterExpression: rule.filterExpression })),
+        }))
+      )
+        .then(() => setActiveRoles(get().activeRole ? [get().activeRole as string] : []))
+        .catch(() => {});
+    },
+    addRlsRole: (role) => {
+      set({ rlsRoles: [...get().rlsRoles, role] });
+      get().syncRlsRolesToRust();
+    },
+    updateRlsRole: (id, partial) => {
+      set({ rlsRoles: get().rlsRoles.map(r => (r.id === id ? { ...r, ...partial } : r)) });
+      get().syncRlsRolesToRust();
+    },
+    deleteRlsRole: (id) => {
+      set({
+        rlsRoles: get().rlsRoles.filter(r => r.id !== id),
+        activeRole: get().activeRole === id ? null : get().activeRole,
+      });
+      get().syncRlsRolesToRust();
+    },
     setCalculationGroups: (groups) => {
-      DaxEngine.setCalculationGroups(groups);
-      set({ calculationGroups: groups });
+      // Cada grupo de cálculo é modelado como uma tabela sintética com
+      // `Table.calculationGroup` (mesmo formato do TMDL/.pbip -- ver
+      // `pushModelToRustAsync` e `types/bi.ts::Table.calculationGroup`),
+      // para que o motor nativo (Rust) realmente veja os itens de cálculo
+      // criados/editados aqui, não só o estado local do store.
+      const nonCalcGroupTables = get().tables.filter(t => !t.id.startsWith('cg_'));
+      const calcGroupTables: Table[] = groups.map(g => ({
+        id: `cg_${g.id}`,
+        name: g.name,
+        originalName: g.name,
+        columns: [
+          {
+            id: `cg_${g.id}_col`,
+            name: g.columnName || 'Calculation Item',
+            originalName: g.columnName || 'Calculation Item',
+            dataType: 'text',
+          },
+        ],
+        rows: [],
+        calculationGroup: {
+          precedence: g.precedence,
+          items: [...g.calculationItems]
+            .sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0))
+            .map(ci => ({
+              name: ci.name,
+              expression: ci.expression,
+              ordinal: ci.ordinal,
+              formatStringExpression: ci.formatStringExpression,
+            })),
+        },
+      }));
+      const nextTables = [...nonCalcGroupTables, ...calcGroupTables];
+      set({ calculationGroups: groups, tables: nextTables });
+      pushModelToRustAsync(nextTables, get().relationships, get().measures);
     },
     activeUser: {
       username: 'Admin',
@@ -3148,7 +3217,6 @@ export const useBiStore = create<BiState>((set, get) => {
       customData: '',
     },
     setActiveUser: (user) => {
-      DaxEngine.setActiveUser(user);
       set({ activeUser: user });
       // v0.12 Frente A2: USERPRINCIPALNAME()/USERNAME() no motor Rust usam
       // este usuário simulado (`set_simulated_user`); o papel ativo decide
@@ -3165,7 +3233,6 @@ export const useBiStore = create<BiState>((set, get) => {
         tables: synced.tables,
         measures: synced.measures,
       });
-      globalDataEngine.setSchema(synced.tables, get().relationships, synced.measures);
     },
 
     addWhatIfParameter: (param) => {
@@ -3176,7 +3243,6 @@ export const useBiStore = create<BiState>((set, get) => {
         tables: synced.tables,
         measures: synced.measures,
       });
-      globalDataEngine.setSchema(synced.tables, get().relationships, synced.measures);
     },
 
     // User Defined Functions (UDF)
@@ -3201,22 +3267,18 @@ export const useBiStore = create<BiState>((set, get) => {
       },
     ],
     setUserDefinedFunctions: (udfs) => {
-      DaxEngine.setUserDefinedFunctions(udfs);
       set({ userDefinedFunctions: udfs });
     },
     addUserDefinedFunction: (udf) => {
       const updated = [...get().userDefinedFunctions.filter(u => u.name.toLowerCase() !== udf.name.toLowerCase()), udf];
-      DaxEngine.setUserDefinedFunctions(updated);
       set({ userDefinedFunctions: updated });
     },
     updateUserDefinedFunction: (id, partial) => {
       const updated = get().userDefinedFunctions.map(u => (u.id === id ? { ...u, ...partial } : u));
-      DaxEngine.setUserDefinedFunctions(updated);
       set({ userDefinedFunctions: updated });
     },
     deleteUserDefinedFunction: (id) => {
       const updated = get().userDefinedFunctions.filter(u => u.id !== id);
-      DaxEngine.setUserDefinedFunctions(updated);
       set({ userDefinedFunctions: updated });
     },
 
@@ -3397,14 +3459,15 @@ export const useBiStore = create<BiState>((set, get) => {
         lastSavedAt: null,
       };
       set(blankState);
-      globalDataEngine.setSchema([], [], []);
+      pushModelToRustAsync([], [], []);
       try {
         localStorage.removeItem('insighthub_project_backup');
       } catch {}
     },
 
     executeDuckDbQuery: async (sql: string) => {
-      return await globalDuckDb.query(sql);
+      const res = await queryDuckDbNative(sql);
+      return res.rows;
     },
 
     // Lifecycle & Persistence
@@ -3423,8 +3486,6 @@ export const useBiStore = create<BiState>((set, get) => {
         sourcePbipPath: null,
         dataVersion: s.dataVersion + 1,
       }));
-      globalDataEngine.setSchema(sample.tables, sample.relationships, sample.measures);
-      sample.tables.forEach(t => globalDuckDb.registerTable(t));
       pushModelToRustAsync(sample.tables, sample.relationships, sample.measures, () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
       );
@@ -3438,7 +3499,6 @@ export const useBiStore = create<BiState>((set, get) => {
       } else {
         get().addTable(cal);
       }
-      globalDuckDb.registerTable(cal);
     },
 
     getProjectState: () => {
@@ -3525,9 +3585,17 @@ export const useBiStore = create<BiState>((set, get) => {
       }
 
       const udfs = state.userDefinedFunctions || [];
-      DaxEngine.setUserDefinedFunctions(udfs);
 
       const daxQueries = (state.daxQueries && state.daxQueries.length > 0) ? state.daxQueries : get().daxQueries;
+
+      // Bug #3b (v0.12-D): projeto salvo pode ter vindo com mais de um
+      // relacionamento ATIVO no mesmo par de tabelas (versões antigas do
+      // app deixavam criar). O motor Rust já usa só o primeiro; aqui a
+      // UI corrige o estado e avisa — nunca falha em silêncio.
+      const { relationships: fixedRelationships, deactivatedIds } = dedupeActiveRelationships(
+        state.relationships || [],
+        state.tables || []
+      );
 
       set(s => ({
         language: (state.language as SupportedLocale) || get().language,
@@ -3535,10 +3603,16 @@ export const useBiStore = create<BiState>((set, get) => {
         projectName: state.projectName || 'Projeto InsightHub',
         projectId: state.projectId || s.projectId,
         sourcePbipPath: state.sourcePbipPath ?? null,
-        refreshStatus: null,
+        refreshStatus: deactivatedIds.length > 0
+          ? {
+              type: 'warning' as const,
+              message: `${deactivatedIds.length} relacionamento(s) ativo(s) duplicado(s) no mesmo par de tabelas foram desativados automaticamente ao abrir o projeto (o Power BI só permite um ativo por par).`,
+              timestamp: new Date().toLocaleTimeString('pt-BR'),
+            }
+          : null,
         dataVersion: s.dataVersion + 1,
         tables: state.tables || [],
-        relationships: state.relationships || [],
+        relationships: fixedRelationships,
         measures: state.measures || [],
         pages: state.pages || [],
         activePageId: state.activePageId || state.pages?.[0]?.id || defaultPageId,
@@ -3570,8 +3644,6 @@ export const useBiStore = create<BiState>((set, get) => {
         appliedQuerySnapshot: state.appliedQuerySnapshot || {},
         lastSavedAt: new Date().toLocaleTimeString('pt-BR'),
       }));
-      globalDataEngine.setSchema(state.tables || [], state.relationships || [], state.measures || []);
-      (state.tables || []).forEach(t => globalDuckDb.registerTable(t));
       get().recalculateRelativeDateFilters();
       pushModelToRustAsync(state.tables || [], state.relationships || [], state.measures || [], () =>
         set(s => ({ dataVersion: s.dataVersion + 1 }))
@@ -3624,18 +3696,4 @@ if (typeof window !== 'undefined') {
       useBiStore.setState({ isDarkMode: isSystemDark });
     }
   });
-
-  // Expõe as tabelas atuais do modelo ao fallback de ETL do navegador
-  // (usado quando o app não roda dentro do Tauri).
-  setBrowserRawProvider((name) => {
-    const table = useBiStore
-      .getState()
-      .tables.find(t => t.originalName === name || t.name === name || t.id === name);
-    if (!table) return undefined;
-    return {
-      columns: table.columns.map(c => ({ name: c.name, type: c.dataType })),
-      rows: table.rows,
-    };
-  });
 }
-

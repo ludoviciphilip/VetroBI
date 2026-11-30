@@ -70,16 +70,14 @@ fn model() -> DaxModel {
         to_table: "d_Calendario".into(),
         to_column: "Data".into(),
         cross_filter_direction: "single".into(),
-        is_active: true,
-    };
+        is_active: true, cardinality: "N:1".into(), };
     let rel_produto = DaxRelationshipInput {
         from_table: "f_Vendas".into(),
         from_column: "Produto".into(),
         to_table: "d_Produtos".into(),
         to_column: "Produto".into(),
         cross_filter_direction: "single".into(),
-        is_active: true,
-    };
+        is_active: true, cardinality: "N:1".into(), };
     m.sync_from_payload(DaxModelSyncPayload {
         tables: vec![f_vendas, d_calendario, d_produtos],
         relationships: vec![rel_data, rel_produto],

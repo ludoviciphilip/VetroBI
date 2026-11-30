@@ -24,13 +24,13 @@ import {
 } from 'lucide-react';
 import { Visual, Filter as BiFilter } from '../../types/bi';
 import { useBiStore } from '../../store/useBiStore';
-import { globalDataEngine, formatValue, formatCurrency, formatNumber, formatPercent, getCurrencySymbol } from '../../engine/dataEngine';
+import { formatValue, formatCurrency, formatNumber, formatPercent, getCurrencySymbol } from '../../lib/formatter';
 import { isTauriRuntime, queryVisualNative, queryTableNative, queryScatterNative, NativeVisualQueryResult, NativeTableQueryResult, NativeScatterQueryResult } from '../../bridge/tauriBridge';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
 import { VisualCalculationModal } from '../modals/VisualCalculationModal';
 import { useTranslation } from '../../i18n';
-import { getEffectiveCanvasSize } from '../../engine/shared/canvasPresets';
-import { applyVisualSort, fieldMatches, sortCategoryLabels } from '../../engine/visualSort';
+import { getEffectiveCanvasSize } from '../../lib/canvasPresets';
+import { applyVisualSort, buildVisualSortSpec, fieldMatches, sortCategoryLabelsWithKeys, CategorySeriesData } from '../../lib/visualSort';
 import { VisualSortMenu } from './VisualSortMenu';
 import { SlicerBody } from './slicer';
 import {
@@ -45,13 +45,16 @@ import { getFieldFormat, cellStyleFromFormat, buildBarSeriesData, resolverFromRo
 import { FormattedCell } from './conditionalFormat/FormattedCell';
 import {
   NO_DATA_PLACEHOLDER,
+  isBlankKey,
+  labelForKey,
+  filterValueForKey,
   displayCategoryLabel,
   filterValueForCategoryLabel,
 } from './blankMember';
 import { resolveTooltipPage, buildTemporaryFilters, useTooltipHover, TooltipPopover } from './tooltipPage';
 import { useVisualDrill } from './drill';
 import { toNativeFilters } from './drill/engineQuery';
-import type { DrillFilterSpec } from '../../engine/drill';
+import type { DrillFilterSpec } from '../../lib/drill';
 
 export interface SnapGuide {
   orientation: 'v' | 'h';
@@ -390,26 +393,14 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
     window.addEventListener('mouseup', onMouseUp);
   };
 
-  // Compute visual data safely (never crash the page on a single visual DAX error)
-  const { queryResult: tsQueryResult, queryError } = useMemo(() => {
-    if (visual.type === 'action-button' || visual.type === 'textbox') {
-      return {
-        queryResult: { categories: [], series: [], rawRows: [] } as ReturnType<typeof globalDataEngine.queryVisualData>,
-        queryError: null as string | null,
-      };
-    }
-    try {
-      return {
-        queryResult: globalDataEngine.queryVisualData(visual, filters),
-        queryError: null as string | null,
-      };
-    } catch (err: any) {
-      return {
-        queryResult: { categories: [], series: [], rawRows: [] } as ReturnType<typeof globalDataEngine.queryVisualData>,
-        queryError: err?.message || String(err),
-      };
-    }
-  }, [visual.id, visual.type, visual.dataConfig, visual.visualCalculations, filters, tables, measures, dataVersion]);
+  // v0.12 Rodada 2 Frente D2: todo visual (exceto botão-de-ação/caixa-de-texto)
+  // tem um caminho nativo (Rust) — `queryError` agora vem só de uma falha real
+  // na consulta nativa, nunca de um fallback TS (que saiu com `globalDataEngine`).
+  const [queryError, setQueryError] = useState<string | null>(null);
+  const emptyQueryResult = useMemo(
+    () => ({ categories: [] as string[], series: [] as { name: string; data: (number | null)[] }[] }),
+    []
+  );
 
   const supportsNativeRustQuery =
     isTauriRuntime() &&
@@ -418,22 +409,8 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
     visual.type !== 'table' &&
     visual.type !== 'scatter';
 
-  // v0.11 Rodada 2, Frente E: table/scatter now have dedicated native paths
-  // below (`nativeTableResult`/`nativeScatterResult`), and visuals with
-  // Cálculos Visuais now run through `supportsNativeRustQuery` too (their
-  // formulas are sent as `visualCalculations` and evaluated in Rust — see
-  // `dax::visual_calcs::formula`). The sample badge now only applies to the
-  // pure-browser fallback (no Tauri runtime at all), which still aggregates
-  // the PREVIEW_ROW_LIMIT-capped `table.rows` in JS.
-  const isSampleTruncated =
-    !isTauriRuntime() &&
-    visual.type !== 'action-button' &&
-    visual.type !== 'textbox' &&
-    Boolean(tables.find(t => t.id === visual.dataConfig.tableId)?.rowsTruncated);
-
   // v0.10 Frente G: drill-down hierárquico (gráficos) e matriz com N níveis.
   const drill = useVisualDrill(visual, filters, {
-    native: supportsNativeRustQuery,
     onShowTable: () => setShowRawTable(true),
     onDrillthrough: (field, value) => setDrillPop({ field, value }),
     extraDrillFilters,
@@ -455,6 +432,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
     const cached = nativeQueryCache.get(nativeCacheKey);
     if (cached) {
       setAsyncNativeResult(cached);
+      setQueryError(null);
       return;
     }
 
@@ -485,16 +463,19 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
         if (nativeQueryCache.size >= 250) nativeQueryCache.clear();
         nativeQueryCache.set(nativeCacheKey, res);
         setAsyncNativeResult(res);
+        setQueryError(null);
         useBiStore.getState().recordPerformanceMetric({
           visualId: visual.id,
           visualTitle: visual.title,
           queryTimeMs: res.queryTimeMs,
-          renderTimeMs: tsQueryResult.queryTimeMs ?? 0,
+          renderTimeMs: 0,
           rowCount: res.categories.length,
         });
       })
-      .catch(() => {
-        // Fallback seamlessly to local TS QueryPlanner result
+      .catch((err: any) => {
+        if (cancelled) return;
+        setAsyncNativeResult(null);
+        setQueryError(err?.message || String(err));
       });
 
     return () => {
@@ -505,9 +486,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
   // ===========================================================================
   // v0.11 Rodada 2, Frente E: native "table" query — paginated (offset/limit),
   // never loads `table.rows` (the 5.000-row preview). Total row + min/max for
-  // conditional-formatting gradients come from the engine over ALL rows, not
-  // just the returned page. TS fallback (`tsQueryResult.rawRows`) still backs
-  // the table render when not running under Tauri (demo/browser build).
+  // conditional-formatting gradients come from the engine over ALL rows.
   // ===========================================================================
   const NATIVE_TABLE_PAGE_SIZE = 50;
   const [tableOffset, setTableOffset] = useState(0);
@@ -547,7 +526,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
         if (!cancelled) setNativeTableResult(res);
       })
       .catch(() => {
-        // Fallback seamlessly to the TS table render below.
+        // Mantém o resultado anterior; a UI mostra "carregando" enquanto nulo.
       });
     return () => {
       cancelled = true;
@@ -593,7 +572,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
         if (!cancelled) setNativeScatterResult(res);
       })
       .catch(() => {
-        // Fallback seamlessly to the TS scatter render below.
+        // Mantém o resultado anterior.
       });
     return () => {
       cancelled = true;
@@ -610,39 +589,169 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
     dataVersion,
   ]);
 
+  // ===========================================================================
+  // v0.12 Rodada 2 Frente D2: linhas BRUTAS (raw rows) para o overlay "Ver como
+  // tabela" (drill menu) e para exportar CSV — sem equivalente em
+  // `NativeVisualQueryResult` (que só tem categorias/séries agregadas), então
+  // é uma consulta nativa própria (`query_table_native`, igual à usada pelo
+  // visual "table"), com as primeiras colunas da tabela de origem. Só roda
+  // enquanto o overlay está aberto (não a cada render do gráfico).
+  // ===========================================================================
+  const [rawTableResult, setRawTableResult] = useState<NativeTableQueryResult | null>(null);
+  useEffect(() => {
+    if (!showRawTable || !isTauriRuntime()) {
+      setRawTableResult(null);
+      return;
+    }
+    const srcTable = tables.find(t => t.id === visual.dataConfig.tableId);
+    const rawFields = (srcTable?.columns || []).slice(0, 7).map(c => c.name);
+    if (rawFields.length === 0) {
+      setRawTableResult(null);
+      return;
+    }
+    let cancelled = false;
+    queryTableNative({
+      tableId: visual.dataConfig.tableId,
+      rawFields,
+      filters: toNativeFilters(filters),
+      sortOrder: 'asc',
+      topN: 0,
+      offset: 0,
+      limit: 30,
+    })
+      .then(res => {
+        if (!cancelled) setRawTableResult(res);
+      })
+      .catch(() => {
+        if (!cancelled) setRawTableResult(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showRawTable, visual.id, visual.dataConfig.tableId, filters, dataVersion, tables]);
+
+  const rawRows = useMemo(() => {
+    if (!rawTableResult) return [] as Record<string, any>[];
+    const cols = rawTableResult.columns;
+    return rawTableResult.rows.map(r => Object.fromEntries(cols.map((c, i) => [c, r.values[i]])));
+  }, [rawTableResult]);
+
+  /** Busca linhas brutas na hora (export CSV) — mesma consulta de `rawRows`, sob demanda. */
+  const fetchRawRowsForExport = useCallback(async (): Promise<Record<string, any>[]> => {
+    const srcTable = tables.find(t => t.id === visual.dataConfig.tableId);
+    const rawFields = (srcTable?.columns || []).slice(0, 7).map(c => c.name);
+    if (rawFields.length === 0) return [];
+    try {
+      const res = await queryTableNative({
+        tableId: visual.dataConfig.tableId,
+        rawFields,
+        filters: toNativeFilters(filters),
+        sortOrder: 'asc',
+        topN: 0,
+        offset: 0,
+        limit: 5000,
+      });
+      return res.rows.map(r => Object.fromEntries(res.columns.map((c, i) => [c, r.values[i]])));
+    } catch {
+      return [];
+    }
+  }, [tables, visual.dataConfig.tableId, filters]);
+
+  // v0.12 Rodada 2 Frente D2: a matriz "antiga" (1 nível de linha com
+  // `drillFields` legado, sem `matrixFields` N-níveis — ver `drill.renderMatrix`
+  // acima, que cobre o caso com hierarquia real) expande uma linha mostrando as
+  // linhas-filhas num campo de drill; antes avaliava isso com `globalDataEngine`
+  // na hora do render — agora é uma consulta nativa, cacheada por categoria-pai.
+  const [expandedMatrixChildRows, setExpandedMatrixChildRows] = useState<Record<string, NativeVisualQueryResult | null>>({});
+  useEffect(() => {
+    if (visual.type !== 'matrix') return;
+    const childField = visual.dataConfig.drillFields?.[0];
+    if (!childField) return;
+    const expandedCats = Object.keys(expandedMatrixRows).filter(k => expandedMatrixRows[k]);
+    const toFetch = expandedCats.filter(cat => !(cat in expandedMatrixChildRows));
+    if (toFetch.length === 0) return;
+    let cancelled = false;
+    const rawParent = visual.dataConfig.xAxisField || '';
+    const [pTbl, pCol] = rawParent.includes('.') ? rawParent.split('.', 2) : [visual.dataConfig.tableId, rawParent];
+    const childSortField =
+      visual.dataConfig.sortField && fieldMatches(visual.dataConfig.sortField, rawParent) ? childField : visual.dataConfig.sortField;
+    toFetch.forEach(parentCat => {
+      const parentFilter: BiFilter = {
+        id: `__matrix_expand_${visual.id}`,
+        level: 'visual',
+        tableId: pTbl,
+        column: pCol,
+        operator: 'equals',
+        value: parentCat,
+      };
+      queryVisualNative({
+        visualId: `${visual.id}__child_${parentCat}`,
+        visualType: visual.type,
+        tableId: visual.dataConfig.tableId,
+        xAxisField: childField,
+        legendField: visual.dataConfig.legendField,
+        yAxisFields: visual.dataConfig.yAxisFields || [],
+        aggregation: visual.dataConfig.aggregation,
+        filters: toNativeFilters([...filters, parentFilter]),
+      })
+        .then(res => {
+          if (cancelled) return;
+          void childSortField;
+          setExpandedMatrixChildRows(prev => ({ ...prev, [parentCat]: res }));
+        })
+        .catch(() => {
+          if (!cancelled) setExpandedMatrixChildRows(prev => ({ ...prev, [parentCat]: null }));
+        });
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visual.type, visual.id, visual.dataConfig.drillFields, visual.dataConfig.xAxisField, visual.dataConfig.tableId, visual.dataConfig.legendField, visual.dataConfig.yAxisFields, visual.dataConfig.aggregation, expandedMatrixRows, filters]);
+
   const queryResult = useMemo(() => {
-    if (drill.chartResult) return { ...tsQueryResult, ...drill.chartResult };
+    if (visual.type === 'action-button' || visual.type === 'textbox') {
+      return { ...emptyQueryResult, rawRows: [] as Record<string, any>[] };
+    }
+    if (drill.chartResult) return { ...emptyQueryResult, ...drill.chartResult, rawRows };
     if (supportsNativeRustQuery && asyncNativeResult) {
       // The native engine returns categories unsorted and without TopN; apply the
       // exact same shared sort (+ limit after sort) as the JS QueryPlanner.
-      let nativeData = { categories: asyncNativeResult.categories, series: asyncNativeResult.series };
+      // v0.12 blank-protocol: `categoryKeys` (typed, `null` = membro em
+      // branco) is carried through sort/limit IN LOCKSTEP with
+      // `categories`/`series` (same permutation, never re-derived from the
+      // label), so every consumer below can keep deciding "em branco" by
+      // KEY instead of by matching the rendered text.
+      let nativeData: CategorySeriesData = {
+        categories: asyncNativeResult.categories,
+        series: asyncNativeResult.series,
+        categoryKeys: asyncNativeResult.categoryKeys,
+      };
       if (visual.type === 'slicer') {
-        const slicerSpec = globalDataEngine.getVisualSortSpec(visual);
-        nativeData = {
-          ...nativeData,
-          categories: sortCategoryLabels(
-            nativeData.categories,
-            visual.dataConfig.sortOrder === 'desc' ? 'desc' : 'asc',
-            slicerSpec?.categorySortKeys
-          ),
-        };
+        const slicerSpec = buildVisualSortSpec(visual, tables, measures);
+        const sorted = sortCategoryLabelsWithKeys(
+          nativeData.categories,
+          nativeData.categoryKeys,
+          visual.dataConfig.sortOrder === 'desc' ? 'desc' : 'asc',
+          slicerSpec?.categorySortKeys
+        );
+        nativeData = { ...nativeData, categories: sorted.labels, categoryKeys: sorted.categoryKeys };
       } else if (sortMenuKind(visual) === 'fields' && visual.dataConfig.xAxisField) {
-        const spec = globalDataEngine.getVisualSortSpec(visual);
+        const spec = buildVisualSortSpec(visual, tables, measures);
         if (spec) nativeData = applyVisualSort(nativeData, spec);
       }
       return {
-        ...tsQueryResult,
         categories: nativeData.categories,
         series: nativeData.series,
-        summaryValue:
-          asyncNativeResult.summaryValue !== null && asyncNativeResult.summaryValue !== undefined
-            ? asyncNativeResult.summaryValue
-            : tsQueryResult.summaryValue,
+        categoryKeys: nativeData.categoryKeys,
+        legendKeys: asyncNativeResult.legendKeys,
+        summaryValue: asyncNativeResult.summaryValue ?? undefined,
         queryTimeMs: asyncNativeResult.queryTimeMs,
+        rawRows,
       };
     }
-    return tsQueryResult;
-  }, [supportsNativeRustQuery, asyncNativeResult, tsQueryResult, visual, tables, drill.chartResult]);
+    return { ...emptyQueryResult, rawRows };
+  }, [supportsNativeRustQuery, asyncNativeResult, emptyQueryResult, rawRows, visual, tables, measures, drill.chartResult]);
 
   // "Classificar por" — shared by the header "..." menu and table/matrix header clicks
   const sortKind = sortMenuKind(visual);
@@ -688,21 +797,26 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
     if (!params) return;
     if (drill.handlePointClick(params)) return;
     const catName = params.name || params.data?.name;
-    // v0.12 (membro em branco): o placeholder interno de "sem dados" nunca
-    // filtra nada; o membro em branco ("Sem dados", sentinela do motor)
-    // agora filtra de verdade, com `null` (BLANK real) em vez da string —
-    // ver `blankMember.ts` para a ressalva de ambiguidade com uma string
-    // real "Sem dados" nos dados.
-    if (catName === NO_DATA_PLACEHOLDER) return;
+    // v0.12 blank-protocol: decide "em branco" pela CHAVE TIPADA
+    // (`categoryKeys[dataIndex]`, `null` = membro em branco), nunca pelo
+    // TEXTO do rótulo — uma categoria real chamada "Sem dados" tem uma
+    // chave própria (ela mesma), não `null`, e filtra normalmente. Sem
+    // chave disponível (resposta antiga/caminho sem chave), cai no texto
+    // bruto (`catName`), NUNCA tratado como em branco.
+    const catKey: unknown = Array.isArray(params.dataIndex)
+      ? undefined
+      : (queryResult as { categoryKeys?: unknown[][] }).categoryKeys?.[params.dataIndex]?.[0];
+    const placeholderCandidate = catKey === undefined ? catName : undefined;
+    if (placeholderCandidate === NO_DATA_PLACEHOLDER) return;
     if (catName && visual.dataConfig.xAxisField) {
-      const filterValue = filterValueForCategoryLabel(catName);
+      const filterValue = catKey !== undefined ? filterValueForKey(catName, catKey) : filterValueForCategoryLabel(catName);
       setCrossFilter(visual.dataConfig.tableId, visual.dataConfig.xAxisField, filterValue);
       setDrillPop({
         field: visual.dataConfig.xAxisField,
         value: filterValue,
       });
     }
-  }, [visual.dataConfig.tableId, visual.dataConfig.xAxisField, setCrossFilter, drill.handlePointClick]);
+  }, [visual.dataConfig.tableId, visual.dataConfig.xAxisField, setCrossFilter, drill.handlePointClick, queryResult]);
 
   // Report Page Tooltip (v0.10 Rodada 2, frente F): resolve a página de dica
   // (Padrão/Página do relatório/Automático) e, no hover, abre um popover com
@@ -794,10 +908,19 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
       '#f59e0b', '#3b82f6', '#10b981', '#8b5cf6', '#ec4899', '#06b6d4', '#64748b'
     ];
 
-    // v0.12 (membro em branco): eixo de categoria — troca o sentinela do
-    // motor ("Sem dados") pela tradução ativa, sem alterar `categories`
+    // v0.12 blank-protocol: eixo de categoria — decide "em branco" pela
+    // CHAVE tipada (`queryResult.categoryKeys[idx]`, `null` = membro em
+    // branco) quando disponível (índice do ECharts = índice em
+    // `categories`/`categoryKeys`, sempre a mesma permutação — ver o
+    // `useMemo` de `queryResult`); sem chave (resposta antiga/caminho sem
+    // chave), cai no texto (sinal fraco, nunca confunde um dado real com o
+    // membro em branco quando a chave existe). `categories` nunca muda
     // (usada intacta para clique/filtro/ordenação).
-    const axisCategoryLabel = (val: string) => displayCategoryLabel(val, t.matrix.blank);
+    const categoryKeysForAxis = (queryResult as { categoryKeys?: unknown[][] }).categoryKeys;
+    const axisCategoryLabel = (val: string, idx?: number) => {
+      const key = idx !== undefined ? categoryKeysForAxis?.[idx]?.[0] : undefined;
+      return key !== undefined ? labelForKey(val, key, t.matrix.blank) : displayCategoryLabel(val, t.matrix.blank);
+    };
 
     const isYCurrency = isCurrencyField(visual.dataConfig.yAxisFields?.[0] || '');
 
@@ -837,7 +960,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
             axisPointer: { type: 'shadow' },
             formatter: (params: any[]) => {
               if (!params || !params[0]) return '';
-              const cat = displayCategoryLabel(params[0].name, t.matrix.blank);
+              const cat = axisCategoryLabel(params[0].name, params[0].dataIndex);
               let html = `<div style="font-weight:600;color:${tooltipTitleColor};margin-bottom:4px;">${cat}</div>`;
               params.forEach(p => {
                 const formattedVal = isYCurrency || isCurrencyField(p.seriesName) ? formatCurrency(p.value) : formatNumber(p.value);
@@ -900,7 +1023,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
             axisPointer: { type: 'shadow' },
             formatter: (params: any[]) => {
               if (!params || !params[0]) return '';
-              const cat = displayCategoryLabel(params[0].name, t.matrix.blank);
+              const cat = axisCategoryLabel(params[0].name, params[0].dataIndex);
               let html = `<div class="font-semibold mb-1" style="color:${tooltipTitleColor}">${cat}</div>`;
               params.forEach(p => {
                 const formattedVal = isYCurrency || isCurrencyField(p.seriesName) ? formatCurrency(p.value) : formatNumber(p.value);
@@ -955,7 +1078,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
             trigger: 'axis',
             formatter: (params: any[]) => {
               if (!params || !params[0]) return '';
-              const cat = displayCategoryLabel(params[0].name, t.matrix.blank);
+              const cat = axisCategoryLabel(params[0].name, params[0].dataIndex);
               let html = `<div class="font-semibold mb-1" style="color:${tooltipTitleColor}">${cat}</div>`;
               params.forEach(p => {
                  const formattedVal = isYCurrency || isCurrencyField(p.seriesName) ? formatCurrency(p.value) : formatNumber(p.value);
@@ -1506,12 +1629,13 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
     }
   }, [visual.type, visual.title, visual.dataConfig, visual.formatConfig, queryResult, nativeScatterResult, activePalette, isDarkMode]);
 
-  const handleExportCSV = () => {
-    if (!queryResult.rawRows.length) return;
-    const keys = Object.keys(queryResult.rawRows[0]);
+  const handleExportCSV = async () => {
+    const rows = await fetchRawRowsForExport();
+    if (!rows.length) return;
+    const keys = Object.keys(rows[0]);
     const csvContent =
       'data:text/csv;charset=utf-8,' +
-      [keys.join(';'), ...queryResult.rawRows.map(r => keys.map(k => `"${r[k] ?? ''}"`).join(';'))].join('\n');
+      [keys.join(';'), ...rows.map(r => keys.map(k => `"${r[k] ?? ''}"`).join(';'))].join('\n');
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
@@ -1580,14 +1704,6 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
           <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate" title={visual.title}>
             {visual.title}
           </span>
-          {isSampleTruncated && (
-            <span
-              className="shrink-0 text-[10px] font-medium text-amber-700 dark:text-amber-400 bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 rounded px-1 py-0.5"
-              title="Este visual calcula no navegador (não no motor DAX nativo) e a tabela tem mais linhas do que a amostra pré-visualizada: o total pode não refletir todas as linhas."
-            >
-              ⚠ amostra de 5.000 linhas
-            </span>
-          )}
           {visual.type === 'scatter' && nativeScatterResult?.sampled && (
             <span
               className="shrink-0 text-[10px] font-medium text-amber-700 dark:text-amber-400 bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 rounded px-1 py-0.5"
@@ -1932,7 +2048,13 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
                     </button>
                   )}
                 </div>
-                <SlicerBody visual={visual} table={targetTableObj} column={slicerColumn} categories={queryResult.categories} />
+                <SlicerBody
+                  visual={visual}
+                  table={targetTableObj}
+                  column={slicerColumn}
+                  categories={queryResult.categories}
+                  categoryKeys={(queryResult as { categoryKeys?: unknown[][] }).categoryKeys}
+                />
               </div>
             );
           })()
@@ -1956,11 +2078,6 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
             const useCurr = isCurrencyField(primaryY);
             const childHierarchyField = visual.dataConfig.drillFields?.[0];
             const matrixRowField = visual.dataConfig.xAxisField;
-            // Expanded child rows follow the parent's sort: a row-header sort maps to the child field.
-            const childSortField =
-              visual.dataConfig.sortField && matrixRowField && fieldMatches(visual.dataConfig.sortField, matrixRowField)
-                ? childHierarchyField
-                : visual.dataConfig.sortField;
             const fmtCell = (val: number | null | undefined, colName?: string) => {
               if (val === null || val === undefined || Number.isNaN(val)) return '';
               if (colName) {
@@ -1974,30 +2091,9 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
 
             const getChildRows = (parentCat: string) => {
               if (!childHierarchyField) return null;
-              const rawParent = visual.dataConfig.xAxisField || '';
-              const [pTbl, pCol] = rawParent.includes('.')
-                ? rawParent.split('.', 2)
-                : [visual.dataConfig.tableId, rawParent];
-              const parentFilter: BiFilter = {
-                id: `__matrix_expand_${visual.id}`,
-                level: 'visual',
-                tableId: pTbl,
-                column: pCol,
-                operator: 'equals',
-                value: parentCat,
-              };
-              try {
-                return globalDataEngine.queryVisualData(
-                  {
-                    ...visual,
-                    id: `${visual.id}__child_${parentCat}`,
-                    dataConfig: { ...visual.dataConfig, xAxisField: childHierarchyField, sortField: childSortField, limit: undefined },
-                  },
-                  [...filters, parentFilter]
-                );
-              } catch {
-                return null;
-              }
+              const res = expandedMatrixChildRows[parentCat];
+              if (!res) return null;
+              return { categories: res.categories, series: res.series };
             };
 
             return (
@@ -2329,84 +2425,13 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
               );
             }
 
-            // Browser-only fallback (no Tauri runtime): aggregates `table.rows`
-            // (the PREVIEW_ROW_LIMIT-capped preview), same render as before E.
+            // v0.12 Rodada 2 Frente D2: sem `nativeTableResult` só significa
+            // "a consulta nativa ainda não respondeu" (o app é só desktop —
+            // não existe mais o fallback que agregava `table.rows` no navegador).
             return (
-          <div className="w-full h-full overflow-auto text-xs">
-            <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-700 text-left">
-              <thead className="bg-slate-50 dark:bg-slate-800 sticky top-0">
-                <tr>
-                  {queryResult.rawRows[0] &&
-                    Object.keys(queryResult.rawRows[0]).slice(0, 6).map(col => (
-                      <th
-                        key={col}
-                        aria-sort={ariaSortFor(col)}
-                        onClick={() => applySortPatch(patchForHeaderClick(visual, col))}
-                        title={t.visualCard.sortColumnHint}
-                        className="group/th px-2 py-1 font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 cursor-pointer hover:text-amber-700 dark:hover:text-amber-400 select-none"
-                      >
-                        <span className="inline-flex items-center gap-1">
-                          {col}
-                          {renderSortArrow(col)}
-                        </span>
-                      </th>
-                    ))}
-                  <th className="px-1.5 py-1 font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 w-12 text-center">Drill</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
-                {queryResult.rawRows.slice(0, 20).map((row, i) => {
-                  const firstCol = Object.keys(row)[0] || 'Categoria';
-                  const firstVal = row[firstCol];
-                  const tableFormats = activeFormats(visual);
-                  return (
-                    <tr key={i} className="hover:bg-amber-50/50 dark:hover:bg-slate-800/60 group/row">
-                      {Object.keys(row).slice(0, 6).map(col => {
-                        const colVal = row[col];
-                        const colVisible = queryResult.rawRows.map(r => Number(r[col])).filter(n => Number.isFinite(n));
-                        const cellFormat = getFieldFormat(tableFormats, col, colVal, colVisible, resolverFromRows(queryResult.rawRows, row));
-                        return (
-                          <FormattedCell
-                            key={col}
-                            format={cellFormat}
-                            onClick={() => {
-                              const val = row[col];
-                              if (val !== undefined && val !== null) {
-                                setCrossFilter(visual.dataConfig.tableId, col, val);
-                                setDrillPop({ field: col, value: val });
-                              }
-                            }}
-                            onMouseEnter={(e) => onCellMouseEnter(e, row[col], undefined, col)}
-                            onMouseLeave={onCellMouseLeave}
-                            className="px-2 py-1 text-slate-600 dark:text-slate-300 truncate max-w-[120px] cursor-pointer hover:text-amber-800 dark:hover:text-amber-400 hover:font-semibold"
-                            title={`Filtrar ou detalhar por ${col}: ${row[col]}`}
-                          >
-                            {typeof row[col] === 'number' && isCurrencyField(col)
-                              ? formatCurrency(row[col])
-                              : String(row[col] ?? '')}
-                          </FormattedCell>
-                        );
-                      })}
-                      <td className="px-1 py-0.5 text-center">
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const primaryCol = visual.dataConfig.xAxisField || firstCol;
-                            const primaryVal = row[primaryCol] !== undefined ? row[primaryCol] : firstVal;
-                            setDrillPop({ field: primaryCol, value: primaryVal });
-                          }}
-                          className="p-1 text-slate-400 hover:text-amber-700 dark:hover:text-amber-400 hover:bg-amber-100 dark:hover:bg-slate-800 rounded transition-colors"
-                          title="Fazer Drill-Through nesta linha"
-                        >
-                          <Target className="w-3 h-3" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+              <div className="w-full h-full flex items-center justify-center text-slate-400 dark:text-slate-500 text-xs">
+                Carregando…
+              </div>
             );
           })()
         ) : (

@@ -298,6 +298,7 @@ fn execute_single_value(
                 query_time_ms: elapsed_ms(t0),
                 engine: "duckdb".to_string(),
                 category_keys: Vec::new(),
+                legend_keys: Vec::new(),
                 matrix: None,
             });
         }
@@ -346,6 +347,7 @@ fn execute_single_value(
         query_time_ms: elapsed_ms(t0),
         engine: "duckdb".to_string(),
         category_keys: Vec::new(),
+        legend_keys: Vec::new(),
         matrix: None,
     })
 }
@@ -416,6 +418,7 @@ fn execute_grouped(
         .map_err(|e| format!("erro ao executar pushdown agrupado: {} | SQL: {}", e, sql))?;
 
     let mut categories: Vec<String> = Vec::new();
+    let mut category_keys: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut grid: Vec<Vec<Option<f64>>> = Vec::new();
     while let Some(row) = rows_cursor
         .next()
@@ -424,14 +427,18 @@ fn execute_grouped(
         let cat_vref = row
             .get_ref(0)
             .map_err(|e| format!("erro lendo categoria do pushdown: {}", e))?;
-        let label = match cat_vref {
-            duckdb::types::ValueRef::Null => "Sem dados".to_string(),
+        // Typed key next to the label, same as the DAX path
+        // (`collect_sorted_entries`: `DaxValue::to_json()`, `null` = BLANK),
+        // so the frontend never has to guess the blank member from the text.
+        let (label, key) = match cat_vref {
+            duckdb::types::ValueRef::Null => ("Sem dados".to_string(), serde_json::Value::Null),
             other => {
-                let disp = super::duckdb_load::value_ref_to_dax(other, cat_ct).as_display_string();
+                let v = super::duckdb_load::value_ref_to_dax(other, cat_ct);
+                let disp = v.as_display_string();
                 if disp.is_empty() {
-                    "Sem dados".to_string()
+                    ("Sem dados".to_string(), v.to_json())
                 } else {
-                    disp
+                    (disp, v.to_json())
                 }
             }
         };
@@ -444,6 +451,7 @@ fn execute_grouped(
         }
         if vals.iter().any(Option::is_some) {
             categories.push(label);
+            category_keys.push(vec![key]);
             grid.push(vals);
         }
     }
@@ -463,7 +471,8 @@ fn execute_grouped(
         summary_value: None,
         query_time_ms: elapsed_ms(t0),
         engine: "duckdb".to_string(),
-        category_keys: Vec::new(),
+        category_keys,
+        legend_keys: Vec::new(),
         matrix: None,
     })
 }

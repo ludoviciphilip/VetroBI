@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Junta tests/dax-corpus/.report-{ts,rust}.json em docs/DAX_CONFORMANCE.md.
-// Uso: rode os dois harnesses e depois `node scripts/dax-conformance-report.mjs`.
+// Converte tests/dax-corpus/.report-rust.json em docs/DAX_CONFORMANCE.md.
+// Uso: rode o harness Rust e depois `node scripts/dax-conformance-report.mjs`.
+// v0.12 Rodada 2 (passo final): só o motor Rust — saiu o harness/coluna TS.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,19 +15,15 @@ const load = engine => {
   return JSON.parse(fs.readFileSync(p, 'utf8'));
 };
 
-const ts = load('ts');
 const rust = load('rust');
-const byId = engine => new Map(engine.results.map(r => [r.id, r]));
-const tsMap = byId(ts);
-const rustMap = byId(rust);
-const ids = [...new Set([...tsMap.keys(), ...rustMap.keys()])].sort();
+const rustMap = new Map(rust.results.map(r => [r.id, r]));
+const ids = [...rustMap.keys()].sort();
 
 const cats = new Map();
 for (const id of ids) {
-  const cat = (tsMap.get(id) ?? rustMap.get(id)).category;
-  const c = cats.get(cat) ?? { total: 0, ts: 0, rust: 0 };
+  const cat = rustMap.get(id).category;
+  const c = cats.get(cat) ?? { total: 0, rust: 0 };
   c.total += 1;
-  if (tsMap.get(id)?.pass) c.ts += 1;
   if (rustMap.get(id)?.pass) c.rust += 1;
   cats.set(cat, c);
 }
@@ -37,25 +34,27 @@ const lines = [];
 lines.push('# Conformidade DAX medida (corpus)');
 lines.push('');
 lines.push('> Gerado por `scripts/dax-conformance-report.mjs` a partir de `tests/dax-corpus/`. Não edite à mão.');
-lines.push('> Cada caso tem resultado esperado conferido de forma independente dos motores.');
+lines.push('> Cada caso tem resultado esperado conferido de forma independente do motor.');
+lines.push('> Até a v0.11 havia também um motor TypeScript (legado) rodando os mesmos');
+lines.push('> casos para comparação; saiu na v0.12 Rodada 2 — o motor único agora é o Rust.');
 lines.push('');
-lines.push(`**Casos:** ${ids.length} · **Rust (principal):** ${rust.passing}/${rust.total} (${pct(rust.passing, rust.total)}) · **TypeScript (legado):** ${ts.passing}/${ts.total} (${pct(ts.passing, ts.total)})`);
+lines.push(`**Casos:** ${ids.length} · **Rust:** ${rust.passing}/${rust.total} (${pct(rust.passing, rust.total)})`);
 lines.push('');
-lines.push('| Categoria | Casos | Rust | TS |');
-lines.push('| :--- | ---: | ---: | ---: |');
+lines.push('| Categoria | Casos | Rust |');
+lines.push('| :--- | ---: | ---: |');
 for (const [cat, c] of [...cats.entries()].sort()) {
-  lines.push(`| ${cat} | ${c.total} | ${c.rust} (${pct(c.rust, c.total)}) | ${c.ts} (${pct(c.ts, c.total)}) |`);
+  lines.push(`| ${cat} | ${c.total} | ${c.rust} (${pct(c.rust, c.total)}) |`);
 }
 lines.push('');
-const failing = ids.filter(id => !rustMap.get(id)?.pass || !tsMap.get(id)?.pass);
+const failing = ids.filter(id => !rustMap.get(id)?.pass);
 lines.push(`## Casos com falha (${failing.length})`);
 lines.push('');
 if (failing.length) {
-  lines.push('| Caso | Rust | TS |');
-  lines.push('| :--- | :--- | :--- |');
+  lines.push('| Caso | Rust |');
+  lines.push('| :--- | :--- |');
   for (const id of failing) {
     const cell = r => (!r ? '—' : r.pass ? '✅' : `❌ ${r.error ? `erro: ${String(r.error).slice(0, 60)}` : fmt(r.actual)}`);
-    lines.push(`| \`${id}\` | ${cell(rustMap.get(id))} | ${cell(tsMap.get(id))} |`);
+    lines.push(`| \`${id}\` | ${cell(rustMap.get(id))} |`);
   }
 } else {
   lines.push('Nenhuma. 🎉');
@@ -70,4 +69,4 @@ fs.writeFileSync(
   path.join(root, 'src/data/daxConformance.json'),
   JSON.stringify({ engine: 'rust', passing: rust.passing, total: rust.total }, null, 2) + '\n'
 );
-console.log(`Escrito ${path.relative(root, out)} — Rust ${rust.passing}/${rust.total}, TS ${ts.passing}/${ts.total}`);
+console.log(`Escrito ${path.relative(root, out)} — Rust ${rust.passing}/${rust.total}`);

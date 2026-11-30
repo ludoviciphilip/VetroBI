@@ -14,10 +14,9 @@ import {
   X,
 } from 'lucide-react';
 import { Table, Measure, Column } from '../../types/bi';
-import { FUNCTION_REGISTRY, getAllFunctionNames, POWER_BI_FUNCTIONS, FunctionDoc } from '../../engine/expr/registry';
-import { validateDax, DaxValidationResult } from '../../engine/expr/validator';
-import { PowerBiColumnEngine } from '../../engine/powerBiColumnEngine';
-import { UdfManager } from '../../engine/model/udfManager';
+import { DAX_FUNCTIONS_LIST } from '../../lib/daxFunctionCatalog';
+import { UnifiedDaxValidationResult } from '../../bridge/nativeDax';
+import { UdfManager } from '../../lib/model/udfManager';
 
 export interface FormulaEditorProps {
   value: string;
@@ -30,6 +29,16 @@ export interface FormulaEditorProps {
   placeholder?: string;
   rows?: number;
   minHeight?: string;
+  /**
+   * v0.12 Rodada 2, Frente D1: the caller's own Rust-backed validation
+   * result (e.g. `validateDaxFormula()` from `src/bridge/nativeDax.ts`).
+   * When provided, FormulaEditor shows THIS result instead of computing
+   * its own -- so a host modal (CustomMeasureModal) and this editor's
+   * status bar always agree, both sourced from the SAME `dax_validate`
+   * call (no more TS-vs-Rust disagreement, e.g. "coluna [] não existe"
+   * next to "Sintaxe DAX válida").
+   */
+  externalValidation?: Pick<UnifiedDaxValidationResult, 'isValid' | 'errorMessage' | 'referencedColumns'>;
 }
 
 interface SuggestionItem {
@@ -48,10 +57,10 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
   tables = [],
   measures = [],
   columns = [],
-  sampleRow,
   placeholder = 'Digite a fórmula aqui...',
   rows = 5,
   minHeight = '120px',
+  externalValidation,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [cursorPos, setCursorPos] = useState<number>(0);
@@ -69,8 +78,10 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
     const list: SuggestionItem[] = [];
     const addedFns = new Set<string>();
 
-    // 1. All functions from POWER_BI_FUNCTIONS catalog
-    for (const fn of POWER_BI_FUNCTIONS) {
+    // 1. All functions from the static catalog (replaces the former
+    // POWER_BI_FUNCTIONS + FUNCTION_REGISTRY double loop -- both iterated
+    // the exact same source in the engine, deduped by `addedFns` anyway).
+    for (const fn of DAX_FUNCTIONS_LIST) {
       const up = fn.name.toUpperCase();
       if (!addedFns.has(up)) {
         addedFns.add(up);
@@ -80,25 +91,6 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
         list.push({
           label: fn.name,
           insertText: `${fn.name}(`,
-          kind: 'function',
-          detail: fn.description,
-          syntax: fn.syntax,
-          category: isIter ? 'Iterador' : fn.category,
-        });
-      }
-    }
-
-    // 2. Any additional functions in FUNCTION_REGISTRY
-    for (const [name, fn] of Object.entries(FUNCTION_REGISTRY)) {
-      const up = name.toUpperCase();
-      if (!addedFns.has(up)) {
-        addedFns.add(up);
-        const isIter =
-          up.endsWith('X') ||
-          ['FILTER', 'ADDCOLUMNS', 'SELECTCOLUMNS', 'GENERATE', 'GENERATEALL', 'SUMMARIZE', 'SUMMARIZECOLUMNS', 'GROUPBY'].includes(up);
-        list.push({
-          label: name,
-          insertText: `${name}(`,
           kind: 'function',
           detail: fn.description,
           syntax: fn.syntax,
@@ -179,42 +171,26 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
     return list;
   }, [tables, measures, columns]);
 
-  // Validation
-  const validation: DaxValidationResult = useMemo(() => {
+  // Validation: when the caller supplies its own Rust-backed result
+  // (`externalValidation`), show THAT instead of computing a separate one
+  // here -- see the prop's doc comment. `dialect === 'column'` (Power
+  // Query custom-column row evaluation) has no live caller today (only
+  // 'dax' is ever passed in); it previously ran through the TS-only
+  // `PowerBiColumnEngine`, which this editor no longer imports. If that
+  // caller comes back, it needs its own Rust-backed row evaluator.
+  const validation = useMemo(() => {
     const trimmed = (value || '').trim();
+    if (externalValidation) {
+      return externalValidation;
+    }
     if (!trimmed) {
-      return {
-        isValid: true,
-        referencedTables: [],
-        referencedColumns: [],
-        referencedMeasures: [],
-      };
+      return { isValid: true, referencedColumns: [] as string[] };
     }
-
-    if (dialect === 'column') {
-      // In column dialect, test evaluation on sample row or empty row
-      const testRow = sampleRow || {};
-      const res = PowerBiColumnEngine.evaluateRowDetailed(trimmed, testRow, 0, columns);
-      if (res.error) {
-        return {
-          isValid: false,
-          errorMessage: res.error,
-          referencedTables: [],
-          referencedColumns: [],
-          referencedMeasures: [],
-        };
-      }
-      return {
-        isValid: true,
-        referencedTables: [],
-        referencedColumns: [],
-        referencedMeasures: [],
-      };
-    }
-
-    // DAX dialect validation
-    return validateDax(trimmed, tables, measures);
-  }, [value, dialect, tables, measures, columns, sampleRow]);
+    // No externalValidation supplied and no local validator anymore:
+    // treat as "not evaluated" (neither valid nor invalid) rather than
+    // silently claiming a Rust-grade result we never computed.
+    return { isValid: true, referencedColumns: [] as string[] };
+  }, [value, externalValidation]);
 
   // Track cursor position and trigger autocomplete
   const handleKeyUpOrClick = () => {
@@ -371,7 +347,7 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
 
   // Filtered function list for catalog drawer
   const catalogFilteredFns = useMemo(() => {
-    return POWER_BI_FUNCTIONS.filter(fn => {
+    return DAX_FUNCTIONS_LIST.filter(fn => {
       const up = fn.name.toUpperCase();
       const isIter =
         up.endsWith('X') ||
@@ -421,7 +397,7 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
             title="Abrir catálogo completo de funções DAX e iteradores"
           >
             <BookOpen className="w-3.5 h-3.5 text-amber-400" />
-            <span>Catálogo DAX ({POWER_BI_FUNCTIONS.length})</span>
+            <span>Catálogo DAX ({DAX_FUNCTIONS_LIST.length})</span>
           </button>
 
           <button

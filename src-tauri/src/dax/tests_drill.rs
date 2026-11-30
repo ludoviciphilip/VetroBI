@@ -342,7 +342,11 @@ fn plain_field_drill_filter_and_legacy_requests_unchanged() {
     assert_eq!(res.category_keys, vec![vec![json!("Curitiba")], vec![json!("POA")]]);
     assert_eq!(res.series[0].data, vec![Some(2.0), Some(2.0)]);
 
-    // Requisição antiga (sem os campos novos) continua igual e sem chaves/matriz.
+    // Requisição antiga (sem os campos novos) continua igual; agora TAMBÉM
+    // ganha `categoryKeys` tipada (v0.12 blank-protocol: o caminho de
+    // agrupamento simples passou a expor a chave, não só `category_levels`/
+    // `matrix_rows`) — sem bucket de branco aqui (nenhuma linha órfã/BLANK
+    // neste modelo), então as chaves são os próprios valores da categoria.
     let legacy: NativeVisualQueryRequest = serde_json::from_value(json!({
         "visualId": "x", "visualType": "column", "tableId": "fVendas",
         "xAxisField": "Regiao", "legendField": null, "yAxisFields": ["Valor"], "aggregation": "SUM", "filters": []
@@ -351,11 +355,11 @@ fn plain_field_drill_filter_and_legacy_requests_unchanged() {
     let res = execute_visual_query(&model, &legacy).unwrap();
     assert_eq!(res.categories, vec!["Norte", "Sul"]);
     assert_eq!(res.series[0].data, vec![Some(130.0), Some(150.0)]);
-    assert!(res.category_keys.is_empty());
+    assert_eq!(res.category_keys, vec![vec![json!("Norte")], vec![json!("Sul")]]);
     assert!(res.matrix.is_none());
     let js = serde_json::to_value(&res).unwrap();
     assert!(js.get("matrix").is_none());
-    assert!(js.get("categoryKeys").is_none());
+    assert!(js.get("categoryKeys").is_some());
 }
 
 #[test]

@@ -1,5 +1,5 @@
 import { VisualDataConfig, VisualType } from '../../../types/bi';
-import { DRILLABLE_VISUAL_TYPES } from '../../../engine/drill';
+import { DRILLABLE_VISUAL_TYPES } from '../../../lib/drill';
 
 /**
  * v0.10 Frente G: na importação PBIR, várias projeções em Category (gráficos) ou

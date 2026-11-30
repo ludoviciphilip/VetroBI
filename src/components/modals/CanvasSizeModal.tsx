@@ -18,7 +18,7 @@ import {
   DEFAULT_CANVAS_HEIGHT,
   getEffectiveCanvasSize,
   CanvasPresetItem,
-} from '../../engine/shared/canvasPresets';
+} from '../../lib/canvasPresets';
 import { CanvasSizeConfig, CanvasSizePreset } from '../../types/bi';
 import { useTranslation } from '../../i18n';
 

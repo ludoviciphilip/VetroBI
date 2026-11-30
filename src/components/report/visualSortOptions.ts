@@ -1,5 +1,5 @@
 import { Visual, VisualDataConfig } from '../../types/bi';
-import { fieldMatches } from '../../engine/visualSort';
+import { fieldMatches } from '../../lib/visualSort';
 import type { SortableField } from './VisualSortMenu';
 
 /** Visual types that expose "Classificar por" (fields + direction). */

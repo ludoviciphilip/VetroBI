@@ -15,9 +15,10 @@ import {
 } from 'lucide-react';
 import { useBiStore } from '../../store/useBiStore';
 import { Relationship, Table } from '../../types/bi';
+import { classifyTableRole, suggestCardinality } from '../../lib/relationshipRules';
 
 export const ModelView: React.FC = () => {
-  const { tables, relationships, addRelationship, deleteRelationship } = useBiStore();
+  const { tables, relationships, addRelationship, deleteRelationship, activateRelationship } = useBiStore();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const diagramRef = React.useRef<HTMLDivElement>(null);
   const [isPanning, setIsPanning] = useState(false);
@@ -66,9 +67,26 @@ export const ModelView: React.FC = () => {
   const [toColumn, setToColumn] = useState('');
   const [cardinality, setCardinality] = useState<'1:N' | 'N:1' | '1:1' | 'N:N'>('N:1');
   const [crossFilterDirection, setCrossFilterDirection] = useState<'single' | 'both'>('single');
+  const [cardinalityReason, setCardinalityReason] = useState<string>('');
+  const [cardinalityTouched, setCardinalityTouched] = useState(false);
 
   const selectedFromTableObj = tables.find(t => t.id === fromTable || t.name === fromTable) || tables[0];
   const selectedToTableObj = tables.find(t => t.id === toTable || t.name === toTable) || tables[1] || tables[0];
+
+  // Bug #3c (v0.12-D): sugere a cardinalidade automaticamente pela
+  // unicidade dos dados (a coluna sem duplicados é o lado "1"), como o
+  // Power BI faz ao criar o relacionamento. Só reaplica enquanto o
+  // usuário não tiver escolhido a cardinalidade manualmente no modal.
+  React.useEffect(() => {
+    if (cardinalityTouched) return;
+    if (!selectedFromTableObj || !selectedToTableObj || !fromColumn || !toColumn) return;
+    const suggestion = suggestCardinality(selectedFromTableObj, fromColumn, selectedToTableObj, toColumn);
+    if (suggestion.reason) {
+      setCardinality(suggestion.cardinality);
+    }
+    setCardinalityReason(suggestion.reason);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedFromTableObj?.id, selectedToTableObj?.id, fromColumn, toColumn, cardinalityTouched]);
 
   const handleOpenModal = () => {
     // Smart default: pick a fact table (or last imported table) and a dimension table
@@ -94,6 +112,8 @@ export const ModelView: React.FC = () => {
     }
 
     setIsModalOpen(true);
+    setCardinalityTouched(false);
+    setCardinalityReason('');
   };
 
   const handleFromTableChange = (newTblId: string) => {
@@ -352,7 +372,8 @@ export const ModelView: React.FC = () => {
         }`}
       >
         {tables.map(table => {
-          const isFact = !table.isDim && !table.isCalendar;
+          const roleBadge = classifyTableRole(table, relationships, tables);
+          const isFact = roleBadge === 'FATO';
           const relatedRels = relationships.filter(
             r => r.fromTable === table.id || r.toTable === table.id || r.fromTable === table.name || r.toTable === table.name
           );
@@ -378,9 +399,11 @@ export const ModelView: React.FC = () => {
                   )}
                   <span className="truncate">{table.name}</span>
                 </div>
-                <span className="text-[10px] uppercase font-semibold px-1.5 py-0.5 rounded bg-black/20">
-                  {isFact ? 'Fato' : table.isCalendar ? 'Calendário' : 'Dimensão'}
-                </span>
+                {roleBadge && (
+                  <span className="text-[10px] uppercase font-semibold px-1.5 py-0.5 rounded bg-black/20">
+                    {roleBadge}
+                  </span>
+                )}
               </div>
 
               {/* Columns List - Clickable for fast linking */}
@@ -436,7 +459,12 @@ export const ModelView: React.FC = () => {
           {relationships.map(rel => (
             <div
               key={rel.id}
-              className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shadow-2xs"
+              className={`p-2.5 rounded-lg border bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shadow-2xs ${
+                rel.isActive
+                  ? 'border-slate-200 dark:border-slate-800'
+                  : 'border-dashed border-slate-300 dark:border-slate-700 opacity-70'
+              }`}
+              title={rel.isActive ? undefined : 'Relacionamento INATIVO — use USERELATIONSHIP() no DAX ou clique em "Ativar"'}
             >
               <div className="flex flex-col gap-0.5">
                 <div className="font-bold text-slate-900 dark:text-slate-100 text-[11px] flex items-center gap-1.5">
@@ -446,11 +474,19 @@ export const ModelView: React.FC = () => {
                   {rel.crossFilterDirection === 'both' ? (
                     <ArrowLeftRight className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                   ) : (
-                    <ArrowRight className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <ArrowRight
+                      className={`w-3.5 h-3.5 shrink-0 ${rel.isActive ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-600'}`}
+                      style={rel.isActive ? undefined : { strokeDasharray: '3 2' }}
+                    />
                   )}
                   <span className="bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700">
                     {rel.toTable}[{rel.toColumn}]
                   </span>
+                  {!rel.isActive && (
+                    <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                      Inativo
+                    </span>
+                  )}
                 </div>
                 <div className="text-[10px] text-slate-500 dark:text-slate-400">
                   Cardinalidade: <span className="font-semibold text-slate-700 dark:text-slate-200">{rel.cardinality}</span> • Direção:{' '}
@@ -459,13 +495,24 @@ export const ModelView: React.FC = () => {
                   </span>
                 </div>
               </div>
-              <button
-                onClick={() => deleteRelationship(rel.id)}
-                className="p-1.5 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
-                title="Excluir relacionamento"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-1">
+                {!rel.isActive && (
+                  <button
+                    onClick={() => activateRelationship(rel.id)}
+                    className="p-1.5 text-slate-400 hover:text-emerald-600 rounded hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors"
+                    title="Ativar este relacionamento (desativa o outro ativo do mesmo par de tabelas)"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  onClick={() => deleteRelationship(rel.id)}
+                  className="p-1.5 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                  title="Excluir relacionamento"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           ))}
           {relationships.length === 0 && (
@@ -558,7 +605,10 @@ export const ModelView: React.FC = () => {
                 <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">Cardinalidade</label>
                 <select
                   value={cardinality}
-                  onChange={(e) => setCardinality(e.target.value as any)}
+                  onChange={(e) => {
+                    setCardinalityTouched(true);
+                    setCardinality(e.target.value as any);
+                  }}
                   className="w-full border border-slate-300 dark:border-slate-700 rounded-lg p-2 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100"
                 >
                   <option value="N:1">Muitos para um (N:1)</option>
@@ -566,6 +616,12 @@ export const ModelView: React.FC = () => {
                   <option value="1:1">Um para um (1:1)</option>
                   <option value="N:N">Muitos para muitos (N:N)</option>
                 </select>
+                {cardinalityReason && !cardinalityTouched && (
+                  <p className="text-[10px] text-amber-700 dark:text-amber-400 mt-1 flex items-start gap-1">
+                    <Sparkles className="w-3 h-3 shrink-0 mt-0.5" />
+                    <span>Detectado pelos dados: {cardinalityReason}</span>
+                  </p>
+                )}
               </div>
 
               {/* Cross Filter Direction */}

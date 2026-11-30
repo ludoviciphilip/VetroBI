@@ -102,7 +102,7 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
 
 ## `v0.11.0` — Escalabilidade Real (1M–10M+ linhas): Persistência Colunar & SQL Pushdown (Concluído)
 
-> **Diretriz técnica (`Rust-first`):** O motor em TypeScript (`src/engine/`) está congelado como legado e será removido progressivamente; todas as novas funcionalidades são implementadas nativamente em Rust com testes automatizados e casos no corpus DAX.
+> **Diretriz técnica (`Rust-first`):** o motor em TypeScript (`src/engine/`) foi removido na `v0.12.0` — todas as funcionalidades novas são implementadas nativamente em Rust com testes automatizados e casos no corpus DAX.
 
 - [x] Formato de projeto colunar comprimido (cache local DuckDB/Parquet ao lado dos metadados) para abrir milhões de linhas em menos de 1 segundo com baixo consumo de RAM.
 - [x] **Pushdown para DuckDB SQL** em agregações, joins e filtros pesados antes da camada DAX.
@@ -127,12 +127,12 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
 
 > **Diretriz:** limpeza antes de novas funcionalidades. O VetroBI passa a ser **somente desktop**: o modo navegador e o motor TypeScript saem. (Um visualizador web somente leitura de relatórios pode ser avaliado depois da `v1.0`.) Plano detalhado em `docs/V012.md`.
 
-- [ ] **Inventário do que só existe no motor TS** e porte para Rust antes de apagar: grupos de cálculo (`SELECTEDMEASURE`), parâmetros de campo (`NAMEOF`), papéis/RLS (visualizar como papel), `GENERATESERIES` (parâmetros what-if) e o que mais o inventário achar.
-- [ ] **Remover o motor TypeScript** (`src/engine/expr`, `functions`, `dataEngine`, `daxEngine`, `query/planner`, `etlEngine`, `duckdbEngine`; cerca de 30 mil linhas) e o modo navegador. Utilitários que não são motor (`formatter`, `canvasPresets`, `drill`, `visualSort`, `conditionalFormat`, `migrations`, `storage`, `intellisense`, catálogo DAX) vão para `src/lib`; a ponte `nativeDax` vai para `src/bridge`.
-- [ ] **Corpus DAX somente Rust:** o harness TS e a coluna "TypeScript (legado)" de `DAX_CONFORMANCE.md` saem.
+- [x] **Inventário do que só existe no motor TS** e porte para Rust antes de apagar: grupos de cálculo (`SELECTEDMEASURE`), parâmetros de campo (`NAMEOF`), papéis/RLS (visualizar como papel), `GENERATESERIES` (parâmetros what-if) e o que mais o inventário achar.
+- [x] **Remover o motor TypeScript** (`src/engine/expr`, `functions`, `dataEngine`, `daxEngine`, `query/planner`, `etlEngine`, `duckdbEngine`; cerca de 30 mil linhas) e o modo navegador. Utilitários que não são motor (`formatter`, `canvasPresets`, `drill`, `visualSort`, `conditionalFormat`, `migrations`, `storage`, `intellisense`, catálogo DAX) vão para `src/lib`; a ponte `nativeDax` vai para `src/bridge`. `src/engine/` deixou de existir; fora do Tauri o app mostra uma tela "aplicativo desktop" em vez de computar localmente (saiu também o motor ETL de fallback do navegador em `etlClient.ts`).
+- [x] **Corpus DAX somente Rust:** o harness TS e a coluna "TypeScript (legado)" de `DAX_CONFORMANCE.md` saem.
 - [ ] **Dividir arquivos gigantes:** `useBiStore.ts` (3,5 mil linhas) em slices (modelo, relatório, Power Query, UI, histórico); `VisualCard.tsx` (2,5 mil) em um componente por tipo de visual; `query_planner.rs` e `etl/sql.rs` por responsabilidade.
-- [ ] **Paridade de agrupamento com o Power BI:** linhas do fato sem correspondência na dimensão aparecem como "(Em branco)"; agrupamento de texto sem diferenciar maiúsculas ("a" e "A" no mesmo grupo), no motor e no pushdown.
-- [ ] **Power Query:** engrenagem preenchida também em Agrupar, Mesclar Consultas e Coluna de Índice; nomes únicos de etapa e coluna no parser M em Rust (`etl_from_m`), não só no frontend.
+- [x] **Paridade de agrupamento com o Power BI:** linhas do fato sem correspondência na dimensão aparecem como "(Em branco)"; agrupamento de texto sem diferenciar maiúsculas ("a" e "A" no mesmo grupo), no motor e no pushdown.
+- [x] **Power Query:** engrenagem preenchida também em Agrupar, Mesclar Consultas e Coluna de Índice; nomes únicos de etapa e coluna no parser M em Rust (`etl_from_m`), não só no frontend.
 - [ ] **Matriz:** subtotal liga/desliga por nível (linhas e colunas).
 - [ ] **Autocomplete de snippets** ligado ao editor de fórmulas de medida.
 - [ ] **Qualidade:** nova medição de cobertura com meta de **85% das funções** no Rust; zero avisos em `cargo clippy` e `tsc --strict`; `docs/COMPATIBILITY.md` revisado contra o estado real.
@@ -144,6 +144,7 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
 - [ ] **Paleta de comandos (`Ctrl+K`)** para páginas, medidas, tabelas, visuais e ações; **múltiplas janelas**.
 - [ ] **Exportação:** PDF multipágina em alta resolução, PNG por visual, CSV/Excel dos dados (filtrados) de qualquer visual.
 - [ ] **CLI headless:** `vetrobi refresh` e `vetrobi export` para automação via cron/servidor.
+- [ ] **UDFs (funções DAX definidas pelo usuário, `DEFINE FUNCTION`) no motor Rust:** hoje a biblioteca de UDFs só cria, importa e exporta a definição — chamar uma UDF dentro de uma medida dá erro.
 
 ---
 

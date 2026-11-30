@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useBiStore } from '../../store/useBiStore';
 import { Filter, Table } from '../../types/bi';
 import { useTranslation } from '../../i18n';
-import { buildSortByLookup, sortValueList, ValueListSortMode } from '../../engine/visualSort';
+import { buildSortByLookup, sortValueList, ValueListSortMode } from '../../lib/visualSort';
 import { useUiPrefs } from '../../store/useUiPrefs';
 import { CollapsedPaneStrip, PaneCollapseButton } from './PaneCollapseShell';
 import { describeSlicerDateFilter } from '../report/slicer';

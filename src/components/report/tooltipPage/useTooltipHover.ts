@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Filter as BiFilter } from '../../../types/bi';
-import type { DrillFilterSpec } from '../../../engine/drill';
+import type { DrillFilterSpec } from '../../../lib/drill';
 import { HoverDebouncer } from './hoverDebouncer';
 
 export interface TooltipHoverState {

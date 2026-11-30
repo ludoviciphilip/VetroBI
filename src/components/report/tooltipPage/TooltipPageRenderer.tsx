@@ -1,9 +1,9 @@
 import React from 'react';
 import { Filter as BiFilter, Page } from '../../../types/bi';
-import type { DrillFilterSpec } from '../../../engine/drill';
+import type { DrillFilterSpec } from '../../../lib/drill';
 import { VisualCard } from '../VisualCard';
 import { ErrorBoundary } from '../../shared/ErrorBoundary';
-import { getEffectiveCanvasSize } from '../../../engine/shared/canvasPresets';
+import { getEffectiveCanvasSize } from '../../../lib/canvasPresets';
 
 interface TooltipPageRendererProps {
   page: Page;

@@ -1,6 +1,6 @@
 import React from 'react';
 import { CanvasSizeConfig, Page } from '../../../types/bi';
-import { CANVAS_PRESETS } from '../../../engine/shared/canvasPresets';
+import { CANVAS_PRESETS } from '../../../lib/canvasPresets';
 import { useTranslation } from '../../../i18n';
 
 interface PageTooltipSettingsProps {

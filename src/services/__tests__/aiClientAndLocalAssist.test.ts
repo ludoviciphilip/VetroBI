@@ -8,7 +8,7 @@ import {
   STORAGE_KEY,
 } from '../aiConfig';
 import { Table, Measure } from '../../types/bi';
-import { ProjectState } from '../../engine/storage';
+import { ProjectState } from '../../lib/storage';
 
 const mockTables: Table[] = [
   {

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import ReactECharts from 'echarts-for-react';
 import {
   Search,
@@ -13,11 +13,9 @@ import {
   Table as TableIcon,
   CheckCircle,
   Sparkles,
-  AlertTriangle,
 } from 'lucide-react';
 import { useBiStore } from '../../store/useBiStore';
-import { globalDataEngine, formatCurrency } from '../../engine/dataEngine';
-import { globalDuckDb } from '../../engine/duckdbEngine';
+import { formatCurrency } from '../../lib/formatter';
 
 export const MetabaseQuestionView: React.FC = () => {
   const { tables, addVisual, setActiveView, setAiModalOpen, executeDuckDbQuery, isDarkMode } = useBiStore();
@@ -41,20 +39,33 @@ export const MetabaseQuestionView: React.FC = () => {
 
   const currentTableObj = tables.find(t => t.name === selectedTable) || tables[0];
 
-  // Execute Guided Query dynamically
-  const guidedResults = useMemo(() => {
-    try {
-      const sql =
-        summaryFunc === 'COUNT'
-          ? `SELECT ${groupByCol} AS Dimensao, COUNT(*) AS Valor FROM ${selectedTable} GROUP BY ${groupByCol} ORDER BY Valor DESC LIMIT ${limit};`
-          : `SELECT ${groupByCol} AS Dimensao, ${summaryFunc}(${summaryCol}) AS Valor FROM ${selectedTable} GROUP BY ${groupByCol} ORDER BY Valor DESC LIMIT ${limit};`;
-      return globalDataEngine.executeSql(sql);
-    } catch (err) {
-      return [];
+  // Execute Guided Query dynamically via o SQL somente-leitura do Rust
+  // (query_duckdb / state.db, o mesmo DuckDB que guarda as tabelas do
+  // modelo) — v0.12 Rodada 2 Frente D2: nada de globalDataEngine.executeSql.
+  const [guidedResults, setGuidedResults] = useState<any[]>([]);
+  useEffect(() => {
+    if (!selectedTable) {
+      setGuidedResults([]);
+      return;
     }
-  }, [selectedTable, summaryFunc, summaryCol, groupByCol, limit]);
+    const sql =
+      summaryFunc === 'COUNT'
+        ? `SELECT ${groupByCol} AS Dimensao, COUNT(*) AS Valor FROM ${selectedTable} GROUP BY ${groupByCol} ORDER BY Valor DESC LIMIT ${limit};`
+        : `SELECT ${groupByCol} AS Dimensao, ${summaryFunc}(${summaryCol}) AS Valor FROM ${selectedTable} GROUP BY ${groupByCol} ORDER BY Valor DESC LIMIT ${limit};`;
+    let cancelled = false;
+    executeDuckDbQuery(sql)
+      .then(rows => {
+        if (!cancelled) setGuidedResults(rows || []);
+      })
+      .catch(() => {
+        if (!cancelled) setGuidedResults([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTable, summaryFunc, summaryCol, groupByCol, limit, executeDuckDbQuery]);
 
-  // Handle SQL Execution via DuckDB-WASM engine
+  // Handle SQL Execution via o DuckDB nativo (Rust)
   const handleRunSql = async () => {
     setSqlError(null);
     const start = performance.now();
@@ -347,17 +358,10 @@ export const MetabaseQuestionView: React.FC = () => {
               <div className="flex items-center gap-2 font-bold text-slate-800 dark:text-slate-100">
                 <Code className="w-4 h-4 text-amber-500" />
                 <span>Editor SQL Analítico</span>
-                {globalDuckDb.getEngineType() === 'duckdb-native' ? (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 flex items-center gap-1">
-                    <CheckCircle className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                    DuckDB Nativo (Rust)
-                  </span>
-                ) : (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 flex items-center gap-1">
-                    <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400" />
-                    Modo Memória (abra via Tauri para DuckDB Nativo)
-                  </span>
-                )}
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 flex items-center gap-1">
+                  <CheckCircle className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                  DuckDB (nativo)
+                </span>
               </div>
               <button
                 onClick={handleRunSql}
@@ -367,15 +371,6 @@ export const MetabaseQuestionView: React.FC = () => {
                 <span>Executar SQL</span>
               </button>
             </div>
-
-            {globalDuckDb.getEngineType() !== 'duckdb-native' && (
-              <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-200 text-[11px] flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                <span>
-                  <strong>Aviso:</strong> Motor DuckDB nativo ativo somente no app desktop Tauri. Fora do Tauri apenas consultas simples em memória são suportadas.
-                </span>
-              </div>
-            )}
 
             <textarea
               value={sqlQuery}
