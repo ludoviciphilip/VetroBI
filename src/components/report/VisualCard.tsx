@@ -56,6 +56,7 @@ import { useVisualDrill } from './drill';
 import { toNativeFilters } from './drill/engineQuery';
 import type { DrillFilterSpec } from '../../lib/drill';
 import { buildEChartsOption } from './visuals/chartOptions/buildEChartsOption';
+import { useCrossFilter } from './useCrossFilter';
 
 export interface SnapGuide {
   orientation: 'v' | 'h';
@@ -794,30 +795,13 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
   }, [drillPop, activePageId]);
 
   // Handle cross-filtering & drill-through prompt when user clicks on a chart data point
-  const onChartClick = useCallback((params: any) => {
-    if (!params) return;
-    if (drill.handlePointClick(params)) return;
-    const catName = params.name || params.data?.name;
-    // v0.12 blank-protocol: decide "em branco" pela CHAVE TIPADA
-    // (`categoryKeys[dataIndex]`, `null` = membro em branco), nunca pelo
-    // TEXTO do rótulo — uma categoria real chamada "Sem dados" tem uma
-    // chave própria (ela mesma), não `null`, e filtra normalmente. Sem
-    // chave disponível (resposta antiga/caminho sem chave), cai no texto
-    // bruto (`catName`), NUNCA tratado como em branco.
-    const catKey: unknown = Array.isArray(params.dataIndex)
-      ? undefined
-      : (queryResult as { categoryKeys?: unknown[][] }).categoryKeys?.[params.dataIndex]?.[0];
-    const placeholderCandidate = catKey === undefined ? catName : undefined;
-    if (placeholderCandidate === NO_DATA_PLACEHOLDER) return;
-    if (catName && visual.dataConfig.xAxisField) {
-      const filterValue = catKey !== undefined ? filterValueForKey(catName, catKey) : filterValueForCategoryLabel(catName);
-      setCrossFilter(visual.dataConfig.tableId, visual.dataConfig.xAxisField, filterValue);
-      setDrillPop({
-        field: visual.dataConfig.xAxisField,
-        value: filterValue,
-      });
-    }
-  }, [visual.dataConfig.tableId, visual.dataConfig.xAxisField, setCrossFilter, drill.handlePointClick, queryResult]);
+  const { onChartClick } = useCrossFilter({
+    visual,
+    queryResult,
+    setCrossFilter,
+    handleDrillPointClick: drill.handlePointClick,
+    onDrillPopoverRequest: (field, value) => setDrillPop({ field, value }),
+  });
 
   // Report Page Tooltip (v0.10 Rodada 2, frente F): resolve a página de dica
   // (Padrão/Página do relatório/Automático) e, no hover, abre um popover com
