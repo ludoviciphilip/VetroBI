@@ -72,7 +72,9 @@ const DOT_SUFFIX = /^(.*)\.(\d+)$/;
 export function undoFalseColumnDedupeSuffix(query: EtlQuery): EtlQuery {
   if (!query || !Array.isArray(query.steps) || query.steps.length === 0) return query;
 
-  const stepNames = query.steps.map(s => s.name.toLowerCase());
+  // Etapas antigas ou de teste podem não ter `name`: a migração nunca pode
+  // derrubar o carregamento ou a exportação do projeto por causa disso.
+  const stepNames = query.steps.map(s => String(s?.name ?? '').toLowerCase());
   const hasStepNameCollision = new Set(stepNames).size !== stepNames.length;
   if (hasStepNameCollision) return query; // colisão real possível: não dá para saber com segurança, não mexe.
 
