@@ -2239,7 +2239,8 @@ mod tests {
         assert_eq!(v.matrix_row_subtotals_per_level, vec![true, false]);
         assert_eq!(v.matrix_row_subtotals_position.as_deref(), Some("Top"));
         assert_eq!(v.matrix_subtotal_label.as_deref(), Some("Subtotal"));
-        assert_eq!(v.matrix_row_totals, Some(true));
+        // Grand total left on is not written, so it reads back as unset (= on).
+        assert_eq!(v.matrix_row_totals, None);
         assert_eq!(v.matrix_column_totals, Some(false));
     }
 }
