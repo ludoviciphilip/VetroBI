@@ -66,6 +66,40 @@
         [11, "2025-03-01", 2, 2, 2, 24, 2],
         [12, "2025-03-31", 4, 3, 1, 150, null]
       ]
+    },
+    {
+      "name": "Time Intelligence",
+      "columns": [{ "name": "Name", "type": "text" }],
+      "rows": [["Atual"], ["YTD"], ["PY"], ["YoY%"]],
+      "calculationGroup": {
+        "precedence": 10,
+        "items": [
+          { "name": "Atual", "expression": "SELECTEDMEASURE()", "ordinal": 0 },
+          { "name": "YTD", "expression": "CALCULATE(SELECTEDMEASURE(), DATESYTD(d_Calendario[Data]))", "ordinal": 1 },
+          { "name": "PY", "expression": "CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR(d_Calendario[Data]))", "ordinal": 2 },
+          {
+            "name": "YoY%",
+            "expression": "VAR Cur = SELECTEDMEASURE() VAR Py = CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR(d_Calendario[Data])) RETURN DIVIDE(Cur - Py, Py)",
+            "ordinal": 3
+          }
+        ]
+      }
+    },
+    {
+      "name": "Scenario",
+      "columns": [{ "name": "Name", "type": "text" }],
+      "rows": [["Meta"], ["Fator"]],
+      "calculationGroup": {
+        "precedence": 20,
+        "items": [
+          { "name": "Meta", "expression": "SELECTEDMEASURE() * 1.1", "ordinal": 0 },
+          {
+            "name": "Fator",
+            "expression": "IF(ISSELECTEDMEASURE([Total Vendas]), SELECTEDMEASURE() * 2, SELECTEDMEASURE() * 3)",
+            "ordinal": 1
+          }
+        ]
+      }
     }
   ],
   "relationships": [
@@ -78,5 +112,10 @@
     { "table": "f_Vendas", "name": "Qtd Total", "formula": "SUM(f_Vendas[Qtd])" },
     { "table": "f_Vendas", "name": "Num Vendas", "formula": "COUNTROWS(f_Vendas)" },
     { "table": "f_Vendas", "name": "Ticket Medio", "formula": "DIVIDE([Total Vendas], [Num Vendas])" }
+  ],
+  "roles": [
+    { "name": "Curitiba", "tablePermissions": [{ "table": "d_Cliente", "filterExpression": "'d_Cliente'[Cidade] = \"Curitiba\"" }] },
+    { "name": "Londrina", "tablePermissions": [{ "table": "d_Cliente", "filterExpression": "'d_Cliente'[Cidade] = \"Londrina\"" }] },
+    { "name": "RegiaoPorUsuario", "tablePermissions": [{ "table": "d_Cliente", "filterExpression": "'d_Cliente'[Cidade] = USERPRINCIPALNAME()" }] }
   ]
 }

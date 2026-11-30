@@ -21,17 +21,15 @@ import {
   Upload,
 } from 'lucide-react';
 import { useBiStore } from '../../store/useBiStore';
-import { DaxEngine } from '../../engine/daxEngine';
-import { globalDataEngine } from '../../engine/dataEngine';
 import { DaxQueryExecutionResult, DaxQueryTab, DaxQueryHistoryItem } from '../../types/bi';
-import { DAX_SNIPPETS, getSignatureHelpAtOffset, getDaxGuideUrl } from '../../engine/shared/intellisense';
-import { buildModelParts, resolveDaxSnippet } from '../../engine/shared/snippetResolver';
+import { DAX_SNIPPETS, getSignatureHelpAtOffset, getDaxGuideUrl } from '../../lib/intellisense';
+import { buildModelParts, resolveDaxSnippet } from '../../lib/snippetResolver';
 import { UdfLibraryModal } from './UdfLibraryModal';
 import { DependencyGraphModal } from './DependencyGraphModal';
 import { DaxAiAssistantModal } from './DaxAiAssistantModal';
 import { DaxImportModal } from './DaxImportModal';
-import { formatNumber, formatValue, getGlobalLocale } from '../../engine/shared/formatter';
-import { daxQueryExecuteNative, isTauriRuntime, NativeDaxQueryResultSet, NativeDaxQueryColumn } from '../../bridge/tauriBridge';
+import { formatNumber, formatValue, getGlobalLocale } from '../../lib/formatter';
+import { daxQueryExecuteNative, NativeDaxQueryResultSet, NativeDaxQueryColumn } from '../../bridge/tauriBridge';
 
 export const DaxQueryView: React.FC = () => {
   const {
@@ -126,28 +124,36 @@ export const DaxQueryView: React.FC = () => {
 
     try {
       let res: DaxQueryExecutionResult;
-      if (isTauriRuntime()) {
-        // v0.11 Frente F: DEFINE/EVALUATE/ORDER BY/START AT executado no
-        // motor DAX nativo em Rust (`dax_query_execute`,
-        // src-tauri/src/dax/query_view/**).
-        const native = await daxQueryExecuteNative(activeTab.query);
-        if (native.error) {
-          setErrorPos({ line: native.error.line, column: native.error.column });
-          res = {
-            success: false,
-            results: [],
-            executionPlan: [
-              { name: 'Motor DAX Nativo (Rust)', durationMs: native.elapsedMs, status: 'error', details: `Linha ${native.error.line}, coluna ${native.error.column}` },
-            ],
-            totalDurationMs: native.elapsedMs,
-            error: native.error.message,
-          };
-        } else {
-          res = {
-            success: true,
-            results: native.resultSets.map((rs: NativeDaxQueryResultSet, idx: number) => ({
-              statementIndex: idx,
-              rowCount: rs.rowCount,
+      // v0.12 Rodada 2 Frente D2: app é só desktop — sem fallback TS fora
+      // do Tauri. DEFINE/EVALUATE/ORDER BY/START AT sempre pelo motor DAX
+      // nativo em Rust (`dax_query_execute`, src-tauri/src/dax/query_view/**).
+      const native = await daxQueryExecuteNative(activeTab.query);
+      if (native.error) {
+        setErrorPos({ line: native.error.line, column: native.error.column });
+        res = {
+          success: false,
+          results: [],
+          executionPlan: [
+            { name: 'Motor DAX Nativo (Rust)', durationMs: native.elapsedMs, status: 'error', details: `Linha ${native.error.line}, coluna ${native.error.column}` },
+          ],
+          totalDurationMs: native.elapsedMs,
+          error: native.error.message,
+        };
+      } else {
+        res = {
+          success: true,
+          results: native.resultSets.map((rs: NativeDaxQueryResultSet, idx: number) => ({
+            statementIndex: idx,
+            rowCount: rs.rowCount,
+            columns: rs.columns.map((c: NativeDaxQueryColumn) => c.name),
+            rows: rs.rows.map((row: any[]) => {
+              const obj: Record<string, any> = {};
+              rs.columns.forEach((c: NativeDaxQueryColumn, i: number) => {
+                obj[c.name] = row[i];
+              });
+              return obj;
+            }),
+            table: {
               columns: rs.columns.map((c: NativeDaxQueryColumn) => c.name),
               rows: rs.rows.map((row: any[]) => {
                 const obj: Record<string, any> = {};
@@ -156,42 +162,27 @@ export const DaxQueryView: React.FC = () => {
                 });
                 return obj;
               }),
-              table: {
-                columns: rs.columns.map((c: NativeDaxQueryColumn) => c.name),
-                rows: rs.rows.map((row: any[]) => {
-                  const obj: Record<string, any> = {};
-                  rs.columns.forEach((c: NativeDaxQueryColumn, i: number) => {
-                    obj[c.name] = row[i];
-                  });
-                  return obj;
-                }),
-                // v0.11 Rodada 2 Frente F: column name -> the model's TMDL
-                // `formatString` (e.g. `dCalendario[Ano]` -> "0"), so the
-                // grid can skip thousands-grouping for an integer year
-                // instead of always falling back to generic `formatNumber`
-                // (see `DaxQueryColumn.format_string` in qexec.rs).
-                columnFormats: rs.columns.reduce((acc: Record<string, string>, c: NativeDaxQueryColumn) => {
-                  if (c.formatString) acc[c.name] = c.formatString;
-                  return acc;
-                }, {}),
-              },
-            })),
-            executionPlan: [
-              {
-                name: 'Motor DAX Nativo (Rust)',
-                durationMs: native.elapsedMs,
-                details: `${native.resultSets.length} EVALUATE, limite de linhas aplicado na UI (ver opts.rowLimit).`,
-                status: 'success',
-              },
-            ],
-            totalDurationMs: native.elapsedMs,
-          };
-        }
-      } else {
-        // Fallback TS: somente modo navegador sem Tauri (sem bridge nativa
-        // para executar `dax_query_execute`).
-        const model = globalDataEngine;
-        res = DaxEngine.executeDaxQuery(activeTab.query, model);
+              // v0.11 Rodada 2 Frente F: column name -> the model's TMDL
+              // `formatString` (e.g. `dCalendario[Ano]` -> "0"), so the
+              // grid can skip thousands-grouping for an integer year
+              // instead of always falling back to generic `formatNumber`
+              // (see `DaxQueryColumn.format_string` in qexec.rs).
+              columnFormats: rs.columns.reduce((acc: Record<string, string>, c: NativeDaxQueryColumn) => {
+                if (c.formatString) acc[c.name] = c.formatString;
+                return acc;
+              }, {}),
+            },
+          })),
+          executionPlan: [
+            {
+              name: 'Motor DAX Nativo (Rust)',
+              durationMs: native.elapsedMs,
+              details: `${native.resultSets.length} EVALUATE, limite de linhas aplicado na UI (ver opts.rowLimit).`,
+              status: 'success',
+            },
+          ],
+          totalDurationMs: native.elapsedMs,
+        };
       }
 
       setQueryResult(res);

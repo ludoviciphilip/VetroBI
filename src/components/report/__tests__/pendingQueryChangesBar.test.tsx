@@ -14,6 +14,24 @@ vi.mock('echarts-for-react', () => ({ default: () => <div data-testid="echarts" 
     disconnect() {}
   };
 
+// v0.12 Rodada 2 (passo final): etlApply agora exige o Tauri de verdade
+// (saiu o motor ETL de fallback do navegador) — mocka igual aos demais
+// testes de store (`applyAllDirtyQueries.test.ts`), simulando o filtro
+// `Categoria == 'A'` que o teste aplica.
+vi.mock('../../../services/etl/etlClient', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../services/etl/etlClient')>();
+  return {
+    ...actual,
+    etlApply: async () => ({
+      tableName: 'Vendas',
+      columns: [{ name: 'Categoria', originalName: 'Categoria', dataType: 'text' }],
+      rows: [{ Categoria: 'A' }],
+      totalRows: 1,
+      truncated: false,
+    }),
+  };
+});
+
 import { useBiStore } from '../../../store/useBiStore';
 import { ReportView } from '../ReportView';
 import { Table } from '../../../types/bi';
@@ -57,5 +75,21 @@ describe('<ReportView /> pending Power Query changes bar', () => {
     fireEvent.click(screen.getByTestId('apply-pending-changes-btn'));
     await waitFor(() => expect(screen.queryByTestId('pending-query-changes-bar')).toBeNull());
     expect(useBiStore.getState().isQueryDirty('t1')).toBe(false);
+  });
+
+  it('shows a visible error and keeps the bar when applying fails (never swallows the error)', async () => {
+    useBiStore.getState().addQueryStep('t1', { id: 's1', name: 'Filtrado', op: 'filterRows', condition: { column: 'Categoria', op: 'eq', value: 'A' } });
+    // Simula applyAllDirtyQueries resolvendo com um erro (etl_apply falhou numa
+    // etapa): o handler do ReportView não pode mais engolir esse retorno.
+    const spy = vi
+      .spyOn(useBiStore.getState(), 'applyAllDirtyQueries')
+      .mockResolvedValue({ applied: [], errors: { tableId: 't1', name: 'Vendas', stepIndex: 0, message: 'Coluna inválida' } });
+    render(<ReportView />);
+    fireEvent.click(screen.getByTestId('apply-pending-changes-btn'));
+    await waitFor(() => expect(screen.getByTestId('apply-pending-changes-error')).toBeTruthy());
+    expect(screen.getByTestId('apply-pending-changes-error').textContent).toMatch(/Vendas.*Coluna inválida/s);
+    // O aviso continua visível: a consulta ainda está suja.
+    expect(screen.getByTestId('pending-query-changes-bar')).toBeTruthy();
+    spy.mockRestore();
   });
 });

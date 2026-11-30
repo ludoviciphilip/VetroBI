@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DataType, Filter, Table, Visual } from '../../../types/bi';
 import { useBiStore } from '../../../store/useBiStore';
-import { globalDataEngine } from '../../../engine/dataEngine';
 import { queryVisualNative } from '../../../bridge/tauriBridge';
 import { useTranslation } from '../../../i18n';
-import { applyVisualSort, fieldMatches, VisualSortSpec } from '../../../engine/visualSort';
+import { applyVisualSort, buildVisualSortSpec, fieldMatches, VisualSortSpec } from '../../../lib/visualSort';
 import {
   COLLAPSED_MATRIX,
   DRILLABLE_VISUAL_TYPES,
@@ -28,13 +27,11 @@ import {
   resolveDrillLevels,
   resolveMatrixColumnLevels,
   resolveMatrixRowLevels,
-} from '../../../engine/drill';
+} from '../../../lib/drill';
 import {
   baseNativeRequest,
   levelsFromNative,
   matrixFromNativeWithColumns,
-  queryLevelsTs,
-  queryMatrixTs,
   toNativeDrillFilters,
   toNativeLevels,
 } from './engineQuery';
@@ -91,8 +88,6 @@ export interface VisualDrill {
 }
 
 export interface VisualDrillOptions {
-  /** O visual usa o motor nativo (Tauri) — mesmo critério do VisualCard. */
-  native: boolean;
   onShowTable: () => void;
   onDrillthrough: (field: string, value: unknown) => void;
   /**
@@ -111,7 +106,8 @@ interface ChartPoint {
 
 export function useVisualDrill(visual: Visual, filters: Filter[], opts: VisualDrillOptions): VisualDrill {
   const tables = useBiStore(s => s.tables);
-  const measuresCount = useBiStore(s => s.measures.length);
+  const measures = useBiStore(s => s.measures);
+  const measuresCount = measures.length;
   const dataVersion = useBiStore(s => s.dataVersion);
   const updateVisual = useBiStore(s => s.updateVisual);
   const setCrossFilter = useBiStore(s => s.setCrossFilter);
@@ -185,8 +181,6 @@ export function useVisualDrill(visual: Visual, filters: Filter[], opts: VisualDr
   const chartQuery = useEngineQuery(
     chartKey,
     queryActive,
-    opts.native,
-    () => queryLevelsTs(globalDataEngine, { visual, filters, levels: groupLv, drillFilters }),
     () =>
       queryVisualNative({
         ...baseNativeRequest(visual, filters),
@@ -198,7 +192,7 @@ export function useVisualDrill(visual: Visual, filters: Filter[], opts: VisualDr
   const sortedChart = useMemo(() => {
     const raw = chartQuery.data;
     if (!queryActive || !raw) return null;
-    const base = globalDataEngine.getVisualSortSpec(visual);
+    const base = buildVisualSortSpec(visual, tables, measures);
     const single = groupLv.length === 1 ? groupLv[0] : null;
     const keepBaseKeys = Boolean(single && !single.datePart && fieldMatches(single.field, dc.xAxisField || ''));
     const spec: VisualSortSpec = {
@@ -213,7 +207,7 @@ export function useVisualDrill(visual: Visual, filters: Filter[], opts: VisualDr
     const sorted = applyVisualSort({ categories: raw.categories, series: raw.series }, spec);
     const keyByLabel = new Map(raw.categories.map((c, i) => [c, raw.categoryKeys[i]]));
     return { ...sorted, keyByLabel };
-  }, [queryActive, chartQuery.data, visual, dc.sortField, dc.sortOrder, dc.limit, dc.xAxisField, dc.yAxisFields, groupLv]);
+  }, [queryActive, chartQuery.data, visual, tables, measures, dc.sortField, dc.sortOrder, dc.limit, dc.xAxisField, dc.yAxisFields, groupLv]);
 
   const canUp = canDrillUp(state);
   const canDown = chartActive && canDrillDown(state, chartLevels);
@@ -325,17 +319,6 @@ export function useVisualDrill(visual: Visual, filters: Filter[], opts: VisualDr
   const matrixQuery = useEngineQuery(
     matrixKey,
     matrixQueryActive,
-    opts.native,
-    () =>
-      queryMatrixTs(globalDataEngine, {
-        visual,
-        filters,
-        levels: matrixLevels,
-        expansion,
-        drillFilters: extraDrillFilters,
-        columnLevels: hasColumnLevels ? matrixColumnLevels : undefined,
-        columnExpansion: hasColumnLevels ? columnExpansion : undefined,
-      }),
     () =>
       queryVisualNative({
         ...baseNativeRequest(visual, filters),

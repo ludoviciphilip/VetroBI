@@ -16,14 +16,12 @@ import {
   DAX_CATALOG_GENERATED,
   DAX_CONFORMANCE_SUMMARY,
   DaxGeneratedItem,
-} from '../../engine/compliance/daxCatalog.generated';
-import { DAX_GUIDE_INDEX_FETCHED_AT } from '../../engine/compliance/daxGuideIndex';
+} from '../../lib/compliance/daxCatalog.generated';
+import { DAX_GUIDE_INDEX_FETCHED_AT } from '../../lib/compliance/daxGuideIndex';
 import { APP_VERSION } from '../../version';
-import { DaxEngine } from '../../engine/daxEngine';
-import { useBiStore } from '../../store/useBiStore';
+import { daxValidateNative } from '../../bridge/tauriBridge';
 
 export const DaxComplianceView: React.FC = () => {
-  const { tables, measures } = useBiStore();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [selectedStatus, setSelectedStatus] = useState<string>('All');
@@ -64,40 +62,39 @@ export const DaxComplianceView: React.FC = () => {
     });
   }, [searchTerm, selectedCategory, selectedStatus]);
 
-  // Live test execution for a single item
-  const runLiveTest = (item: DaxGeneratedItem) => {
+  // Live test execution for a single item (Rust `dax_validate`, context
+  // 'measure': uses the model currently synced to the Rust engine).
+  const runLiveTest = async (item: DaxGeneratedItem) => {
     const start = performance.now();
+    if (item.status === 'not_supported') {
+      setTestResults(prev => ({
+        ...prev,
+        [item.name]: {
+          success: false,
+          durationMs: 0,
+          error: `Função não suportada no motor DAX ${APP_VERSION}.`,
+        },
+      }));
+      return;
+    }
+
     try {
-      if (item.status === 'not_supported') {
-        setTestResults(prev => ({
-          ...prev,
-          [item.name]: {
-            success: false,
-            durationMs: 0,
-            error: `Função não suportada no motor DAX ${APP_VERSION}.`,
-          },
-        }));
-        return;
-      }
-
       const sampleExpr = item.syntax || `${item.name}()`;
-      const val = DaxEngine.validate(sampleExpr, tables, measures);
+      const native = await daxValidateNative(sampleExpr, 'measure');
+      const duration = performance.now() - start;
 
-      if (!val.isValid) {
-        // If it requires arguments or parameters
+      if (!native.ok) {
         setTestResults(prev => ({
           ...prev,
           [item.name]: {
             success: true,
-            durationMs: Math.max(0.1, Math.round((performance.now() - start) * 10) / 10),
-            error: `Reconhecida pelo motor: ${val.errorMessage || 'Requer argumentos válidos no modelo.'}`,
+            durationMs: Math.max(0.1, Math.round(duration * 10) / 10),
+            error: `Reconhecida pelo motor: ${native.diagnostics[0]?.message || 'Requer argumentos válidos no modelo.'}`,
           },
         }));
         return;
       }
 
-      DaxEngine.evaluate(sampleExpr, tables, measures);
-      const duration = performance.now() - start;
       setTestResults(prev => ({
         ...prev,
         [item.name]: { success: true, durationMs: Math.max(0.1, Math.round(duration * 10) / 10) },
@@ -115,36 +112,36 @@ export const DaxComplianceView: React.FC = () => {
     }
   };
 
-  // Run tests across all implemented catalog items
-  const runAllTests = () => {
+  // Run tests across all implemented catalog items (Rust `dax_validate`,
+  // sequential to avoid flooding the Tauri IPC channel with ~480 calls at
+  // once).
+  const runAllTests = async () => {
     setIsRunningAllTests(true);
-    setTimeout(() => {
-      const results: Record<string, { success: boolean; durationMs: number; error?: string }> = {};
-      for (const item of DAX_CATALOG_GENERATED) {
-        if (item.status === 'not_supported') {
-          continue;
-        }
-
-        const start = performance.now();
-        try {
-          const sampleExpr = item.syntax || `${item.name}()`;
-          const val = DaxEngine.validate(sampleExpr, tables, measures);
-          results[item.name] = {
-            success: true,
-            durationMs: Math.max(0.1, Math.round((performance.now() - start) * 10) / 10),
-            error: val.isValid ? undefined : 'Sintaxe registrada',
-          };
-        } catch (err: any) {
-          results[item.name] = {
-            success: false,
-            durationMs: Math.max(0.1, Math.round((performance.now() - start) * 10) / 10),
-            error: err?.message || String(err),
-          };
-        }
+    const results: Record<string, { success: boolean; durationMs: number; error?: string }> = {};
+    for (const item of DAX_CATALOG_GENERATED) {
+      if (item.status === 'not_supported') {
+        continue;
       }
-      setTestResults(results);
-      setIsRunningAllTests(false);
-    }, 50);
+
+      const start = performance.now();
+      try {
+        const sampleExpr = item.syntax || `${item.name}()`;
+        const native = await daxValidateNative(sampleExpr, 'measure');
+        results[item.name] = {
+          success: true,
+          durationMs: Math.max(0.1, Math.round((performance.now() - start) * 10) / 10),
+          error: native.ok ? undefined : 'Sintaxe registrada',
+        };
+      } catch (err: any) {
+        results[item.name] = {
+          success: false,
+          durationMs: Math.max(0.1, Math.round((performance.now() - start) * 10) / 10),
+          error: err?.message || String(err),
+        };
+      }
+    }
+    setTestResults(results);
+    setIsRunningAllTests(false);
   };
 
   const exportReportJson = () => {

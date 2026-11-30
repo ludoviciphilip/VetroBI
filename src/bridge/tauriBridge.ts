@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 
 export interface NativeEngineInfo {
   engine: string;
@@ -78,6 +78,17 @@ export interface PbiTableMeta {
   partitions: PbiPartitionMeta[];
   isCalculated: boolean;
   isHidden: boolean;
+  /** v0.12 Frente A2: TMDL `calculationGroup` block, when this table is a
+   * calculation group dimension (standard Power BI TMDL). */
+  calculationGroup?: {
+    precedence: number;
+    items: {
+      name: string;
+      expression: string;
+      ordinal?: number;
+      formatStringExpression?: string | null;
+    }[];
+  } | null;
 }
 
 export interface PbiRelationshipMeta {
@@ -164,6 +175,15 @@ export interface PbiVisualMeta {
   /** v0.10 Frente H (round-trip de VisualFormatConfig.backgroundColor/borderColor). */
   backgroundColor?: string | null;
   borderColor?: string | null;
+  // --- v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível ---
+  matrixRowSubtotalsEnabled?: boolean | null;
+  matrixColumnSubtotalsEnabled?: boolean | null;
+  matrixRowSubtotalsPerLevel?: boolean[];
+  matrixColumnSubtotalsPerLevel?: boolean[];
+  matrixRowSubtotalsPosition?: string | null;
+  matrixSubtotalLabel?: string | null;
+  matrixRowTotals?: boolean | null;
+  matrixColumnTotals?: boolean | null;
 }
 
 export interface PbiPageMeta {
@@ -180,6 +200,12 @@ export interface PbiPowerQueryScript {
   script: string;
 }
 
+export interface PbiRoleMeta {
+  name: string;
+  modelPermission?: string;
+  tablePermissions: { table: string; filterExpression: string }[];
+}
+
 export interface PbiProjectSummary {
   sourceType: 'pbip' | 'pbix';
   projectName: string;
@@ -190,6 +216,8 @@ export interface PbiProjectSummary {
   powerQueryScripts: PbiPowerQueryScript[];
   loadedTables?: NativeImportedTable[];
   warnings: string[];
+  /** v0.12 Frente A2 (RLS): `definition/roles/*.tmdl` (standard TMDL). */
+  roles?: PbiRoleMeta[];
 }
 
 export interface ExportPbipFilter {
@@ -213,12 +241,21 @@ export interface ExportPbipPayload {
       isCalculated?: boolean;
       expression?: string | null;
     }[];
+    /** v0.12 Frente A2: grupo de cálculo (round-trip com o .pbip real). */
+    calculationGroup?: {
+      precedence: number;
+      items: { name: string; expression: string; ordinal?: number; formatStringExpression?: string }[];
+    } | null;
   }[];
   relationships: {
     fromTable: string;
     fromColumn: string;
     toTable: string;
     toColumn: string;
+    /** Bug #2 (v0.12-D): precisa ir junto, senão o TMDL exportado sempre
+     * vira "N:1" (muitos-para-um) mesmo quando o relacionamento real é
+     * "1:N"/"1:1"/"N:N" — ver `pbip_writer.rs::save_pbip_project`. */
+    cardinality?: string;
     crossFilterDirection: string;
     isActive: boolean;
   }[];
@@ -279,12 +316,23 @@ export interface ExportPbipPayload {
       /** v0.11 Rodada 2 (Frente I): campos das COLUNAS da matriz hierárquica
        * (N níveis). O 1º espelha legendField e não é duplicado na exportação. */
       matrixColumnFields?: string[];
+      // --- v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível ---
+      matrixRowSubtotalsEnabled?: boolean | null;
+      matrixColumnSubtotalsEnabled?: boolean | null;
+      matrixRowSubtotalsPerLevel?: boolean[];
+      matrixColumnSubtotalsPerLevel?: boolean[];
+      matrixRowSubtotalsPosition?: string | null;
+      matrixSubtotalLabel?: string | null;
+      matrixRowTotals?: boolean | null;
+      matrixColumnTotals?: boolean | null;
     }[];
   }[];
   themeName?: string | null;
   themePalette?: string[] | null;
   /** v0.10 Frente H: indicadores (bookmarks), gravados em definition/bookmarks/*.bookmark.json. */
   bookmarks?: ExportPbipBookmark[];
+  /** v0.12 Frente A2 (RLS): papéis, gravados em definition/roles/*.tmdl. */
+  roles?: { name: string; modelPermission?: string; tablePermissions: { table: string; filterExpression: string }[] }[];
 }
 
 /** Achatado de `ConditionalFormat` (src/types/bi.ts) para o que o PBIR
@@ -347,12 +395,29 @@ export interface DaxModelSyncPayload {
      * `dax::DaxTableInput::column_format_strings` / `qexec.rs` on the Rust
      * side. */
     columnFormatStrings?: Record<string, string>;
+    /** v0.12 Frente A2: TMDL `calculationGroup` block (grupo de cálculo),
+     * when this table is a calculation group dimension. See
+     * `dax::DaxCalcGroupInput` on the Rust side. */
+    calculationGroup?: {
+      precedence: number;
+      items: {
+        name: string;
+        expression: string;
+        ordinal?: number;
+        formatStringExpression?: string;
+      }[];
+    };
   }[];
   relationships: {
     fromTable: string;
     fromColumn: string;
     toTable: string;
     toColumn: string;
+    /** Bug #3c (v0.12-D): sem isto, o motor sempre assumia `toTable`
+     * como o lado "1", então um relacionamento real "1:N" (`fromTable` é
+     * o lado 1) propagava filtro ao contrário — ver
+     * `DaxModel::compute_relationship_cardinality_sides` no Rust. */
+    cardinality?: string;
     crossFilterDirection: string;
     isActive: boolean;
   }[];
@@ -563,6 +628,32 @@ export async function syncModelToRust(payload: DaxModelSyncPayload): Promise<num
   return await invoke<number>('sync_model_to_rust', { payload });
 }
 
+/** v0.12 Frente A2 (RLS): role definitions (TMDL `definition/roles/*.tmdl`
+ * or the UI's own editor, `GovernanceView.tsx`). Independent from
+ * `syncModelToRust` so switching "view as role" never resyncs the model. */
+export interface NativeRlsRole {
+  name: string;
+  modelPermission?: string;
+  tablePermissions: { table: string; filterExpression: string }[];
+}
+
+export async function setRlsRoles(roles: NativeRlsRole[]): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>('set_rls_roles', { roles });
+}
+
+/** v0.12 Frente A2 (RLS): "visualizar como papel". `[]` = Admin geral. */
+export async function setActiveRoles(roles: string[]): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>('set_active_roles', { roles });
+}
+
+/** v0.12 Frente A2 (RLS): `USERPRINCIPALNAME()`/`USERNAME()` simulados. */
+export async function setSimulatedUser(user: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>('set_simulated_user', { user });
+}
+
 /** v0.11 Frente C: "Nova tabela" (guia Modelagem). Builds a calculated-table
  * entry on top of `currentPayload` and re-syncs the whole model (there's no
  * dedicated Tauri command -- `sync_model_to_rust` already materializes
@@ -761,6 +852,10 @@ export interface NativeVisualQueryResult {
   engine: 'duckdb' | 'rust-native' | string;
   /** v0.10 Frente G: chave de cada nível por categoria (alinhado com `categories`). */
   categoryKeys?: unknown[][];
+  /** v0.12 (blank-protocol): chave TIPADA de cada série de legenda (alinhado
+   * com `series`); `null` identifica o membro em branco. Vazio quando o
+   * visual não usa `legendField` (série por campo de valor). */
+  legendKeys?: unknown[];
   matrix?: {
     rows: NativeMatrixNodeDto[];
     columnTotals: (number | null)[];
@@ -869,6 +964,25 @@ export async function pickFolderDialog(title = 'Selecionar pasta de destino'): P
     title,
   });
   return typeof selected === 'string' ? selected : null;
+}
+
+/** Diálogo de "Salvar como" nativo do Tauri para a exportação `.insight`
+ * (ver bug #1 do v0.12-D: o antigo `<a download>` falhava em silêncio
+ * dentro do webview). Retorna `null` se o usuário cancelar. */
+export async function pickSaveInsightDialog(defaultFileName: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await saveDialog({
+    title: 'Exportar projeto VetroBI (.insight)',
+    defaultPath: defaultFileName,
+    filters: [{ name: 'Projeto VetroBI', extensions: ['insight'] }],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+/** Grava texto bruto num caminho absoluto via comando Rust `save_text_file`.
+ * Propaga qualquer erro (não silencia) para o chamador mostrar na UI. */
+export async function saveTextFile(path: string, content: string): Promise<string> {
+  return await invoke<string>('save_text_file', { path, content });
 }
 
 export async function pickPowerBiFile(): Promise<string | null> {

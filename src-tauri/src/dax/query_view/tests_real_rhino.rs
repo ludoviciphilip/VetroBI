@@ -61,7 +61,7 @@ fn load_rhino() -> (DaxModel, DuckDbStore) {
             .find(|tm| tm.name.eq_ignore_ascii_case(&lt.table_name))
             .map(|tm| tm.columns.iter().filter_map(|c| c.format_string.as_ref().map(|fs| (c.name.clone(), fs.clone()))).collect())
             .unwrap_or_default();
-        tables.push(DaxTableInput {
+        tables.push(DaxTableInput { calculation_group: None, 
             name: lt.table_name.clone(),
             columns: vec![],
             rows: vec![],
@@ -80,8 +80,7 @@ fn load_rhino() -> (DaxModel, DuckDbStore) {
             to_table: r.to_table.clone(),
             to_column: r.to_column.clone(),
             cross_filter_direction: r.cross_filter_direction.clone(),
-            is_active: r.is_active,
-        })
+            is_active: r.is_active, cardinality: "N:1".into(), })
         .collect();
 
     let mut model = DaxModel::new();

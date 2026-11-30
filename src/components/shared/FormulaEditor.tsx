@@ -14,10 +14,11 @@ import {
   X,
 } from 'lucide-react';
 import { Table, Measure, Column } from '../../types/bi';
-import { FUNCTION_REGISTRY, getAllFunctionNames, POWER_BI_FUNCTIONS, FunctionDoc } from '../../engine/expr/registry';
-import { validateDax, DaxValidationResult } from '../../engine/expr/validator';
-import { PowerBiColumnEngine } from '../../engine/powerBiColumnEngine';
-import { UdfManager } from '../../engine/model/udfManager';
+import { DAX_FUNCTIONS_LIST } from '../../lib/daxFunctionCatalog';
+import { UnifiedDaxValidationResult } from '../../bridge/nativeDax';
+import { UdfManager } from '../../lib/model/udfManager';
+import { DAX_SNIPPETS } from '../../lib/intellisense';
+import { buildModelParts, resolveDaxSnippet } from '../../lib/snippetResolver';
 
 export interface FormulaEditorProps {
   value: string;
@@ -30,15 +31,30 @@ export interface FormulaEditorProps {
   placeholder?: string;
   rows?: number;
   minHeight?: string;
+  /**
+   * v0.12 Rodada 2, Frente D1: the caller's own Rust-backed validation
+   * result (e.g. `validateDaxFormula()` from `src/bridge/nativeDax.ts`).
+   * When provided, FormulaEditor shows THIS result instead of computing
+   * its own -- so a host modal (CustomMeasureModal) and this editor's
+   * status bar always agree, both sourced from the SAME `dax_validate`
+   * call (no more TS-vs-Rust disagreement, e.g. "coluna [] não existe"
+   * next to "Sintaxe DAX válida").
+   */
+  externalValidation?: Pick<UnifiedDaxValidationResult, 'isValid' | 'errorMessage' | 'referencedColumns'>;
 }
 
 interface SuggestionItem {
   label: string;
   insertText: string;
-  kind: 'function' | 'column' | 'measure' | 'table' | 'keyword';
+  kind: 'function' | 'column' | 'measure' | 'table' | 'keyword' | 'snippet';
   detail?: string;
   syntax?: string;
   category?: string;
+  /** v0.12 Rodada 4 (Frente H): snippet que o modelo atual não consegue
+   * resolver (ex.: sem tabela de calendário) — aparece na lista, desabilitado,
+   * com o motivo em `detail` (ver `snippetResolver.resolveDaxSnippet`). Nunca
+   * é inserido ao escolher. */
+  disabled?: boolean;
 }
 
 export const FormulaEditor: React.FC<FormulaEditorProps> = ({
@@ -48,10 +64,10 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
   tables = [],
   measures = [],
   columns = [],
-  sampleRow,
   placeholder = 'Digite a fórmula aqui...',
   rows = 5,
   minHeight = '120px',
+  externalValidation,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [cursorPos, setCursorPos] = useState<number>(0);
@@ -69,8 +85,10 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
     const list: SuggestionItem[] = [];
     const addedFns = new Set<string>();
 
-    // 1. All functions from POWER_BI_FUNCTIONS catalog
-    for (const fn of POWER_BI_FUNCTIONS) {
+    // 1. All functions from the static catalog (replaces the former
+    // POWER_BI_FUNCTIONS + FUNCTION_REGISTRY double loop -- both iterated
+    // the exact same source in the engine, deduped by `addedFns` anyway).
+    for (const fn of DAX_FUNCTIONS_LIST) {
       const up = fn.name.toUpperCase();
       if (!addedFns.has(up)) {
         addedFns.add(up);
@@ -80,25 +98,6 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
         list.push({
           label: fn.name,
           insertText: `${fn.name}(`,
-          kind: 'function',
-          detail: fn.description,
-          syntax: fn.syntax,
-          category: isIter ? 'Iterador' : fn.category,
-        });
-      }
-    }
-
-    // 2. Any additional functions in FUNCTION_REGISTRY
-    for (const [name, fn] of Object.entries(FUNCTION_REGISTRY)) {
-      const up = name.toUpperCase();
-      if (!addedFns.has(up)) {
-        addedFns.add(up);
-        const isIter =
-          up.endsWith('X') ||
-          ['FILTER', 'ADDCOLUMNS', 'SELECTCOLUMNS', 'GENERATE', 'GENERATEALL', 'SUMMARIZE', 'SUMMARIZECOLUMNS', 'GROUPBY'].includes(up);
-        list.push({
-          label: name,
-          insertText: `${name}(`,
           kind: 'function',
           detail: fn.description,
           syntax: fn.syntax,
@@ -176,48 +175,56 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
       });
     }
 
-    return list;
-  }, [tables, measures, columns]);
-
-  // Validation
-  const validation: DaxValidationResult = useMemo(() => {
-    const trimmed = (value || '').trim();
-    if (!trimmed) {
-      return {
-        isValid: true,
-        referencedTables: [],
-        referencedColumns: [],
-        referencedMeasures: [],
-      };
-    }
-
-    if (dialect === 'column') {
-      // In column dialect, test evaluation on sample row or empty row
-      const testRow = sampleRow || {};
-      const res = PowerBiColumnEngine.evaluateRowDetailed(trimmed, testRow, 0, columns);
-      if (res.error) {
-        return {
-          isValid: false,
-          errorMessage: res.error,
-          referencedTables: [],
-          referencedColumns: [],
-          referencedMeasures: [],
-        };
+    // v0.12 Rodada 4 (Frente H): snippets ("Snippet: ...") no contexto de
+    // medida (`dialect === 'dax'`) -- mesma resolução de nomes reais do
+    // modelo que `getDaxCompletions` (src/lib/intellisense.ts) já usa, mas
+    // SEM pular os desabilitados: aparecem junto das funções, acinzentados,
+    // com o motivo em `detail` (ver `SuggestionItem.disabled`).
+    if (dialect === 'dax') {
+      const modelParts = buildModelParts(tables, measures);
+      for (const snip of DAX_SNIPPETS) {
+        const resolved = resolveDaxSnippet(snip.id, modelParts);
+        list.push({
+          label: `Snippet: ${snip.title}`,
+          insertText: resolved.enabled ? resolved.measureBody : '',
+          kind: 'snippet',
+          detail: resolved.enabled ? snip.description : resolved.disabledReason,
+          syntax: resolved.enabled ? resolved.measureBody : undefined,
+          category: 'Snippets',
+          disabled: !resolved.enabled,
+        });
       }
-      return {
-        isValid: true,
-        referencedTables: [],
-        referencedColumns: [],
-        referencedMeasures: [],
-      };
     }
 
-    // DAX dialect validation
-    return validateDax(trimmed, tables, measures);
-  }, [value, dialect, tables, measures, columns, sampleRow]);
+    return list;
+  }, [tables, measures, columns, dialect]);
+
+  // Validation: when the caller supplies its own Rust-backed result
+  // (`externalValidation`), show THAT instead of computing a separate one
+  // here -- see the prop's doc comment. `dialect === 'column'` (Power
+  // Query custom-column row evaluation) has no live caller today (only
+  // 'dax' is ever passed in); it previously ran through the TS-only
+  // `PowerBiColumnEngine`, which this editor no longer imports. If that
+  // caller comes back, it needs its own Rust-backed row evaluator.
+  const validation = useMemo(() => {
+    const trimmed = (value || '').trim();
+    if (externalValidation) {
+      return externalValidation;
+    }
+    if (!trimmed) {
+      return { isValid: true, referencedColumns: [] as string[] };
+    }
+    // No externalValidation supplied and no local validator anymore:
+    // treat as "not evaluated" (neither valid nor invalid) rather than
+    // silently claiming a Rust-grade result we never computed.
+    return { isValid: true, referencedColumns: [] as string[] };
+  }, [value, externalValidation]);
 
   // Track cursor position and trigger autocomplete
-  const handleKeyUpOrClick = () => {
+  const handleKeyUpOrClick = (e?: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Ctrl+Espaço já foi tratado em `handleKeyDown` (lista completa); não deixa
+    // o keyup re-filtrar pelo prefixo da posição atual e sobrescrever.
+    if (e && e.ctrlKey && e.code === 'Space') return;
     if (!textareaRef.current) return;
     const pos = textareaRef.current.selectionStart;
     setCursorPos(pos);
@@ -279,6 +286,7 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
   };
 
   const applySuggestion = (item: SuggestionItem) => {
+    if (item.disabled) return;
     if (!textareaRef.current) return;
     const pos = textareaRef.current.selectionStart;
     const textBefore = value.slice(0, pos);
@@ -311,6 +319,20 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // v0.12 Rodada 4 (Frente H): Ctrl+Espaço abre a lista completa (funções +
+    // snippets, inclusive desabilitados), sem depender do prefixo digitado —
+    // paridade com o atalho padrão de IntelliSense (VS Code, Power BI Desktop).
+    if (e.ctrlKey && e.code === 'Space') {
+      e.preventDefault();
+      setSuggestionPrefix('');
+      setSuggestionTrigger('');
+      // Sem limite de 25/50 itens aqui: funções DAX (400+) viriam antes dos
+      // snippets na lista e os cortariam fora de uma janela pequena.
+      setSuggestions(allSymbols);
+      setSelectedSuggestionIdx(0);
+      setShowSuggestions(allSymbols.length > 0);
+      return;
+    }
     if (!showSuggestions || suggestions.length === 0) return;
 
     if (e.key === 'ArrowDown') {
@@ -371,7 +393,7 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
 
   // Filtered function list for catalog drawer
   const catalogFilteredFns = useMemo(() => {
-    return POWER_BI_FUNCTIONS.filter(fn => {
+    return DAX_FUNCTIONS_LIST.filter(fn => {
       const up = fn.name.toUpperCase();
       const isIter =
         up.endsWith('X') ||
@@ -421,7 +443,7 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
             title="Abrir catálogo completo de funções DAX e iteradores"
           >
             <BookOpen className="w-3.5 h-3.5 text-amber-400" />
-            <span>Catálogo DAX ({POWER_BI_FUNCTIONS.length})</span>
+            <span>Catálogo DAX ({DAX_FUNCTIONS_LIST.length})</span>
           </button>
 
           <button
@@ -567,7 +589,7 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyUp={handleKeyUpOrClick}
-          onClick={handleKeyUpOrClick}
+          onClick={() => handleKeyUpOrClick()}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           rows={rows}
@@ -591,10 +613,13 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
                 key={item.label + idx}
                 onClick={() => applySuggestion(item)}
                 onMouseEnter={() => setSelectedSuggestionIdx(idx)}
-                className={`px-2.5 py-1.5 rounded-lg cursor-pointer flex items-center justify-between transition-colors ${
-                  idx === selectedSuggestionIdx
-                    ? 'bg-amber-500/20 text-amber-200 border border-amber-500/30'
-                    : 'text-slate-300 hover:bg-slate-800'
+                title={item.disabled ? item.detail : undefined}
+                className={`px-2.5 py-1.5 rounded-lg flex items-center justify-between transition-colors ${
+                  item.disabled
+                    ? 'opacity-50 cursor-not-allowed text-slate-500'
+                    : idx === selectedSuggestionIdx
+                    ? 'bg-amber-500/20 text-amber-200 border border-amber-500/30 cursor-pointer'
+                    : 'text-slate-300 hover:bg-slate-800 cursor-pointer'
                 }`}
               >
                 <div className="flex items-center gap-2 overflow-hidden">
@@ -606,6 +631,8 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
                         ? 'bg-purple-500/20 text-purple-300'
                         : item.kind === 'column'
                         ? 'bg-emerald-500/20 text-emerald-300'
+                        : item.kind === 'snippet'
+                        ? 'bg-pink-500/20 text-pink-300'
                         : 'bg-amber-500/20 text-amber-300'
                     }`}
                   >
@@ -615,6 +642,8 @@ export const FormulaEditor: React.FC<FormulaEditorProps> = ({
                       ? '[M]'
                       : item.kind === 'column'
                       ? '[C]'
+                      : item.kind === 'snippet'
+                      ? 'snip'
                       : 'tab'}
                   </span>
                   <div className="flex flex-col truncate">

@@ -1,12 +1,22 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, within, cleanup } from '@testing-library/react';
 
 import { useBiStore } from '../../../store/useBiStore';
+import { globalDataEngine } from '../../../lib/model/__tests__/testModelAccess';
 import { VisualCard } from '../VisualCard';
 import { FiltersPane } from '../../panels/FiltersPane';
 import { Table, Visual } from '../../../types/bi';
+
+// v0.12 Rodada 2 Frente D2: `VisualCard` só tem o caminho nativo (Rust) agora —
+// mocka a bridge Tauri com o mesmo fixture de teste usado em `drillUi.test.tsx`.
+vi.mock('../../../bridge/tauriBridge', async () => {
+  const actual = await vi.importActual<any>('../../../bridge/tauriBridge');
+  const { nativeBridgeOverrides } = await import('../drill/__tests__/nativeBridgeStub');
+  const { globalDataEngine: engine } = await import('../../../lib/model/__tests__/testModelAccess');
+  return { ...actual, ...nativeBridgeOverrides(engine) };
+});
 
 const table: Table = {
   id: 'tv',
@@ -29,6 +39,7 @@ function seed(visual: Visual) {
   const st = useBiStore.getState();
   st.newProject('Slicer UI');
   st.setTables([table]);
+  globalDataEngine.setSchema([table], [], []);
   const pageId = useBiStore.getState().activePageId;
   useBiStore.setState(s => ({
     pages: [{ ...s.pages[0], id: pageId, visuals: [visual] }],

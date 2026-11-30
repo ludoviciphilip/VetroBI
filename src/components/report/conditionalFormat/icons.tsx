@@ -3,7 +3,7 @@
  * (sem emoji), para os sets 'arrows' | 'traffic' | 'flags'.
  */
 import React from 'react';
-import type { IconKey } from '../../../engine/conditionalFormat';
+import type { IconKey } from '../../../lib/conditionalFormat';
 
 export function ConditionalIcon({
   icon,

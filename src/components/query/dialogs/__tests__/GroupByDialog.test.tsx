@@ -30,4 +30,32 @@ describe('GroupByDialog', () => {
       ],
     });
   });
+
+  it('Bug 3: editing an existing groupBy step opens prefilled and edits the same step', () => {
+    const onApply = vi.fn();
+    render(
+      <GroupByDialog
+        columns={['Regiao', 'Valor', 'Qtd']}
+        initial={{ keys: ['Regiao', 'Qtd'], aggregations: [{ name: 'Total Vendido', op: 'sum', column: 'Valor' }] }}
+        onClose={() => {}}
+        onApply={onApply}
+      />,
+    );
+
+    const keysBox = screen.getByTestId('groupby-keys');
+    const regiaoCheckbox = within(keysBox).getByText('Regiao').closest('label')!.querySelector('input')!;
+    const qtdCheckbox = within(keysBox).getByText('Qtd').closest('label')!.querySelector('input')!;
+    expect(regiaoCheckbox.checked).toBe(true);
+    expect(qtdCheckbox.checked).toBe(true);
+
+    const aggRow = screen.getByTestId('agg-row-0');
+    expect((aggRow.querySelector('input') as HTMLInputElement).value).toBe('Total Vendido');
+
+    fireEvent.click(screen.getByText('OK'));
+
+    expect(onApply).toHaveBeenCalledWith({
+      keys: ['Regiao', 'Qtd'],
+      aggregations: [{ name: 'Total Vendido', op: 'sum', column: 'Valor' }],
+    });
+  });
 });

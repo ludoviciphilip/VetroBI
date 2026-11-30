@@ -246,7 +246,7 @@ fn apply_define_columns(tbl: &mut DaxTableData, table_key: &str, defines: &Defin
         tbl.columns.push(name.clone());
         tbl.col_index.insert(name.to_lowercase(), cidx);
         tbl.col_types.push(col_type);
-        for (row, v) in tbl.rows.iter_mut().zip(vals.into_iter()) {
+        for (row, v) in tbl.rows.iter_mut().zip(vals) {
             row.push(v);
         }
     }
@@ -254,7 +254,7 @@ fn apply_define_columns(tbl: &mut DaxTableData, table_key: &str, defines: &Defin
 }
 
 fn build_row(args: &[Expr], model: &DaxModel, qp: &QueryPos) -> Result<DaxTableData, QError> {
-    if args.is_empty() || args.len() % 2 != 0 {
+    if args.is_empty() || !args.len().is_multiple_of(2) {
         return Err(QError::at_start("ROW requer pares (\"nome da coluna\", expressão)."));
     }
     let ctx = FilterContext::default();
@@ -327,7 +327,7 @@ pub(crate) fn resolve_table(
 /// all-`Expr::Text`-at-even-offsets suffix).
 fn extension_pairs(args: &[Expr]) -> Vec<(String, &Expr)> {
     let ext_start = (0..=args.len())
-        .find(|&i| (args.len() - i) % 2 == 0 && (i..args.len()).step_by(2).all(|k| matches!(args[k], Expr::Text(_))))
+        .find(|&i| (args.len() - i).is_multiple_of(2) && (i..args.len()).step_by(2).all(|k| matches!(args[k], Expr::Text(_))))
         .unwrap_or(args.len());
     args[ext_start..]
         .chunks(2)
@@ -547,7 +547,7 @@ fn run_evaluate(
             let rc = RowContext { table: &tbl, row_idx };
             let keys: Vec<DaxValue> = sub_exprs
                 .iter()
-                .map(|e| evaluate_ast(e, model, &ctx, &[rc.clone()], &HashMap::new()).unwrap_or(DaxValue::Blank))
+                .map(|e| evaluate_ast(e, model, &ctx, std::slice::from_ref(&rc), &HashMap::new()).unwrap_or(DaxValue::Blank))
                 .collect();
             keyed.push((row_idx, keys));
         }

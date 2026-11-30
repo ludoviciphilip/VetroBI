@@ -84,7 +84,7 @@ fn rhino_remove_steps_apply_then_refresh_all_returns() {
             .loaded_tables
             .iter()
             .filter(|t| t.table_name != "dCalendario")
-            .map(|t| DaxTableInput { column_format_strings: Default::default(), duckdb_table: None,
+            .map(|t| DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None,
                 name: t.table_name.clone(),
                 columns: t.columns.iter().map(|c| c.name.clone()).collect(),
                 rows: t.rows.clone(),
@@ -92,7 +92,7 @@ fn rhino_remove_steps_apply_then_refresh_all_returns() {
                 sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
             })
             .collect();
-        tables.push(DaxTableInput { column_format_strings: Default::default(), duckdb_table: None,
+        tables.push(DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None,
             name: "dCalendario".into(),
             columns: applied.columns.iter().map(|c| c.name.clone()).collect(),
             rows: applied.rows.clone(),
@@ -110,8 +110,7 @@ fn rhino_remove_steps_apply_then_refresh_all_returns() {
                     to_table: r.to_table.clone(),
                     to_column: r.to_column.clone(),
                     cross_filter_direction: r.cross_filter_direction.clone(),
-                    is_active: r.is_active,
-                })
+                    is_active: r.is_active, cardinality: "N:1".into(), })
                 .collect(),
             measures: summary
                 .tables
@@ -141,4 +140,55 @@ fn rhino_remove_steps_apply_then_refresh_all_returns() {
     // E o raw da consulta editada continua utilizável.
     let d = db.clone();
     within("raw de novo", 30, move || etl_load_raw_impl(&d, &q.name, &q.source, None).unwrap());
+}
+
+/// Bug #1: clicar em "Atualizar" (aba Início) numa tabela cuja consulta nunca
+/// foi aberta no editor do Power Query (então `appliedSteps`/`hasEtlQuery` no
+/// front-end ainda está vazio) caía no caminho legado baseado em regex, que
+/// não entende `Table.TransformColumnTypes` ("Changed Type"): toda coluna
+/// virava TEXT, zerando medidas e quebrando o relacionamento por data.
+/// RED antes da correção (tipos viravam Text), GREEN depois (Date/Decimal).
+#[test]
+fn refresh_table_native_keeps_changed_type_types_not_all_text() {
+    let Some(dir) = rhino_dir() else { return };
+    let db = DuckDbStore::new_in_memory().unwrap();
+    let xlsx = dir.join("Fluxo de Caixa Tab. Fato - Rhino.xlsx");
+    assert!(xlsx.exists(), "xlsx do Rhino não encontrado: {}", xlsx.display());
+
+    let m_script = std::fs::read_to_string(dir.join("Rhino Bip.SemanticModel/definition/tables/fLançamentos.tmdl"))
+        .unwrap()
+        .lines()
+        .skip_while(|l| !l.trim_start().starts_with("let"))
+        .take_while(|l| !l.trim_start().starts_with("annotation"))
+        .map(|l| l.trim_start())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(m_script.contains("Changed Type"), "M sem etapa Changed Type:\n{}", m_script);
+
+    let req: RefreshTableRequest = serde_json::from_value(serde_json::json!({
+        "tableName": "fLançamentos",
+        "sourceType": "xlsx",
+        "filePath": xlsx.to_string_lossy(),
+        "sheetName": "Fato",
+        "mScript": m_script,
+        "pbipRoot": dir.to_string_lossy(),
+    }))
+    .unwrap();
+
+    let payload = refresh_single_table(&req, &db).expect("refresh_single_table");
+    let type_of = |name: &str| -> String {
+        payload
+            .columns
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("coluna '{}' ausente: {:?}", name, payload.columns))
+            .data_type
+            .clone()
+    };
+    assert_eq!(type_of("Data"), "date", "colunas: {:?}", payload.columns);
+    assert_eq!(type_of("Valor"), "number", "colunas: {:?}", payload.columns);
+    assert_eq!(type_of("Descrição"), "text");
+    assert_eq!(type_of("Categoria"), "text");
+    assert_eq!(type_of("Tipo"), "text");
+    assert!(payload.total_rows > 0);
 }

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Upload, CheckCircle2, AlertTriangle, FileCode, Check, Trash2, ArrowRight } from 'lucide-react';
 import { useBiStore } from '../../store/useBiStore';
-import { validateDaxFormula } from '../../engine/nativeDax';
+import { validateDaxFormula } from '../../bridge/nativeDax';
 import { Measure } from '../../types/bi';
 
 export interface ParsedImportMeasure {

@@ -651,6 +651,10 @@ fn build_partition_groups(
     Ok(CachedPartitionGroups { groups: out })
 }
 
+// too_many_arguments: internal helper bundling the window-function evaluation
+// context; splitting it into a struct would churn every call site for no
+// behavior change, so it's kept as a flat argument list.
+#[allow(clippy::too_many_arguments)]
 fn prepare_partition(
     clauses: &WindowClauses<'_>,
     rel_tbl: &DaxTableData,
@@ -817,7 +821,7 @@ pub(super) fn eval_offset<'a>(
     let prep = prepare_partition(
         &clauses,
         rel_tbl,
-        &rel_indices,
+        rel_indices,
         &rel_ctx,
         model,
         ctx,
@@ -869,7 +873,7 @@ pub(super) fn eval_index<'a>(
     let prep = prepare_partition(
         &clauses,
         rel_tbl,
-        &rel_indices,
+        rel_indices,
         &rel_ctx,
         model,
         ctx,
@@ -961,7 +965,7 @@ pub(super) fn eval_window<'a>(
     let prep = prepare_partition(
         &clauses,
         rel_tbl,
-        &rel_indices,
+        rel_indices,
         &rel_ctx,
         model,
         ctx,
@@ -1036,7 +1040,7 @@ pub(super) fn eval_rank(
     let prep = prepare_partition(
         &clauses,
         rel_tbl,
-        &rel_indices,
+        rel_indices,
         &rel_ctx,
         model,
         ctx,
@@ -1073,7 +1077,7 @@ pub(super) fn eval_rownumber(
     let prep = prepare_partition(
         &clauses,
         rel_tbl,
-        &rel_indices,
+        rel_indices,
         &rel_ctx,
         model,
         ctx,
@@ -1104,7 +1108,7 @@ mod tests {
         let mut model = DaxModel::new();
         model.sync_from_payload(DaxModelSyncPayload {
             tables: vec![
-                DaxTableInput { column_format_strings: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
                     name: "d_Produto".into(),
                     columns: vec!["ProdutoID".into(), "Produto".into(), "Categoria".into(), "Preco".into()],
                     rows: vec![
@@ -1118,7 +1122,7 @@ mod tests {
                     column_types: vec![],
                     sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
                 },
-                DaxTableInput { column_format_strings: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
                     name: "d_Mes".into(),
                     columns: vec!["MesNum".into(), "Mes".into()],
                     rows: vec![
@@ -1130,7 +1134,7 @@ mod tests {
                     column_types: vec![],
                     sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
                 },
-                DaxTableInput { column_format_strings: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
                     name: "f_Vendas".into(),
                     columns: vec!["VendaID".into(), "ProdutoID".into(), "MesNum".into(), "Valor".into()],
                     rows: vec![
@@ -1153,16 +1157,14 @@ mod tests {
                     to_table: "d_Produto".into(),
                     to_column: "ProdutoID".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
                 DaxRelationshipInput {
                     from_table: "f_Vendas".into(),
                     from_column: "MesNum".into(),
                     to_table: "d_Mes".into(),
                     to_column: "MesNum".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
             ],
             measures: vec![DaxMeasureInput { name: "Total Vendas".into(),
                 table_name: "f_Vendas".into(),
@@ -1423,7 +1425,7 @@ mod tests {
         let mut model = DaxModel::new();
         let rows: Vec<_> = (1..=n).map(|i| bench_row(i, n)).collect();
         model.sync_from_payload(DaxModelSyncPayload {
-            tables: vec![DaxTableInput { column_format_strings: Default::default(),
+            tables: vec![DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
                 name: "big".into(),
                 columns: vec!["ID".into(), "Valor".into()],
                 rows,

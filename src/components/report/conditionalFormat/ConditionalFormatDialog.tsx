@@ -13,7 +13,7 @@ import type {
   ConditionalFormatRule,
   Visual,
 } from '../../../types/bi';
-import { interpolateColor } from '../../../engine/conditionalFormat';
+import { interpolateColor } from '../../../lib/conditionalFormat';
 import { ICON_SET_LABELS, ICON_SET_PREVIEW, ConditionalIcon } from './icons';
 
 type RuleWithKind = ConditionalFormatRule & { valueKind?: 'number' | 'percent' };

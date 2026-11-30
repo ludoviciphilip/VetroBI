@@ -656,6 +656,20 @@
         "date": "2024-02-29"
       },
       "notes": "2024 is a leap year, so one day before March 1 is Feb 29."
+    },
+    {
+      "id": "scalar.info.nameof.column",
+      "expr": "NAMEOF(f_Vendas[Valor])",
+      "expected": "f_Vendas[Valor]",
+      "source": "learn.microsoft.com/en-us/dax/nameof-function-dax",
+      "notes": "NAMEOF does not evaluate its argument: it returns the fully-qualified 'Table[Column]' name as a literal string, used to build field-parameter tables (a calculated table of NAMEOF(...) rows feeding a slicer)."
+    },
+    {
+      "id": "scalar.info.nameof.measure",
+      "expr": "NAMEOF([Total Vendas])",
+      "expected": "[Total Vendas]",
+      "source": "learn.microsoft.com/en-us/dax/nameof-function-dax",
+      "notes": "For a measure reference NAMEOF returns the bracketed measure name, e.g. '[Total Vendas]', again without evaluating the measure itself."
     }
   ]
 }

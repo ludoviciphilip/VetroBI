@@ -119,10 +119,116 @@ pub fn query_from_m(name: &str, m: &str) -> Result<FromMResult, String> {
         query: EtlQuery {
             name: name.to_string(),
             source: src_match.source,
-            steps,
+            steps: dedupe_imported_steps(steps),
         },
         warnings,
     })
+}
+
+// --------------------------------------------------- nomes únicos (import)
+//
+// Espelha `src/services/etl/stepNaming.ts` (`uniqueStepName`, `uniqueColumnName`,
+// `dedupeImportedSteps`): o Power BI nunca deixa duas etapas com o mesmo nome
+// no M (são identificadores `#"Nome"`) nem duas colunas novas com o mesmo
+// nome ("Mesclado" -> "Mesclado.1"). Isso normalmente já vem garantido pelo
+// M de um .pbip saudável, mas um M corrompido/antigo (ou escrito à mão) pode
+// ter duas ligações `let` com o mesmo identificador; sem este passo, a etapa
+// duplicada se autorreferenciaria ao ser reexportada
+// (`Table.AddColumn(#"Mesclado Adicionado", ...)` dentro da própria etapa
+// "Mesclado Adicionado"). `dedupeImportedSteps` no frontend continua como
+// rede de segurança, mas não deve mais precisar agir em casos normais.
+fn unique_step_name(name: &str, existing: &[String]) -> String {
+    let taken: HashSet<String> = existing.iter().map(|n| n.to_lowercase()).collect();
+    let lower = name.to_lowercase();
+    if !taken.contains(&lower) {
+        return name.to_string();
+    }
+    for i in 1.. {
+        let candidate = format!("{}{}", name, i);
+        if !taken.contains(&candidate.to_lowercase()) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn unique_column_name(name: &str, existing: &[String]) -> String {
+    let taken: HashSet<String> = existing.iter().map(|n| n.to_lowercase()).collect();
+    if !taken.contains(&name.to_lowercase()) {
+        return name.to_string();
+    }
+    for i in 1.. {
+        let candidate = format!("{}.{}", name, i);
+        if !taken.contains(&candidate.to_lowercase()) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+/// Nome da coluna nova que a etapa introduz, se houver (ops com campo `newColumn`).
+fn added_column_of(kind: &StepKind) -> Option<&str> {
+    match kind {
+        StepKind::DuplicateColumn { new_column, .. }
+        | StepKind::MergeColumns { new_column, .. }
+        | StepKind::AddCustomColumn { new_column, .. }
+        | StepKind::AddConditionalColumn { new_column, .. }
+        | StepKind::AddIndexColumn { new_column, .. } => Some(new_column.as_str()),
+        _ => None,
+    }
+}
+
+fn set_added_column(kind: &mut StepKind, value: String) {
+    match kind {
+        StepKind::DuplicateColumn { new_column, .. }
+        | StepKind::MergeColumns { new_column, .. }
+        | StepKind::AddCustomColumn { new_column, .. }
+        | StepKind::AddConditionalColumn { new_column, .. }
+        | StepKind::AddIndexColumn { new_column, .. } => *new_column = value,
+        _ => {}
+    }
+}
+
+/// Garante nomes únicos de etapa e de coluna numa lista de etapas IMPORTADA
+/// (M de .pbip), na mesma ordem em que o Power BI as aplicaria.
+///
+/// Rastreia só as colunas introduzidas pelas próprias etapas com `newColumn`
+/// (não um esquema completo da tabela): etapas como `Pivot`/`Unpivot`/`GroupBy`
+/// mudam o conjunto de colunas de um jeito que o parser não pode prever sem
+/// executar a consulta, e um rastreio ingênuo delas geraria falsos positivos
+/// (ver `round_trip_every_source_kind_and_long_chains`). O cenário real do bug
+/// (duas etapas de merge/coluna nova colidindo) não depende dessa simulação.
+fn dedupe_imported_steps(steps: Vec<EtlStep>) -> Vec<EtlStep> {
+    let mut used_step_names: Vec<String> = Vec::new();
+    let mut added_cols: Vec<String> = Vec::new();
+    let mut result = Vec::with_capacity(steps.len());
+    for mut step in steps {
+        let original_name = step.name.clone();
+        let name = unique_step_name(&original_name, &used_step_names);
+        // Só dedupa a coluna nova quando a ETAPA em si já era duplicada: é o
+        // cenário real do bug (duas etapas de merge/coluna com o mesmo nome
+        // M). Fora dele, duas colunas com o mesmo nome por coincidência não
+        // são um erro de importação — só a etapa final ganha aquele nome.
+        let name_collided = name != original_name;
+        used_step_names.push(name.clone());
+        step.name = name;
+
+        if let Some(added) = added_column_of(&step.kind).map(str::to_string) {
+            if name_collided {
+                let uniqued = unique_column_name(&added, &added_cols);
+                if uniqued != added {
+                    set_added_column(&mut step.kind, uniqued.clone());
+                    added_cols.push(uniqued);
+                    result.push(step);
+                    continue;
+                }
+            }
+            added_cols.push(added);
+        }
+
+        result.push(step);
+    }
+    result
 }
 
 fn describe_head(e: &Expr) -> String {
@@ -141,7 +247,7 @@ fn rename_ident_refs(e: &Expr, src: &str, old: &str, new: &str) -> String {
     collect_ident_spans(e, old, &mut spans);
     let (s0, s1) = e.span;
     let mut text = src[s0..s1].to_string();
-    spans.sort_by(|a, b| b.0.cmp(&a.0));
+    spans.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (a, b) in spans {
         text.replace_range(a - s0..b - s0, &super::m_parse::quote_m_ident(new));
     }
@@ -292,10 +398,9 @@ fn file_contents_path(e: &Expr) -> Option<String> {
 fn compare_cond(op: BinOp, left: &Expr, right: &Expr) -> Option<Cond> {
     let (col, val, flipped) = if let Some(c) = field_of(left) {
         (c, scalar_of(right)?, false)
-    } else if let Some(c) = field_of(right) {
-        (c, scalar_of(left)?, true)
     } else {
-        return None;
+        let c = field_of(right)?;
+        (c, scalar_of(left)?, true)
     };
     let op = match (op, flipped) {
         (BinOp::Eq, _) => {

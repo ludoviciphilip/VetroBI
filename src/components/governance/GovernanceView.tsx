@@ -16,14 +16,17 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useBiStore } from '../../store/useBiStore';
-import { formatCurrency } from '../../engine/dataEngine';
-import { CalculationGroup, CalculationItem } from '../../types/bi';
+import { formatCurrency } from '../../lib/formatter';
+import { CalculationGroup, CalculationItem, RlsRole } from '../../types/bi';
 
 export const GovernanceView: React.FC = () => {
   const {
     rlsRoles,
     activeRole,
     setActiveRole,
+    addRlsRole,
+    updateRlsRole,
+    deleteRlsRole,
     activeUser,
     setActiveUser,
     calculationGroups,
@@ -36,9 +39,79 @@ export const GovernanceView: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'rls' | 'calcgroups' | 'performance' | 'pipeline' | 'whatif'>('rls');
   const [pipelineStage, setPipelineStage] = useState<'dev' | 'test' | 'prod'>('dev');
 
+  // New RLS role state
+  const [newRoleName, setNewRoleName] = useState('');
+  const [newRoleTable, setNewRoleTable] = useState('f_Vendas');
+  const [newRoleExpr, setNewRoleExpr] = useState('');
+
+  const handleAddRlsRole = () => {
+    if (!newRoleName.trim() || !newRoleExpr.trim()) return;
+    const role: RlsRole = {
+      id: `role_${Date.now()}`,
+      name: newRoleName.trim(),
+      rules: [{ tableId: newRoleTable, filterExpression: newRoleExpr.trim() }],
+    };
+    addRlsRole(role);
+    setNewRoleName('');
+    setNewRoleExpr('');
+  };
+
   // Calculation Group state
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupPrecedence, setNewGroupPrecedence] = useState('10');
+
+  const handleAddEmptyCalcGroup = () => {
+    if (!newGroupName.trim()) return;
+    const group: CalculationGroup = {
+      id: `cg_${Date.now()}`,
+      name: newGroupName.trim(),
+      precedence: Number(newGroupPrecedence) || 10,
+      columnName: 'Calculation Item',
+      calculationItems: [],
+    };
+    setCalculationGroups([...calculationGroups, group]);
+    setNewGroupName('');
+    setNewGroupPrecedence('10');
+  };
+
+  const handleAddCalcItem = (groupId: string) => {
+    setCalculationGroups(
+      calculationGroups.map(g =>
+        g.id === groupId
+          ? {
+              ...g,
+              calculationItems: [
+                ...g.calculationItems,
+                {
+                  id: `ci_${Date.now()}`,
+                  name: 'Novo Item',
+                  expression: 'SELECTEDMEASURE()',
+                  ordinal: g.calculationItems.length,
+                },
+              ],
+            }
+          : g
+      )
+    );
+  };
+
+  const handleUpdateCalcItem = (groupId: string, itemId: string, partial: Partial<CalculationItem>) => {
+    setCalculationGroups(
+      calculationGroups.map(g =>
+        g.id === groupId
+          ? { ...g, calculationItems: g.calculationItems.map(ci => (ci.id === itemId ? { ...ci, ...partial } : ci)) }
+          : g
+      )
+    );
+  };
+
+  const handleDeleteCalcItem = (groupId: string, itemId: string) => {
+    setCalculationGroups(
+      calculationGroups.map(g =>
+        g.id === groupId ? { ...g, calculationItems: g.calculationItems.filter(ci => ci.id !== itemId) } : g
+      )
+    );
+  };
 
   const handleAddDefaultCalcGroup = () => {
     const timeIntelGroup: CalculationGroup = {
@@ -244,12 +317,31 @@ export const GovernanceView: React.FC = () => {
                           <Lock className="w-3 h-3" /> OLS Ativo
                         </span>
                       )}
+                      <button
+                        onClick={() => deleteRlsRole(role.id)}
+                        className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
+                        title="Excluir Papel RLS"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
                   <div className="space-y-1">
                     {role.rules.map((rule, idx) => (
-                      <div key={idx} className="p-2 rounded bg-slate-50 border border-slate-200 font-mono text-[11px] text-slate-700">
-                        Tabela: <strong className="text-slate-900">{rule.tableId}</strong> ➔ Filtro DAX Permanente: <span className="text-amber-700 font-bold">{rule.filterExpression}</span>
+                      <div key={idx} className="p-2 rounded bg-slate-50 border border-slate-200 font-mono text-[11px] text-slate-700 flex items-center justify-between gap-2">
+                        <span>
+                          Tabela: <strong className="text-slate-900">{rule.tableId}</strong> ➔ Filtro DAX Permanente:{' '}
+                          <input
+                            type="text"
+                            value={rule.filterExpression}
+                            onChange={e =>
+                              updateRlsRole(role.id, {
+                                rules: role.rules.map((r, i) => (i === idx ? { ...r, filterExpression: e.target.value } : r)),
+                              })
+                            }
+                            className="font-bold text-amber-700 bg-white border border-slate-200 rounded px-1.5 py-0.5 w-72"
+                          />
+                        </span>
                       </div>
                     ))}
                     {role.olsRules?.map((ols, idx) => (
@@ -260,6 +352,42 @@ export const GovernanceView: React.FC = () => {
                   </div>
                 </div>
               ))}
+            </div>
+
+            {/* New RLS Role Form */}
+            <div className="bg-white dark:bg-slate-900 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-4 space-y-2">
+              <div className="font-bold text-slate-700 dark:text-slate-300 text-xs flex items-center gap-1.5">
+                <Plus className="w-4 h-4" /> Novo Papel RLS
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={newRoleName}
+                  onChange={e => setNewRoleName(e.target.value)}
+                  placeholder="Nome do papel"
+                  className="p-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-xs"
+                />
+                <input
+                  type="text"
+                  value={newRoleTable}
+                  onChange={e => setNewRoleTable(e.target.value)}
+                  placeholder="Tabela (ex: f_Vendas)"
+                  className="p-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-xs font-mono"
+                />
+                <input
+                  type="text"
+                  value={newRoleExpr}
+                  onChange={e => setNewRoleExpr(e.target.value)}
+                  placeholder='Filtro DAX, ex: [Estado] = "SP"'
+                  className="p-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-xs font-mono"
+                />
+              </div>
+              <button
+                onClick={handleAddRlsRole}
+                className="px-3 py-1.5 bg-indigo-600 text-white rounded font-bold text-xs hover:bg-indigo-700 cursor-pointer"
+              >
+                Adicionar Papel
+              </button>
             </div>
           </div>
         </div>
@@ -283,6 +411,35 @@ export const GovernanceView: React.FC = () => {
                 <Plus className="w-4 h-4" />
                 <span>Adicionar Grupo Modelo (Inteligência Temporal)</span>
               </button>
+            </div>
+
+            {/* New Empty Calculation Group Form */}
+            <div className="bg-white rounded-xl border border-dashed border-slate-300 p-4 space-y-2">
+              <div className="font-bold text-slate-700 text-xs flex items-center gap-1.5">
+                <Plus className="w-4 h-4" /> Novo Grupo de Cálculo Personalizado
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={newGroupName}
+                  onChange={e => setNewGroupName(e.target.value)}
+                  placeholder="Nome do grupo"
+                  className="p-1.5 bg-slate-50 border border-slate-300 rounded text-xs"
+                />
+                <input
+                  type="number"
+                  value={newGroupPrecedence}
+                  onChange={e => setNewGroupPrecedence(e.target.value)}
+                  placeholder="Precedência"
+                  className="p-1.5 bg-slate-50 border border-slate-300 rounded text-xs"
+                />
+                <button
+                  onClick={handleAddEmptyCalcGroup}
+                  className="px-3 py-1.5 bg-purple-600 text-white rounded font-bold text-xs hover:bg-purple-700 cursor-pointer"
+                >
+                  Criar Grupo Vazio
+                </button>
+              </div>
             </div>
 
             {calculationGroups.length === 0 ? (
@@ -330,19 +487,49 @@ export const GovernanceView: React.FC = () => {
                             <th className="p-2.5">Item de Cálculo</th>
                             <th className="p-2.5">Expressão DAX (SELECTEDMEASURE)</th>
                             <th className="p-2.5">Formatação Dinâmica</th>
+                            <th className="p-2.5 w-8"></th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 font-mono text-[11px]">
                           {group.calculationItems.map((item, idx) => (
                             <tr key={item.id} className="hover:bg-slate-50/50">
                               <td className="p-2.5 text-slate-500 font-sans">{item.ordinal ?? idx}</td>
-                              <td className="p-2.5 font-bold text-slate-900 font-sans">{item.name}</td>
-                              <td className="p-2.5 text-purple-700 font-semibold">{item.expression}</td>
+                              <td className="p-2.5 font-sans">
+                                <input
+                                  type="text"
+                                  value={item.name}
+                                  onChange={e => handleUpdateCalcItem(group.id, item.id, { name: e.target.value })}
+                                  className="font-bold text-slate-900 bg-white border border-slate-200 rounded px-1.5 py-0.5 w-32"
+                                />
+                              </td>
+                              <td className="p-2.5">
+                                <input
+                                  type="text"
+                                  value={item.expression}
+                                  onChange={e => handleUpdateCalcItem(group.id, item.id, { expression: e.target.value })}
+                                  className="text-purple-700 font-semibold bg-white border border-slate-200 rounded px-1.5 py-0.5 w-full"
+                                />
+                              </td>
                               <td className="p-2.5 text-slate-600 font-sans">{item.formatStringExpression || 'Padrão da Medida'}</td>
+                              <td className="p-2.5">
+                                <button
+                                  onClick={() => handleDeleteCalcItem(group.id, item.id)}
+                                  className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
+                                  title="Excluir Item de Cálculo"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
+                      <button
+                        onClick={() => handleAddCalcItem(group.id)}
+                        className="w-full py-1.5 text-[11px] font-bold text-purple-700 hover:bg-purple-50 flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Adicionar Item de Cálculo
+                      </button>
                     </div>
                   </div>
                 ))}

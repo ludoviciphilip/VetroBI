@@ -1,47 +1,41 @@
 //! Join planning: builds the two-table `FROM` (base + at most one more,
-//! "extra") round 1 supports, choosing the join *direction* from which
-//! table hosts the category column, not always from the fact table.
+//! "extra") round 1 supports. The fact table is always `b0` (the driving
+//! side) and any reached table — dimension for the category/filters, or a
+//! table referenced by a `CALCULATE` filter — joins in as `b1` via a `LEFT
+//! JOIN`.
 //!
-//! This matters for blank-member parity: if the category is a dimension
-//! column and we joined `FROM fact LEFT JOIN dim`, a fact row whose FK
-//! doesn't match any dimension row would surface as a synthetic
-//! `NULL`-keyed group — a "blank member" category the DAX engine's
-//! `collect_sorted_entries` never produces for this visual shape (it
-//! enumerates the *dimension's own rows*, not the fact's FK values; an
-//! orphan fact row simply never gets counted under any category, it isn't
-//! shown as one). So instead the category's own table is always the `b0`
-//! (driving) side: `FROM dim AS b0 LEFT JOIN fact AS b1 ON ...` — every
-//! dimension row is a candidate group (dropped later only if every
-//! aggregate on it is NULL, the same rule the DAX path uses), and unmatched
-//! fact rows are simply never joined to anything, exactly like today.
-//!
-//! When the category is on the fact table itself (or there's no category at
-//! all — card/kpi/multi-card), `b0` just stays the fact table and a needed
-//! dimension (for a filter or a measure's `CALCULATE` filter) becomes `b1`,
-//! joined the usual `fact -> dim` direction.
+//! v0.12 Frente B (paridade de agrupamento): earlier rounds re-based `b0`
+//! onto the category's own table when grouping by a dimension column, so
+//! every dimension row (even one with no matching fact row) was a
+//! candidate group. That deliberately matched the DAX engine's OLD
+//! behavior, which dropped a fact row whose FK had no matching dimension
+//! row ("orphan") instead of summing it into the dimension's blank member
+//! — see the removed `set_base_table`'s old doc comment in git history and
+//! `query_planner::try_vectorized_star_group_agg`'s doc comment for the
+//! correction and its SQLBI/dax.guide citations. Once the DAX engine
+//! started attributing orphans to the blank member ("Sem dados"), staying
+//! fact-driven here does the same thing for free: `LEFT JOIN dim AS b1 ON
+//! fact.fk = dim.key` naturally produces a `NULL`-keyed group for orphan
+//! fact rows (`NULLIF`-folded into the same bucket literal blank dimension
+//! values use, in `pushdown::execute_grouped`) — no extra SQL needed. A
+//! dimension row with NO matching fact row at all simply never appears as
+//! a group, same outcome as before (`execute_grouped` already drops any
+//! category whose every y-value is NULL).
 //!
 //! Only one `b1` table total is allowed (round 1: one dimension axis per
 //! visual, see `dax::pushdown` module doc); a second distinct table rejects.
 
 use super::super::duckdb_load::quote_ident;
-use super::super::{DaxModel, DaxRelationshipInput};
+use super::super::{ColumnType, DaxModel, DaxRelationshipInput, DaxValue};
+use std::collections::HashSet;
 
 pub(super) struct Joiner<'m> {
     model: &'m DaxModel,
     fact_key: String,
-    pub(super) fact_duckdb: String,
     base_key: String,
     pub(super) base_duckdb: String,
     extra: Option<(String, String)>,
     join_sql: Option<String>,
-    /// v0.11 Frente H (items c/d/e): set by `set_base_table` to the fact-side
-    /// join column (`b1.<fk>`) when the category is a dimension column (base
-    /// re-based, fact joined in as `b1`). `NULL` there means "no fact row
-    /// joined to this dimension row" — the LEFT JOIN produced a row anyway,
-    /// so `COUNT(*)` can't tell a real group from a phantom one; this marker
-    /// can. `None` when there's no such ambiguity (base stayed the fact
-    /// table), in which case callers use a `COUNT(*)`-equivalent instead.
-    dim_join_presence: Option<String>,
 }
 
 impl<'m> Joiner<'m> {
@@ -49,12 +43,10 @@ impl<'m> Joiner<'m> {
         Joiner {
             model,
             base_key: fact_key.clone(),
-            base_duckdb: fact_duckdb.clone(),
+            base_duckdb: fact_duckdb,
             fact_key,
-            fact_duckdb,
             extra: None,
             join_sql: None,
-            dim_join_presence: None,
         }
     }
 
@@ -62,62 +54,59 @@ impl<'m> Joiner<'m> {
         self.fact_key.clone()
     }
 
-    /// v0.11 Frente H (items c/d/e): `"1"` when there's no fact join (base
-    /// is still the fact table, or no join happened at all) — a plain
-    /// `COUNT(CASE WHEN cond THEN 1 END)` already tells "no rows" from
-    /// "some rows" correctly in that case. Otherwise the fact-side join
-    /// column set by `set_base_table`, which is `NULL` exactly when the
-    /// `LEFT JOIN` found no matching fact row for this dimension row.
+    /// v0.12 Frente B: the fact table is always `b0` now (see module doc),
+    /// so there's never a `LEFT JOIN` phantom row ambiguity on the driving
+    /// side — every row of `b0` is a real fact row. Kept as a function
+    /// (rather than inlining `"1"` at each call site) so `translate.rs`'s
+    /// COUNT-family wrapping reads the same either way.
     pub(super) fn row_presence_sql(&self) -> String {
-        self.dim_join_presence.clone().unwrap_or_else(|| "1".to_string())
+        "1".to_string()
     }
 
     pub(super) fn join_sql(&self) -> String {
         self.join_sql.as_ref().map(|j| format!(" {}", j)).unwrap_or_default()
     }
 
-    /// Re-bases the driving (`b0`) table onto `table_key` when it differs
-    /// from the fact table — call this once, before any `col_ref`, as soon
-    /// as the category's table is known. A no-op when the category is on
-    /// the fact table itself.
-    pub(super) fn set_base_table(&mut self, table_key: &str) -> Result<(), String> {
-        if table_key == self.fact_key {
-            return Ok(());
+    fn col_type(&self, table_key: &str, column: &str) -> Option<ColumnType> {
+        let tbl = self.model.get_table(table_key)?;
+        let cidx = tbl.get_col_idx(column)?;
+        tbl.col_types.get(cidx).copied()
+    }
+
+    /// v0.12 Frente B (item 2 — agrupamento de texto sem diferenciar
+    /// maiúsculas): true when `table_key.column` has two rows whose text
+    /// differs only by case (e.g. "ABC"/"abc") — i.e. SQL's case-SENSITIVE
+    /// `=`/`GROUP BY` would treat them as distinct members, disagreeing
+    /// with the DAX engine's `ValueKey::Text` fold (`trim().to_lowercase()`
+    /// — see `dax::mod.rs`). Checked against the model's own already
+    /// in-memory row data (dimension tables are small; this never touches
+    /// the potentially huge fact table pushdown exists to avoid
+    /// materializing).
+    pub(super) fn text_case_collision(&self, table_key: &str, column: &str) -> bool {
+        let Some(tbl) = self.model.get_table(table_key) else {
+            return false;
+        };
+        let Some(cidx) = tbl.get_col_idx(column) else {
+            return false;
+        };
+        let mut exact: HashSet<String> = HashSet::new();
+        let mut folded: HashSet<String> = HashSet::new();
+        for row in &tbl.rows {
+            if let DaxValue::Text(s) = &row[cidx] {
+                let t = s.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                exact.insert(t.to_string());
+                folded.insert(t.to_lowercase());
+            }
         }
-        if self.extra.is_some() {
-            return Err("pushdown round 1: categoria em uma 2ª tabela depois de um filtro já ter fixado outra".to_string());
-        }
-        let rel = self.find_rel(&self.fact_key, table_key).ok_or_else(|| {
-            format!(
-                "sem relacionamento ativo e unidirecional de '{}' para '{}' (categoria)",
-                self.fact_key, table_key
-            )
-        })?;
-        let dim_duckdb = self
-            .model
-            .duckdb_table_name(table_key)
-            .ok_or_else(|| format!("tabela '{}' sem tabela DuckDB", table_key))?
-            .to_string();
-        // v0.11 Frente H (item b): `IS NOT DISTINCT FROM` instead of `=` so a
-        // genuinely BLANK (NULL) FK matches a genuinely BLANK dimension key,
-        // the same way the DAX evaluator's relationship propagation does
-        // (`ValueKey::Blank` is a normal, matchable key there, not excluded).
-        self.join_sql = Some(format!(
-            "LEFT JOIN {} AS b1 ON b1.{} IS NOT DISTINCT FROM b0.{}",
-            quote_ident(&self.fact_duckdb),
-            quote_ident(&rel.from_column),
-            quote_ident(&rel.to_column),
-        ));
-        self.base_key = table_key.to_string();
-        self.base_duckdb = dim_duckdb;
-        self.extra = Some((self.fact_key.clone(), "b1".to_string()));
-        self.dim_join_presence = Some(format!("b1.{}", quote_ident(&rel.from_column)));
-        Ok(())
+        exact.len() != folded.len()
     }
 
     /// SQL for `table_key.column`, resolving which alias (`b0`/`b1`) hosts
-    /// it, joining the second table in on first use when the base is still
-    /// the fact table (fact -> dimension direction).
+    /// it, joining the second table in on first use (always `fact -> dim`
+    /// direction now — see module doc).
     pub(super) fn col_ref(&mut self, table_key: &str, column: &str) -> Result<String, String> {
         if table_key == self.base_key {
             return Ok(format!("b0.{}", quote_ident(column)));
@@ -131,12 +120,6 @@ impl<'m> Joiner<'m> {
                 table_key, self.base_key, ek
             ));
         }
-        if self.base_key != self.fact_key {
-            // Base was re-based to a dimension (category); the fact table is
-            // already the reserved `extra` slot, so any other table has no
-            // room left.
-            return Err(format!("tabela '{}' não alcançável no pushdown (round 1)", table_key));
-        }
         let rel = self.find_rel(&self.fact_key, table_key).ok_or_else(|| {
             format!("sem relacionamento ativo e unidirecional de '{}' para '{}'", self.fact_key, table_key)
         })?;
@@ -145,6 +128,25 @@ impl<'m> Joiner<'m> {
             .duckdb_table_name(table_key)
             .ok_or_else(|| format!("tabela '{}' sem tabela DuckDB", table_key))?
             .to_string();
+        // v0.12 Frente B: a Text relationship key compared case-sensitively
+        // (`IS NOT DISTINCT FROM`) would disagree with the DAX engine's
+        // case-insensitive `value_key()` match (e.g. FK "ABC" must match a
+        // dimension key "abc") the moment the key column actually holds
+        // case variants. Detecting and folding that case in SQL can't also
+        // guarantee the group label a collision would need (which exact
+        // casing "wins"), so this rejects outright instead of guessing —
+        // falls back to the always-correct DAX engine, per this module's
+        // "nunca aproxima" rule.
+        if self.col_type(&self.fact_key, &rel.from_column) == Some(ColumnType::Text)
+            && (self.text_case_collision(&self.fact_key, &rel.from_column) || self.text_case_collision(table_key, &rel.to_column))
+        {
+            return Err(format!(
+                "relacionamento '{}[{}]' -> '{}[{}]': chave de texto tem valores que diferem só em \
+                 maiúsculas/minúsculas (ex.: 'ABC'/'abc') — pushdown não garante paridade de rótulo/contagem, \
+                 cai para o motor DAX",
+                self.fact_key, rel.from_column, table_key, rel.to_column
+            ));
+        }
         self.join_sql = Some(format!(
             "LEFT JOIN {} AS b1 ON b0.{} IS NOT DISTINCT FROM b1.{}",
             quote_ident(&dim_duckdb),

@@ -6,12 +6,10 @@
     "noUnusedParameters": true
   },
   "include": [
-    "src/engine/shared/**/*",
-    "src/engine/model/**/*"
+    "src/lib/model/**/*"
   ],
   "exclude": [
-    "src/engine/shared/**/__tests__/**/*",
-    "src/engine/model/**/__tests__/**/*",
+    "src/lib/model/**/__tests__/**/*",
     "dist"
   ]
 }

@@ -16,11 +16,14 @@ const AGG_OPS: { value: AggOp; label: string }[] = [
 
 export const GroupByDialog: React.FC<{
   columns: string[];
+  initial?: { keys: string[]; aggregations: Agg[] };
   onClose: () => void;
   onApply: (args: { keys: string[]; aggregations: Agg[] }) => void;
-}> = ({ columns, onClose, onApply }) => {
-  const [keys, setKeys] = useState<string[]>(columns.slice(0, 1));
-  const [aggs, setAggs] = useState<Agg[]>([{ name: `${columns[0] || 'Contagem'} - Soma`, op: 'sum', column: columns[0] }]);
+}> = ({ columns, initial, onClose, onApply }) => {
+  const [keys, setKeys] = useState<string[]>(initial ? initial.keys : columns.slice(0, 1));
+  const [aggs, setAggs] = useState<Agg[]>(
+    initial ? initial.aggregations : [{ name: `${columns[0] || 'Contagem'} - Soma`, op: 'sum', column: columns[0] }],
+  );
 
   const toggleKey = (col: string) => {
     setKeys(ks => (ks.includes(col) ? ks.filter(k => k !== col) : [...ks, col]));

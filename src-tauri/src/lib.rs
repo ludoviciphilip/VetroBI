@@ -193,7 +193,7 @@ fn open_pbip_project(
                                 .collect::<HashMap<String, String>>()
                         })
                         .unwrap_or_default();
-                    dax::DaxTableInput {
+                    dax::DaxTableInput { calculation_group: None, 
                         name: t.table_name.clone(),
                         columns: t.columns.iter().map(|c| c.name.clone()).collect(),
                         rows: t.rows.clone(),
@@ -213,8 +213,7 @@ fn open_pbip_project(
                     to_table: r.to_table.clone(),
                     to_column: r.to_column.clone(),
                     cross_filter_direction: r.cross_filter_direction.clone(),
-                    is_active: r.is_active,
-                })
+                    is_active: r.is_active, cardinality: "N:1".into(), })
                 .collect(),
             measures: summary
                 .tables
@@ -249,6 +248,25 @@ fn save_pbip_project(target_dir: String, payload: ExportPbipPayload) -> Result<S
     pbi::pbip_writer::save_pbip_project(&PathBuf::from(target_dir), &payload)
 }
 
+/// Grava texto arbitrário num caminho absoluto escolhido pelo diálogo de
+/// salvar do Tauri (plugin dialog). Usado pela exportação `.insight`: o
+/// frontend monta o JSON e pede o caminho via `save()` do plugin-dialog;
+/// este comando só escreve, sem silenciar erros (ver bug #1 do v0.12-D:
+/// o `<a download>` antigo falhava sem aviso dentro do webview Tauri).
+#[tauri::command]
+fn save_text_file(path: String, content: String) -> Result<String, String> {
+    let target = PathBuf::from(&path);
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Falha ao preparar o diretório de destino: {e}"))?;
+        }
+    }
+    std::fs::write(&target, content)
+        .map_err(|e| format!("Falha ao gravar o arquivo em {}: {e}", target.display()))?;
+    Ok(path)
+}
+
 #[tauri::command]
 fn sync_model_to_rust(
     state: State<'_, AppState>,
@@ -278,6 +296,41 @@ fn sync_model_to_rust(
         .map_err(|_| "Lock DaxModel corrompido".to_string())?;
     guard.sync_from_payload_with_duckdb(payload, freshly_loaded);
     Ok(count)
+}
+
+/// v0.12 Frente A2 (RLS): loads role definitions (from TMDL
+/// `definition/roles/*.tmdl` via `open_pbip_project`, or the UI's own role
+/// editor in `GovernanceView.tsx`). Independent from `sync_model_to_rust` so
+/// switching "view as role" never requires resyncing the whole model.
+#[tauri::command]
+fn set_rls_roles(state: State<'_, AppState>, roles: Vec<dax::DaxRoleInput>) -> Result<(), String> {
+    let mut guard = state.dax_model.lock().map_err(|_| "Lock DaxModel corrompido".to_string())?;
+    guard.roles = roles;
+    // Dropping active roles no longer defined avoids a stale "visualizar
+    // como papel" silently keeping an old filter active.
+    let known: std::collections::HashSet<String> =
+        guard.roles.iter().map(|r| r.name.to_lowercase()).collect();
+    guard.active_roles.retain(|r| known.contains(&r.to_lowercase()));
+    Ok(())
+}
+
+/// v0.12 Frente A2 (RLS): "visualizar como papel". Empty = Admin geral
+/// (sem restrição). Vários papéis simultâneos unem (OR) as linhas visíveis
+/// por tabela — ver `dax::build_rls_row_masks`.
+#[tauri::command]
+fn set_active_roles(state: State<'_, AppState>, roles: Vec<String>) -> Result<(), String> {
+    let mut guard = state.dax_model.lock().map_err(|_| "Lock DaxModel corrompido".to_string())?;
+    guard.active_roles = roles;
+    Ok(())
+}
+
+/// v0.12 Frente A2 (RLS): usuário simulado para `USERPRINCIPALNAME()`/
+/// `USERNAME()` dentro de uma `tablePermission`. Vazio por padrão.
+#[tauri::command]
+fn set_simulated_user(state: State<'_, AppState>, user: String) -> Result<(), String> {
+    let mut guard = state.dax_model.lock().map_err(|_| "Lock DaxModel corrompido".to_string())?;
+    guard.simulated_user = user;
+    Ok(())
 }
 
 #[tauri::command]
@@ -690,7 +743,11 @@ pub fn run() {
             open_pbip_project,
             open_pbix_file,
             save_pbip_project,
+            save_text_file,
             sync_model_to_rust,
+            set_rls_roles,
+            set_active_roles,
+            set_simulated_user,
             evaluate_dax_native,
             evaluate_dax_batch_native,
             query_visual_native,

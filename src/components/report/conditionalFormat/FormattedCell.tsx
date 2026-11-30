@@ -6,7 +6,7 @@
  */
 import React from 'react';
 import type { CSSProperties, ReactNode } from 'react';
-import type { FormatResult } from '../../../engine/conditionalFormat';
+import type { FormatResult } from '../../../lib/conditionalFormat';
 import { ConditionalIcon } from './icons';
 
 export function FormattedCell({

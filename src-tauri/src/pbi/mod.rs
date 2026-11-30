@@ -43,6 +43,28 @@ pub struct PbiPartitionMeta {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PbiCalculationItemMeta {
+    pub name: String,
+    pub expression: String,
+    #[serde(default)]
+    pub ordinal: i32,
+    #[serde(default)]
+    pub format_string_expression: Option<String>,
+}
+
+/// v0.12 Frente A2: TMDL `calculationGroup` block on a table (standard
+/// Power BI TMDL — see `docs/TS_ONLY_INVENTORY.md` §1 for why this was
+/// previously treated as "not from the .pbip").
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PbiCalculationGroupMeta {
+    #[serde(default)]
+    pub precedence: i32,
+    pub items: Vec<PbiCalculationItemMeta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PbiTableMeta {
     pub name: String,
     pub columns: Vec<PbiColumnMeta>,
@@ -50,6 +72,31 @@ pub struct PbiTableMeta {
     pub partitions: Vec<PbiPartitionMeta>,
     pub is_calculated: bool,
     pub is_hidden: bool,
+    /// v0.12 Frente A2: `Some` when this table is a calculation group
+    /// dimension (standard TMDL `calculationGroup` block).
+    #[serde(default)]
+    pub calculation_group: Option<PbiCalculationGroupMeta>,
+}
+
+/// v0.12 Frente A2: one `tablePermission` row of a TMDL RLS role
+/// (`definition/roles/<Nome>.tmdl`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PbiRoleTablePermissionMeta {
+    pub table: String,
+    pub filter_expression: String,
+}
+
+/// v0.12 Frente A2: a TMDL RLS role — standard Power BI TMDL (see
+/// `docs/TS_ONLY_INVENTORY.md` §2 for why this was previously treated as
+/// "not from the .pbip"; the Rhino sample project just doesn't have one).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PbiRoleMeta {
+    pub name: String,
+    #[serde(default)]
+    pub model_permission: String,
+    pub table_permissions: Vec<PbiRoleTablePermissionMeta>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +236,29 @@ pub struct PbiVisualMeta {
     pub background_color: Option<String>,
     #[serde(default)]
     pub border_color: Option<String>,
+    // --- v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível na matriz ---
+    /// `objects.subTotals[0].properties.rowSubtotals` — liga/desliga GERAL.
+    #[serde(default)]
+    pub matrix_row_subtotals_enabled: Option<bool>,
+    #[serde(default)]
+    pub matrix_column_subtotals_enabled: Option<bool>,
+    /// Por nível (`perRowLevel`): índices com `levelSubtotalEnabled: false` nas
+    /// entradas seguintes de `subTotals`, alinhados com `matrixRowFields`.
+    #[serde(default)]
+    pub matrix_row_subtotals_per_level: Vec<bool>,
+    #[serde(default)]
+    pub matrix_column_subtotals_per_level: Vec<bool>,
+    /// `rowSubtotalsPosition` ("Top" | "Bottom").
+    #[serde(default)]
+    pub matrix_row_subtotals_position: Option<String>,
+    /// `rowSubtotalsLabel`.
+    #[serde(default)]
+    pub matrix_subtotal_label: Option<String>,
+    /// `objects.total[0].properties.rowTotals`/`columnTotals`.
+    #[serde(default)]
+    pub matrix_row_totals: Option<bool>,
+    #[serde(default)]
+    pub matrix_column_totals: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,6 +293,9 @@ pub struct PbiProjectSummary {
     #[serde(default)]
     pub loaded_tables: Vec<ImportedTablePayload>,
     pub warnings: Vec<String>,
+    /// v0.12 Frente A2: parsed `definition/roles/*.tmdl` (RLS roles).
+    #[serde(default)]
+    pub roles: Vec<PbiRoleMeta>,
 }
 
 /// Decodes UTF-8 or UTF-16LE/BE (with or without BOM, common in .pbix Report/Layout).
@@ -240,7 +313,7 @@ pub fn decode_utf8_or_utf16(bytes: &[u8]) -> String {
     }
 
     // Heuristic for BOM-less UTF-16LE (standard in Power BI Report/Layout and DataModelSchema)
-    if bytes.len() >= 4 && bytes.len() % 2 == 0 {
+    if bytes.len() >= 4 && bytes.len().is_multiple_of(2) {
         let sample_pairs = (bytes.len() / 2).min(64);
         let zero_odd = (0..sample_pairs).filter(|&i| bytes[i * 2 + 1] == 0).count();
         let nonzero_even = (0..sample_pairs).filter(|&i| bytes[i * 2] != 0).count();
@@ -403,6 +476,7 @@ pub fn parse_tmsl_model_json(
                 partitions,
                 is_calculated: is_calculated_table,
                 is_hidden,
+                calculation_group: None,
             });
         }
     }
@@ -599,6 +673,14 @@ pub fn parse_legacy_report_json(json_str: &str) -> Result<Vec<PbiPageMeta>, Stri
                     slicer_show_search: None,
                     background_color: None,
                     border_color: None,
+                    matrix_row_subtotals_enabled: None,
+                    matrix_column_subtotals_enabled: None,
+                    matrix_row_subtotals_per_level: Vec::new(),
+                    matrix_column_subtotals_per_level: Vec::new(),
+                    matrix_row_subtotals_position: None,
+                    matrix_subtotal_label: None,
+                    matrix_row_totals: None,
+                    matrix_column_totals: None,
                 });
             }
         }

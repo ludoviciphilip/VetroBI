@@ -311,7 +311,7 @@ fn edate_eomonth_month_arithmetic() {
 fn weekday_and_quarter_known_anchors() {
     let d = eval("DATE", &[n(2024.0), n(1.0), n(8.0)]); // Monday
     // WEEKDAY default return type 1: Sunday=1..Saturday=7, so Monday=2.
-    assert_eq!(eval("WEEKDAY", &[d.clone()]), DaxValue::Integer(2));
+    assert_eq!(eval("WEEKDAY", std::slice::from_ref(&d)), DaxValue::Integer(2));
     let q = eval("QUARTER", &[eval("DATE", &[n(2024.0), n(11.0), n(1.0)])]);
     assert_eq!(q, DaxValue::Integer(4));
 }

@@ -28,4 +28,4 @@ modules:
     sources:
       - type: git
         url: https://github.com/ludoviciphilip/VetroBI.git
-        tag: v0.11.1
+        tag: v0.12.0

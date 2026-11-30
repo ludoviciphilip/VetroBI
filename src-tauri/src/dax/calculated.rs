@@ -224,7 +224,7 @@ fn apply_calculated_column(model: &mut DaxModel, tkey: &str, display_name: &str,
     let Some(tbl) = model.tables.get_mut(tkey) else { return };
     let col_type = infer_calculated_col_type(&values);
     if let Some(cidx) = tbl.get_col_idx(display_name) {
-        for (row, v) in tbl.rows.iter_mut().zip(values.into_iter()) {
+        for (row, v) in tbl.rows.iter_mut().zip(values) {
             row[cidx] = v;
         }
         tbl.col_types[cidx] = col_type;
@@ -233,7 +233,7 @@ fn apply_calculated_column(model: &mut DaxModel, tkey: &str, display_name: &str,
         tbl.columns.push(display_name.to_string());
         tbl.col_index.insert(display_name.to_lowercase(), cidx);
         tbl.col_types.push(col_type);
-        for (row, v) in tbl.rows.iter_mut().zip(values.into_iter()) {
+        for (row, v) in tbl.rows.iter_mut().zip(values) {
             row.push(v);
         }
     }
@@ -268,7 +268,7 @@ mod tests {
 
     fn base_model() -> DaxModel {
         let mut model = DaxModel::new();
-        let sales = DaxTableInput { column_format_strings: Default::default(),
+        let sales = DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
             duckdb_table: None,
             name: "Sales".into(),
             columns: vec!["Date".into(), "Amount".into(), "CategoryId".into()],
@@ -288,7 +288,7 @@ mod tests {
             expression: None,
             calculated_columns: Default::default(),
         };
-        let categories = DaxTableInput { column_format_strings: Default::default(),
+        let categories = DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
             duckdb_table: None,
             name: "Categories".into(),
             columns: vec!["Id".into(), "Name".into()],
@@ -308,8 +308,7 @@ mod tests {
             to_table: "Categories".into(),
             to_column: "Id".into(),
             cross_filter_direction: "single".into(),
-            is_active: true,
-        };
+            is_active: true, cardinality: "N:1".into(), };
         model.sync_from_payload(DaxModelSyncPayload {
             tables: vec![sales, categories],
             relationships: vec![rel],

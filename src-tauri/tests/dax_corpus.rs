@@ -7,7 +7,8 @@
 
 use vetrobi_lib::dax::functions::{civil_to_days, days_to_civil};
 use vetrobi_lib::dax::{
-    build_filter_context, DaxMeasureInput, DaxModel, DaxModelSyncPayload, DaxRelationshipInput,
+    build_filter_context, DaxCalcGroupInput, DaxCalcItemInput, DaxMeasureInput, DaxModel,
+    DaxModelSyncPayload, DaxRelationshipInput, DaxRoleInput, DaxRoleTablePermission,
     DaxTableInput, DaxValue, NativeFilterInput,
 };
 use serde::Deserialize;
@@ -23,6 +24,24 @@ struct CorpusColumn {
     name: String,
     #[serde(default, rename = "type")]
     col_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CorpusCalcItem {
+    name: String,
+    expression: String,
+    #[serde(default)]
+    ordinal: i32,
+    #[serde(default, rename = "formatStringExpression")]
+    format_string_expression: Option<String>,
+}
+
+/// v0.12 Frente A2: TMDL `calculationGroup` block on a corpus table.
+#[derive(Deserialize)]
+struct CorpusCalcGroup {
+    #[serde(default)]
+    precedence: i32,
+    items: Vec<CorpusCalcItem>,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +69,9 @@ struct CorpusTable {
     /// the production calculated-table engine, not a hand-copied fixture.
     #[serde(default)]
     expression: Option<String>,
+    /// v0.12 Frente A2: `Some` when this table is a calculation group dimension.
+    #[serde(default, rename = "calculationGroup")]
+    calculation_group: Option<CorpusCalcGroup>,
 }
 
 #[derive(Deserialize)]
@@ -69,6 +91,22 @@ struct CorpusMeasure {
 }
 
 #[derive(Deserialize)]
+struct CorpusRoleTablePermission {
+    table: String,
+    #[serde(rename = "filterExpression")]
+    filter_expression: String,
+}
+
+/// v0.12 Frente A2 (RLS): role definitions available on a corpus model.
+/// Not active by default — a case opts in via `CorpusCase::active_roles`.
+#[derive(Deserialize)]
+struct CorpusRole {
+    name: String,
+    #[serde(default, rename = "tablePermissions")]
+    table_permissions: Vec<CorpusRoleTablePermission>,
+}
+
+#[derive(Deserialize)]
 struct CorpusModel {
     tables: Vec<CorpusTable>,
     relationships: Vec<CorpusRelationship>,
@@ -77,6 +115,9 @@ struct CorpusModel {
     /// `models/calculated.json` for RELATED/EARLIER examples.
     #[serde(default, rename = "calculatedColumns")]
     calculated_columns: HashMap<String, HashMap<String, String>>,
+    /// v0.12 Frente A2 (RLS): see `CorpusRole` above.
+    #[serde(default)]
+    roles: Vec<CorpusRole>,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +135,12 @@ struct CorpusCase {
     filters: Vec<CorpusFilter>,
     expected: Value,
     tolerance: Option<f64>,
+    /// v0.12 Frente A2 (RLS): "visualizar como" estes papéis (união/OR).
+    #[serde(default, rename = "activeRoles")]
+    active_roles: Vec<String>,
+    /// v0.12 Frente A2 (RLS): `USERPRINCIPALNAME()`/`USERNAME()` simulados.
+    #[serde(default, rename = "simulatedUser")]
+    simulated_user: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -169,7 +216,15 @@ fn build_model(m: &CorpusModel) -> DaxModel {
                     })
                     .collect(),
             };
-            DaxTableInput {
+            DaxTableInput { calculation_group: t.calculation_group.as_ref().map(|cg| DaxCalcGroupInput {
+                    precedence: cg.precedence,
+                    items: cg.items.iter().map(|it| DaxCalcItemInput {
+                        name: it.name.clone(),
+                        expression: it.expression.clone(),
+                        ordinal: it.ordinal,
+                        format_string_expression: it.format_string_expression.clone(),
+                    }).collect(),
+                }),
                 duckdb_table: None,
                 column_format_strings: Default::default(),
                 name: t.name.clone(),
@@ -200,6 +255,7 @@ fn build_model(m: &CorpusModel) -> DaxModel {
                 to_column: tc,
                 cross_filter_direction: r.cross_filter.clone(),
                 is_active: r.active,
+                cardinality: "N:1".to_string(),
             }
         })
         .collect();
@@ -227,6 +283,19 @@ fn build_model(m: &CorpusModel) -> DaxModel {
             }
         }
     }
+    model.roles = m
+        .roles
+        .iter()
+        .map(|r| DaxRoleInput {
+            name: r.name.clone(),
+            model_permission: "read".to_string(),
+            table_permissions: r
+                .table_permissions
+                .iter()
+                .map(|p| DaxRoleTablePermission { table: p.table.clone(), filter_expression: p.filter_expression.clone() })
+                .collect(),
+        })
+        .collect();
     model
 }
 
@@ -300,6 +369,22 @@ fn dax_corpus_rust_engine() {
                     operator: None,
                 })
                 .collect();
+            // v0.12 Frente A2 (RLS): a case opting into `activeRoles`/`simulatedUser`
+            // evaluates against a per-case clone, never mutating the shared model
+            // other cases (possibly in the same model file) reuse.
+            #[allow(unused_assignments)]
+            let mut cloned_model = None;
+            let model: &DaxModel = if !c.active_roles.is_empty() || c.simulated_user.is_some() {
+                let mut m2 = model.clone();
+                m2.active_roles = c.active_roles.clone();
+                if let Some(u) = &c.simulated_user {
+                    m2.simulated_user = u.clone();
+                }
+                cloned_model = Some(m2);
+                cloned_model.as_ref().unwrap()
+            } else {
+                model
+            };
             let ctx = build_filter_context(&filters, model);
             let expect_error = c.expected.get("error").is_some();
             // panics no motor contam como falha do caso, não do harness

@@ -2,8 +2,8 @@ import React, { useState } from 'react';
 import { X, Plus, Trash2, Edit3, Download, Upload, Check, AlertCircle, Code } from 'lucide-react';
 import { useBiStore } from '../../store/useBiStore';
 import { UserDefinedFunction } from '../../types/bi';
-import { UdfManager } from '../../engine/model/udfManager';
-import { validateDaxFormula } from '../../engine/nativeDax';
+import { UdfManager } from '../../lib/model/udfManager';
+import { validateDaxFormula } from '../../bridge/nativeDax';
 
 interface UdfLibraryModalProps {
   isOpen: boolean;

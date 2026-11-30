@@ -96,43 +96,79 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
 - [x] **Painéis recolhíveis** (Filtros, Visualizações, Dados): recolher/expandir cada painel para maximizar o canvas em telas pequenas, com o estado lembrado por usuário (pedido no teste em notebook, `v0.9.1`).
 - [x] **Windows:** um único `.msi` (pt-BR; o WiX não gera MSI multilíngue) e escolha determinística do instalador no updater.
 - [x] **FilterContext 2.0 no motor Rust:** filtros de tupla, `ALLSELECTED` real, `KEEPFILTERS` sobre tabelas e membro em branco (corpus 383/383).
-- [ ] Pendente para a `v0.11.0`: níveis nas colunas da matriz, filtro cruzado a partir de níveis de data drillados, teste de atualização via `msiexec` e assinatura de código no Windows.
+- [x] Pendente para a `v0.11.0` (concluído na `v0.11.0`; Windows foi para a `v0.16.0`): níveis nas colunas da matriz, filtro cruzado a partir de níveis de data drillados, teste de atualização via `msiexec` e assinatura de código no Windows.
 
 ---
 
 ## `v0.11.0` — Escalabilidade Real (1M–10M+ linhas): Persistência Colunar & SQL Pushdown (Concluído)
 
-> **Diretriz técnica (`Rust-first`):** O motor em TypeScript (`src/engine/`) está congelado como legado e será removido progressivamente; todas as novas funcionalidades são implementadas nativamente em Rust com testes automatizados e casos no corpus DAX.
+> **Diretriz técnica (`Rust-first`):** o motor em TypeScript (`src/engine/`) foi removido na `v0.12.0` — todas as funcionalidades novas são implementadas nativamente em Rust com testes automatizados e casos no corpus DAX.
 
 - [x] Formato de projeto colunar comprimido (cache local DuckDB/Parquet ao lado dos metadados) para abrir milhões de linhas em menos de 1 segundo com baixo consumo de RAM.
 - [x] **Pushdown para DuckDB SQL** em agregações, joins e filtros pesados antes da camada DAX.
 - [x] **Tabelas Calculadas e Colunas Calculadas** (`CALENDAR`, `SUMMARIZE`, `ADDCOLUMNS`, `UNION`) executadas nativamente em Rust.
 - [x] Migração para Rust das funções avançadas de tabela e janela (`CALENDAR`, `CALENDARAUTO`, `SUMMARIZECOLUMNS`, `WINDOW`, `OFFSET`, `INDEX`, `RANK`, `ROWNUMBER`, `CALCULATETABLE`).
-- [ ] **Aumento de cobertura de testes das funções (Rust)** (parcial: 415 testes, nova medição na `v0.12.0`): ampliar a cobertura de funções do crate Rust (base de 75,06% em `docs/TEST_COVERAGE.md`), cobrindo funções ainda sem teste direto (`engine/duckdb_store.rs`, `etl/sql.rs`, `etl/m_from.rs`, `pbi/pbip.rs`, `dax/query_planner.rs`) e exigindo testes unitários + casos no corpus DAX para cada nova feature.
-- [x] **Desligamento progressivo do motor TypeScript legado** (app desktop 100% Rust para cálculo; o TS fica só como reserva do modo navegador e sai na `v0.12.0`): migrar consultas remanescentes (tabela comum, dispersão, Cálculos Visuais, DAX Query View e validação) para o motor Rust nativo e remover módulos legados em `src/engine/`.
 - [x] **Pendências da `v0.10.0`:** níveis nas **colunas** da matriz, filtro cruzado a partir de níveis de data drillados (Ano/Trimestre/Mês), tradução (EN/ES) dos painéis de Indicadores e Dicas de página.
-- [x] **`CALENDARAUTO` ignorando tabelas e colunas calculadas**, como manda a especificação (hoje o calendário gerado entra na varredura).
-- [x] **Desempenho das funções de janela:** cache da partição ordenada, para que OFFSET, INDEX, WINDOW e RANK dentro de iteradores não reordenem a tabela a cada linha.
-- [ ] Windows: assinatura de código (depende de certificado) e teste de atualização via `msiexec`.
-- [x] **Atalhos de teclado** (Ctrl+S, F5, copiar/colar/duplicar visual, Ctrl+/ e outros) e **DAX Query View no Rust**.
-- [ ] **Paridade de agrupamento com o Power BI:** linhas do fato sem correspondência na dimensão devem aparecer como "(Em branco)" nos visuais (hoje são descartadas), e o agrupamento de texto deve ignorar maiúsculas ("a" e "A" no mesmo grupo).
+- [x] **`CALENDARAUTO` ignorando tabelas e colunas calculadas**, como manda a especificação.
+- [x] **Desempenho das funções de janela:** cache da partição ordenada para OFFSET, INDEX, WINDOW e RANK dentro de iteradores.
+- [x] **Atalhos de teclado** (Ctrl+S, F5, copiar/colar/duplicar visual, Ctrl+/ e outros) e **DAX Query View no Rust** (formatos do modelo, posição do erro, snippets executáveis).
+- [x] Migração para Rust de tabela comum, dispersão, Cálculos Visuais, DAX Query View e validação de medidas (o app desktop calcula 100% em Rust).
+- Pendências levadas para a `v0.12.0`: cobertura de testes, paridade de agrupamento ("(Em branco)" e maiúsculas), remoção do motor TypeScript. Windows (assinatura e teste do `msiexec`) foi para a `v0.16.0`.
+
+### `v0.11.1` — Correções no Power Query
+- [x] **Mesclar Colunas** com colunas não-texto (`Text.Combine` + `Text.From`, igual ao Power BI), respeitando a ordem de seleção.
+- [x] **Engrenagem das Etapas Aplicadas** abre o diálogo preenchido e edita a mesma etapa (personalizada, condicional, mesclar, dividir, substituir, filtrar, tipo).
+- [x] Nomes únicos de etapa e de coluna no `.pbip` importado e mensagens de erro de colunas personalizadas que sugerem a fórmula certa.
+- [x] Primeira atualização automática com o nome VetroBI.
 
 ---
 
-## `v0.12.0` — Integração Desktop Linux, Produtividade & CLI/Automação
-- [ ] **Associação nativa de arquivos no Linux:** abrir `.pbip`, `.pbix` e `.insight` com duplo clique no gerenciador de arquivos (via argumentos CLI no Tauri).
-- [ ] **Command Palette (`Ctrl+K`)** para busca rápida de páginas, medidas, tabelas, visuais e ações, além de suporte a **múltiplas janelas**.
-- [ ] **Exportação Profissional & CLI Headless:** PDF multi-página em alta resolução, PNG por visual, exportação CSV/Excel dos dados filtrados de qualquer visual e subcomandos CLI (`vetrobi refresh` / `vetrobi export`) para automação via cron/servidor.
-- [ ] **IA 100% Local (Ollama) + BYOK:** gerar/explicar medidas DAX e diagnosticar modelos usando LLMs locais sem enviar dados para a nuvem.
+## `v0.12.0` — Fundação Limpa & Paridade (motor único em Rust) (Concluído)
+
+> **Diretriz:** limpeza antes de novas funcionalidades. O VetroBI passa a ser **somente desktop**: o modo navegador e o motor TypeScript saem. (Um visualizador web somente leitura de relatórios pode ser avaliado depois da `v1.0`.) Plano detalhado em `docs/V012.md`.
+
+- [x] **Inventário do que só existe no motor TS** e porte para Rust antes de apagar: grupos de cálculo (`SELECTEDMEASURE`), parâmetros de campo (`NAMEOF`), papéis/RLS (visualizar como papel), `GENERATESERIES` (parâmetros what-if) e o que mais o inventário achar.
+- [x] **Remover o motor TypeScript** (`src/engine/expr`, `functions`, `dataEngine`, `daxEngine`, `query/planner`, `etlEngine`, `duckdbEngine`; cerca de 30 mil linhas) e o modo navegador. Utilitários que não são motor (`formatter`, `canvasPresets`, `drill`, `visualSort`, `conditionalFormat`, `migrations`, `storage`, `intellisense`, catálogo DAX) vão para `src/lib`; a ponte `nativeDax` vai para `src/bridge`. `src/engine/` deixou de existir; fora do Tauri o app mostra uma tela "aplicativo desktop" em vez de computar localmente (saiu também o motor ETL de fallback do navegador em `etlClient.ts`).
+- [x] **Corpus DAX somente Rust:** o harness TS e a coluna "TypeScript (legado)" de `DAX_CONFORMANCE.md` saem.
+- [x] **Dividir arquivos gigantes:** `useBiStore.ts` (3,5 mil linhas) em slices (modelo, relatório, Power Query, UI, histórico); `VisualCard.tsx` (2,5 mil) em um componente por tipo de visual; `query_planner.rs` e `etl/sql.rs` por responsabilidade.
+- [x] **Paridade de agrupamento com o Power BI:** linhas do fato sem correspondência na dimensão aparecem como "(Em branco)"; agrupamento de texto sem diferenciar maiúsculas ("a" e "A" no mesmo grupo), no motor e no pushdown.
+- [x] **Power Query:** engrenagem preenchida também em Agrupar, Mesclar Consultas e Coluna de Índice; nomes únicos de etapa e coluna no parser M em Rust (`etl_from_m`), não só no frontend.
+- [x] **Matriz:** subtotal liga/desliga por nível (linhas e colunas). A coluna de subtotal ao lado dos filhos expandidos nos níveis de coluna fica para a `v0.13.0`.
+- [x] **Autocomplete de snippets** ligado ao editor de fórmulas de medida.
+- [x] **Qualidade:** zero avisos em `cargo clippy --all-targets` e `tsc --strict` (confirmado; o projeto não usa eslint). Nova medição de cobertura: **76,51% das funções / 82,04% das linhas** (de 75,63%/81,15%), sem chegar à meta de 85% — ver `docs/TEST_COVERAGE.md` pelos módulos que faltam e o porquê. `docs/COMPATIBILITY.md` revisado contra o estado real (matriz com N níveis, grupos de cálculo/RLS/`NAMEOF` em Rust, só um relacionamento ativo por par, exportação `.insight`/`.pbip`).
 
 ---
 
-## `v0.13.0` — Hardening, Testes E2E, Benchmarks & Canais Oficiais (Pré-1.0)
-- [ ] Suite completa de **testes E2E automatizados** cobrindo importação `.pbip`/`.pbix`, atualização de dados, filtros, temas claro/escuro e exportação.
-- [ ] Benchmarks reproduzíveis para 10k, 100k e 1M+ linhas, zero warnings em `tsc --strict` e `cargo clippy`, e revisão 100% da localização (`EN`, `PT`, `ES`).
-- [ ] Publicação oficial no **Flathub** e atualização automatizada do **AUR (`vetrobi-bin`)** no pipeline de release.
+## `v0.13.0` — Produtividade no Desktop & CLI
+- [ ] **Associação de arquivos:** abrir `.pbip`, `.pbix` e `.insight` com duplo clique (Linux e Windows).
+- [ ] **Paleta de comandos (`Ctrl+K`)** para páginas, medidas, tabelas, visuais e ações; **múltiplas janelas**.
+- [ ] **Exportação:** PDF multipágina em alta resolução, PNG por visual, CSV/Excel dos dados (filtrados) de qualquer visual.
+- [ ] **CLI headless:** `vetrobi refresh` e `vetrobi export` para automação via cron/servidor.
+- [ ] **Matriz:** coluna de subtotal ao lado dos filhos expandidos nos níveis de coluna.
+- [ ] **UDFs (funções DAX definidas pelo usuário, `DEFINE FUNCTION`) no motor Rust:** hoje a biblioteca de UDFs só cria, importa e exporta a definição — chamar uma UDF dentro de uma medida dá erro.
+
+---
+
+## `v0.14.0` — Escala 2
+- [ ] **Pushdown** também em matriz, múltiplos eixos, partes de data (Ano/Trimestre/Mês) e medidas compostas, sempre com teste diferencial contra o motor DAX.
+- [ ] **Caminho rápido do motor** para modelos estrela com vários relacionamentos (hoje só um).
+- [ ] **Carga em lotes Arrow** com memória limitada (a carga Arrow inteira gastou +38% de pico de RAM) e orçamento de memória para 10M+ linhas no motor DAX (hoje ~1,6 GB).
+
+---
+
+## `v0.15.0` — IA Local
+- [ ] **Ollama (100% local) + BYOK:** gerar e explicar medidas DAX e diagnosticar modelos sem enviar dados para a nuvem.
+
+---
+
+## `v0.16.0` — Hardening & Canais Oficiais (Pré-1.0)
+- [ ] **Testes E2E** cobrindo importação `.pbip`/`.pbix`, atualização de dados, filtros, temas claro/escuro e exportação.
+- [ ] **Benchmarks** públicos e reproduzíveis (10k, 100k, 1M, 10M linhas) e revisão completa da localização (`EN`, `PT`, `ES`).
+- [ ] Publicação no **Flathub** e no **AUR (`vetrobi-bin`)**, com atualização automática no pipeline de release.
+- [ ] **Windows:** assinatura de código (depende de certificado) e teste de atualização via `msiexec`.
 
 ---
 
 ## `v1.0.0` — Release Estável (Production-Ready)
-- [ ] Estabilidade garantida do formato de projeto, paridade consolidada para uso diário em produção e ciclo de manutenção sem breaking changes imprevistos.
+- [ ] Formato de projeto estável, paridade consolidada para uso diário em produção e ciclo de manutenção sem mudanças que quebrem compatibilidade.
+- [ ] Depois da `v1.0`, avaliar um **visualizador web somente leitura** de relatórios.

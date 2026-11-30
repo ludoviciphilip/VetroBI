@@ -151,7 +151,7 @@ pub(super) fn eval_first_last_nonblank(
             distinct_vals.push((v.value_key(), v.clone()));
         }
     }
-    distinct_vals.sort_by(|a, b| a.1.as_display_string().cmp(&b.1.as_display_string()));
+    distinct_vals.sort_by_key(|a| a.1.as_display_string());
     if fname == "LASTNONBLANK" {
         distinct_vals.reverse();
     }
@@ -176,10 +176,9 @@ pub(super) fn apply_calculate_modifier(
     row_stack: &[RowContext<'_>],
     vars: &HashMap<String, DaxValue>,
 ) -> Result<(), String> {
-    match expr {
-        Expr::Call { name, args } => {
-            let upper = name.trim().to_uppercase();
-            match upper.as_str() {
+    if let Expr::Call { name, args } = expr {
+        let upper = name.trim().to_uppercase();
+        match upper.as_str() {
                 "REMOVEFILTERS" | "ALL" => {
                     if args.is_empty() {
                         next_ctx.filters.clear();
@@ -516,11 +515,8 @@ pub(super) fn apply_calculate_modifier(
                     }
                     return Ok(());
                 }
-                _ => {}
-            }
+            _ => {}
         }
-        // Handle Boolean column predicate: e.g., dCategorias[DRE] == "Sim" or dCategorias[Saída de Caixa]
-        _ => {}
     }
 
     // Collect referenced table from predicate
@@ -698,7 +694,7 @@ pub(super) fn eval_lookupvalue(
         .get_col_idx(res_col)
         .ok_or_else(|| format!("Coluna '{}[{}]' não encontrada em LOOKUPVALUE", res_table, res_col))?;
 
-    let has_alternate = args.len() >= 4 && args.len() % 2 == 0;
+    let has_alternate = args.len() >= 4 && args.len().is_multiple_of(2);
     let pairs_end = if has_alternate { args.len() - 1 } else { args.len() };
     let alternate = if has_alternate {
         evaluate_ast(&args[args.len() - 1], model, ctx, row_stack, vars)?
@@ -830,7 +826,7 @@ mod tests {
         let mut model = DaxModel::new();
         model.sync_from_payload(DaxModelSyncPayload {
             tables: vec![
-                DaxTableInput { column_format_strings: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
                     duckdb_table: None,
                     name: "d_Produto".into(),
                     columns: vec!["ProdutoID".into(), "Produto".into(), "Categoria".into()],
@@ -843,7 +839,7 @@ mod tests {
                     column_types: vec![],
                     sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
                 },
-                DaxTableInput { column_format_strings: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
                     duckdb_table: None,
                     name: "d_Cliente".into(),
                     columns: vec!["ClienteID".into(), "Cliente".into()],
@@ -855,7 +851,7 @@ mod tests {
                     column_types: vec![],
                     sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
                 },
-                DaxTableInput { column_format_strings: Default::default(),
+                DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
                     duckdb_table: None,
                     name: "f_Vendas".into(),
                     // (ProdutoID, ClienteID): (1,1)x2, (1,2), (2,1), (2,2)x2, (4,1) — a
@@ -874,16 +870,14 @@ mod tests {
                     to_table: "d_Produto".into(),
                     to_column: "ProdutoID".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
                 DaxRelationshipInput {
                     from_table: "f_Vendas".into(),
                     from_column: "ClienteID".into(),
                     to_table: "d_Cliente".into(),
                     to_column: "ClienteID".into(),
                     cross_filter_direction: "single".into(),
-                    is_active: true,
-                },
+                    is_active: true, cardinality: "N:1".into(), },
             ],
             measures: vec![DaxMeasureInput { name: "Total".into(),
                 table_name: "f_Vendas".into(),

@@ -41,13 +41,13 @@ import {
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useBiStore } from '../../store/useBiStore';
-import { exportProjectToFile } from '../../engine/storage';
+import { exportProjectToFile } from '../../lib/storage';
 import { useTranslation } from '../../i18n';
-import { getEffectiveCanvasSize } from '../../engine/shared/canvasPresets';
+import { getEffectiveCanvasSize } from '../../lib/canvasPresets';
 import { subscribeShortcutAction, getShortcutHint } from '../../services/shortcuts/registry';
 import { PowerBiImportModal } from '../modals/PowerBiImportModal';
 import { etlToM } from '../../services/etl/etlClient';
-import { conditionalFormatsToExportPayload } from '../../engine/conditionalFormat';
+import { conditionalFormatsToExportPayload } from '../../lib/conditionalFormat';
 import {
   isTauriRuntime,
   pickFolderDialog,
@@ -151,6 +151,7 @@ export const Ribbon: React.FC<{
     setUpdateModalOpen,
     availableUpdate,
     tables,
+    sourcePbipPath,
   } = useBiStore(useShallow(s => ({
     setActiveView: s.setActiveView,
     addVisual: s.addVisual,
@@ -204,6 +205,7 @@ export const Ribbon: React.FC<{
     setUpdateModalOpen: s.setUpdateModalOpen,
     availableUpdate: s.availableUpdate,
     tables: s.tables,
+    sourcePbipPath: s.sourcePbipPath,
   })));
 
   const handleAddVisualToReport = (type: Parameters<typeof addVisual>[0]) => {
@@ -256,9 +258,20 @@ export const Ribbon: React.FC<{
     return () => clearTimeout(timer);
   }, [refreshStatus, setRefreshStatus]);
 
-  const handleExportProject = () => {
+  const handleExportProject = async () => {
     const state = getProjectState();
-    exportProjectToFile(state, `${projectName.replace(/\s+/g, '_')}.insight`);
+    try {
+      const result = await exportProjectToFile(state, `${projectName.replace(/\s+/g, '_')}.insight`);
+      if (result.saved && result.path) {
+        setRefreshStatus({
+          type: 'success',
+          message: `Projeto exportado com sucesso em:\n${result.path}`,
+          timestamp: new Date().toLocaleTimeString('pt-BR'),
+        });
+      }
+    } catch (err: any) {
+      alert(`Erro ao exportar o arquivo .insight: ${err?.message || err}`);
+    }
   };
 
   const handleExportPbip = async () => {
@@ -268,6 +281,23 @@ export const Ribbon: React.FC<{
     }
     const folder = await pickFolderDialog('Selecione a pasta para salvar o projeto .pbip');
     if (!folder) return;
+
+    // Bug #2 (v0.12-D): se a pasta escolhida é a mesma de onde o projeto
+    // foi importado (ou uma pasta dentro dela), o `.pbip` exportado
+    // SOBRESCREVE os arquivos originais do usuário. Nunca faz isso em
+    // silêncio: pede confirmação explícita antes de prosseguir.
+    const normalize = (p: string) => p.replace(/[/\\]+$/, '').toLowerCase();
+    const sourceDir = sourcePbipPath ? normalize(sourcePbipPath.replace(/\.pbip$/i, '')) : null;
+    const targetDir = normalize(folder);
+    const willOverwriteOriginal = !!sourceDir && (targetDir === sourceDir || sourceDir.startsWith(targetDir + '/') || targetDir.startsWith(sourceDir));
+    if (willOverwriteOriginal) {
+      const confirmed = window.confirm(
+        `Esta pasta parece ser a mesma do projeto .pbip original (${sourcePbipPath}).\n\n` +
+          'Exportar aqui vai SOBRESCREVER os arquivos originais. Não há backup automático.\n\n' +
+          'Deseja continuar mesmo assim?'
+      );
+      if (!confirmed) return;
+    }
 
     const state = getProjectState();
     // Round-trip M: tabelas com consulta ETL exportam o M gerado das etapas.
@@ -315,12 +345,15 @@ export const Ribbon: React.FC<{
             isCalculated: c.isCalculated,
             expression: c.expression,
           })),
+          // v0.12 Frente A2: grupo de cálculo (round-trip com o .pbip real).
+          calculationGroup: t.calculationGroup,
         })),
         relationships: state.relationships.map(r => ({
           fromTable: r.fromTable,
           fromColumn: r.fromColumn,
           toTable: r.toTable,
           toColumn: r.toColumn,
+          cardinality: r.cardinality,
           crossFilterDirection: r.crossFilterDirection,
           isActive: r.isActive,
         })),
@@ -376,6 +409,15 @@ export const Ribbon: React.FC<{
             matrixRowFields: v.dataConfig.matrixRowFields ?? [],
             // v0.11 Rodada 2 (Frente I): N níveis nas COLUNAS no round-trip .pbip.
             matrixColumnFields: v.dataConfig.matrixColumnFields ?? [],
+            // v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível no round-trip .pbip.
+            matrixRowSubtotalsEnabled: v.dataConfig.matrixFormat?.rowSubtotalsEnabled ?? null,
+            matrixColumnSubtotalsEnabled: v.dataConfig.matrixFormat?.columnSubtotalsEnabled ?? null,
+            matrixRowSubtotalsPerLevel: v.dataConfig.matrixFormat?.rowSubtotals ?? [],
+            matrixColumnSubtotalsPerLevel: v.dataConfig.matrixFormat?.columnSubtotals ?? [],
+            matrixRowSubtotalsPosition: v.dataConfig.matrixFormat?.totalPosition === 'first' ? 'Top' : v.dataConfig.matrixFormat?.totalPosition === 'last' ? 'Bottom' : null,
+            matrixSubtotalLabel: v.dataConfig.matrixFormat?.subtotalLabel ?? null,
+            matrixRowTotals: v.dataConfig.matrixFormat?.rowTotals ?? null,
+            matrixColumnTotals: v.dataConfig.matrixFormat?.columnTotals ?? null,
           })),
         })),
         themeName: state.activeThemeId || theme || 'VetroTheme',
@@ -394,6 +436,11 @@ export const Ribbon: React.FC<{
           scope: Array.isArray(bm.scope) ? bm.scope : [],
           visualState: bm.visualState ?? null,
           slicerSelections: bm.slicerSelections ?? null,
+        })),
+        // v0.12 Frente A2 (RLS): papéis, round-trip com o .pbip real.
+        roles: (state.rlsRoles || []).map(r => ({
+          name: r.name,
+          tablePermissions: r.rules.map(rule => ({ table: resolveTableName(rule.tableId), filterExpression: rule.filterExpression })),
         })),
       });
       alert(`Projeto .pbip exportado com sucesso em:\n${savedPath}`);

@@ -85,7 +85,7 @@ pub(super) fn eval_date_boundary(
     let Some(Expr::TableColRef { table, column }) = args.first() else {
         return Err(format!("{} requer referência Tabela[Data]", fname));
     };
-    let bound_keys = resolve_date_boundary_keys(model, ctx, table, column, &fname);
+    let bound_keys = resolve_date_boundary_keys(model, ctx, table, column, fname);
     if let Some(ValueKey::Date(secs)) = bound_keys.into_iter().min() {
         Ok(DaxValue::DateTime(secs as f64 / 86_400.0))
     } else {

@@ -21,9 +21,9 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { useBiStore } from '../../store/useBiStore';
 import { Filter, Measure, Page, Relationship, Table, Visual, VisualType } from '../../types/bi';
-import { CURRENT_ENGINE_VERSION } from '../../engine/migrations';
+import { CURRENT_ENGINE_VERSION } from '../../lib/migrations';
 import { drillConfigFromPbiMeta } from '../report/drill/pbiImport';
-import { conditionalFormatsFromPbiMeta } from '../../engine/conditionalFormat';
+import { conditionalFormatsFromPbiMeta } from '../../lib/conditionalFormat';
 
 interface PowerBiImportModalProps {
   isOpen: boolean;
@@ -174,6 +174,20 @@ export const PowerBiImportModal: React.FC<PowerBiImportModalProps> = ({
         duckdbTable: loaded?.tableName,
         rowsTruncated: loaded?.truncated,
         totalRows: loaded?.totalRows,
+        // v0.12 Frente A2: grupo de cálculo real do .pbip (TMDL padrão do
+        // Power BI -- ver docs/TS_ONLY_INVENTORY.md §1, corrigido: isto
+        // NÃO é algo exclusivo do projeto do Luis).
+        calculationGroup: t.calculationGroup
+          ? {
+              precedence: t.calculationGroup.precedence,
+              items: t.calculationGroup.items.map((it: { name: string; expression: string; ordinal?: number; formatStringExpression?: string | null }) => ({
+                name: it.name,
+                expression: it.expression,
+                ordinal: it.ordinal,
+                formatStringExpression: it.formatStringExpression || undefined,
+              })),
+            }
+          : undefined,
       };
     });
 
@@ -320,7 +334,11 @@ export const PowerBiImportModal: React.FC<PowerBiImportModalProps> = ({
       bookmarks: [],
       dashboardTiles: [],
       goals: [],
-      rlsRoles: [],
+      rlsRoles: (summary.roles || []).map((r, rIdx) => ({
+        id: `pbi_role_${rIdx}_${r.name}`,
+        name: r.name,
+        rules: r.tablePermissions.map(p => ({ tableId: p.table, filterExpression: p.filterExpression })),
+      })),
       whatIfParameters: [],
       calculationGroups: [],
       userDefinedFunctions: [],

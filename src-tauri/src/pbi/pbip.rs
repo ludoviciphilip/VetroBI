@@ -31,6 +31,7 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
     let mut pages = Vec::new();
     let mut power_query_scripts = Vec::new();
     let mut warnings = Vec::new();
+    let mut roles = Vec::new();
 
     if let Some(sem_dir) = &semantic_dir {
         let def_dir = sem_dir.join("definition");
@@ -78,6 +79,23 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
                                 && !r.to_table.starts_with("DateTableTemplate_")
                         })
                         .collect();
+                }
+            }
+            // v0.12 Frente A2 (RLS): standard Power BI TMDL, `definition/roles/*.tmdl`.
+            let roles_dir = def_dir.join("roles");
+            if roles_dir.is_dir() {
+                for entry in WalkDir::new(&roles_dir).max_depth(1).into_iter().flatten() {
+                    if entry.path().extension().and_then(|s| s.to_str()) == Some("tmdl") {
+                        if let Ok(content) = fs::read_to_string(entry.path()) {
+                            match tmdl::parse_role_tmdl(&content) {
+                                Some(role) => roles.push(role),
+                                None => warnings.push(format!(
+                                    "TMDL de papel '{}' sem declaração 'role'.",
+                                    entry.path().file_name().and_then(|s| s.to_str()).unwrap_or("")
+                                )),
+                            }
+                        }
+                    }
                 }
             }
         } else {
@@ -130,6 +148,7 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
         power_query_scripts,
         loaded_tables,
         warnings,
+        roles,
     })
 }
 
@@ -437,6 +456,15 @@ fn parse_pbir_visual_json(vj: &JsonValue, page_id: &str, v_idx: usize) -> Option
     } else {
         None
     };
+    // v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível (round-trip
+    // com `pbip_writer::write_pbip_project`, que grava nos mesmos objetos).
+    // Reconstrói a mesma lista de campos usada por `matrixRowFields`/
+    // `matrixColumnFields` (TS: `drillConfigFromPbiMeta`) para casar o
+    // `selector.metadata` de cada entrada por nível com seu índice.
+    let row_field_list: Vec<String> = category_field.iter().cloned().chain(drill_fields.iter().cloned()).collect();
+    let col_field_list: Vec<String> = legend_field.iter().cloned().chain(legend_drill_fields.iter().cloned()).collect();
+    let matrix_subtotals = extract_pbir_matrix_subtotals(visual_obj, &row_field_list, &col_field_list);
+    let matrix_totals = extract_pbir_matrix_totals(visual_obj);
 
     let id = vj
         .get("name")
@@ -496,6 +524,14 @@ fn parse_pbir_visual_json(vj: &JsonValue, page_id: &str, v_idx: usize) -> Option
         slicer_show_search,
         background_color: extract_pbir_container_color(visual_obj, vj, "background"),
         border_color: extract_pbir_container_color(visual_obj, vj, "border"),
+        matrix_row_subtotals_enabled: matrix_subtotals.row_subtotals_enabled,
+        matrix_column_subtotals_enabled: matrix_subtotals.column_subtotals_enabled,
+        matrix_row_subtotals_per_level: matrix_subtotals.row_per_level,
+        matrix_column_subtotals_per_level: matrix_subtotals.column_per_level,
+        matrix_row_subtotals_position: matrix_subtotals.row_position,
+        matrix_subtotal_label: matrix_subtotals.label,
+        matrix_row_totals: matrix_totals.0,
+        matrix_column_totals: matrix_totals.1,
     })
 }
 
@@ -956,6 +992,99 @@ fn extract_pbir_slicer_self_filter(visual_obj: &JsonValue) -> PbirSlicerSelfFilt
         };
     }
     PbirSlicerSelfFilter::default()
+}
+
+/// v0.12 Rodada 4 (Frente H): `objects.subTotals` do `pivotTable` — lido de
+/// `visual.json` igual é gravado por `pbip_writer::build_pbir_matrix_subtotal_objects`.
+/// Esquema confirmado contra a documentação oficial do "Total and Subtotal
+/// API" (`learn.microsoft.com/power-bi/developer/visuals/total-subtotal-api`:
+/// `rowSubtotals`/`rowSubtotalsPerLevel`/`columnSubtotals`/`columnSubtotalsPerLevel`/
+/// `levelSubtotalEnabled`/`rowSubtotalsType` no objeto `subTotals`) e contra
+/// exemplos reais de tema/relatório PBIR (`rowSubtotalsPosition`,
+/// `rowSubtotalsLabel`) levantados para esta frente — ver relatório.
+/// Entrada 0 = propriedades gerais; entradas seguintes (com `selector.metadata`
+/// = campo qualificado) = `levelSubtotalEnabled: false` por nível desligado.
+#[derive(Default)]
+struct PbirMatrixSubtotals {
+    row_subtotals_enabled: Option<bool>,
+    column_subtotals_enabled: Option<bool>,
+    row_per_level: Vec<bool>,
+    column_per_level: Vec<bool>,
+    row_position: Option<String>,
+    label: Option<String>,
+}
+
+fn extract_pbir_bool_literal(node: &JsonValue) -> Option<bool> {
+    let raw = node.get("expr").and_then(|e| e.get("Literal")).and_then(|l| l.get("Value")).and_then(|v| v.as_str())?;
+    Some(strip_pbir_literal(raw).eq_ignore_ascii_case("true"))
+}
+
+fn extract_pbir_string_literal(node: &JsonValue) -> Option<String> {
+    let raw = node.get("expr").and_then(|e| e.get("Literal")).and_then(|l| l.get("Value")).and_then(|v| v.as_str())?;
+    let clean = strip_pbir_literal(raw);
+    if clean.is_empty() { None } else { Some(clean) }
+}
+
+fn extract_pbir_matrix_subtotals(visual_obj: &JsonValue, row_fields: &[String], col_fields: &[String]) -> PbirMatrixSubtotals {
+    let mut out = PbirMatrixSubtotals::default();
+    let Some(entries) = visual_obj.get("objects").and_then(|o| o.get("subTotals")).and_then(|v| v.as_array()) else {
+        return out;
+    };
+    out.row_per_level = vec![true; row_fields.len()];
+    out.column_per_level = vec![true; col_fields.len()];
+    for entry in entries {
+        let Some(props) = entry.get("properties").and_then(|p| p.as_object()) else { continue };
+        let selector = entry.get("selector").and_then(|s| s.get("metadata")).and_then(|v| v.as_str());
+        if let Some(field) = selector {
+            // Entrada por nível: `levelSubtotalEnabled: false` desliga aquele campo
+            // (linha OU coluna — procura nos dois, o campo só existe num dos lados).
+            let enabled = props.get("levelSubtotalEnabled").and_then(extract_pbir_bool_literal).unwrap_or(true);
+            let (tbl, bare) = normalize_pbir_query_ref(field);
+            let matches = |f: &str| f.eq_ignore_ascii_case(field) || f.eq_ignore_ascii_case(&bare) || tbl.as_deref().is_some_and(|t| f.eq_ignore_ascii_case(&format!("{}.{}", t, bare)));
+            if let Some(i) = row_fields.iter().position(|f| matches(f)) {
+                out.row_per_level[i] = enabled;
+            } else if let Some(i) = col_fields.iter().position(|f| matches(f)) {
+                out.column_per_level[i] = enabled;
+            }
+            continue;
+        }
+        if let Some(v) = props.get("rowSubtotals").and_then(extract_pbir_bool_literal) {
+            out.row_subtotals_enabled = Some(v);
+        }
+        if let Some(v) = props.get("columnSubtotals").and_then(extract_pbir_bool_literal) {
+            out.column_subtotals_enabled = Some(v);
+        }
+        if let Some(v) = props.get("rowSubtotalsPosition").and_then(extract_pbir_string_literal) {
+            out.row_position = Some(v);
+        }
+        if let Some(v) = props.get("rowSubtotalsLabel").and_then(extract_pbir_string_literal) {
+            out.label = Some(v);
+        }
+    }
+    out
+}
+
+/// `objects.total` (card "Totais" do Power BI Desktop): `rowTotals`/`columnTotals`
+/// — nomes de propriedade conforme pedidos no contrato desta frente
+/// (`docs/V012.md` Rodada 4); não confirmados 1:1 contra o schema oficial (que
+/// documenta só um `totals` booleano único em exemplos de tema), então o
+/// round-trip é fechado pelo PRÓPRIO escritor desta frente — ver relatório.
+fn extract_pbir_matrix_totals(visual_obj: &JsonValue) -> (Option<bool>, Option<bool>) {
+    let Some(entry) = visual_obj
+        .get("objects")
+        .and_then(|o| o.get("total"))
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+    else {
+        return (None, None);
+    };
+    let Some(props) = entry.get("properties").and_then(|p| p.as_object()) else {
+        return (None, None);
+    };
+    (
+        props.get("rowTotals").and_then(extract_pbir_bool_literal),
+        props.get("columnTotals").and_then(extract_pbir_bool_literal),
+    )
 }
 
 /// Caixa de busca do segmentador: `objects.searchBox[0].properties.show`.

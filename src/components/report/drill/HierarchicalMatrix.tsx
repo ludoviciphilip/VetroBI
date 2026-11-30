@@ -3,8 +3,8 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Filter as FilterIcon, SquareMinus, Squ
 import { Visual } from '../../../types/bi';
 import { useBiStore } from '../../../store/useBiStore';
 import { useTranslation } from '../../../i18n';
-import { globalDataEngine, formatValue, formatCurrency, formatNumber, formatPercent } from '../../../engine/dataEngine';
-import { applyVisualSort, fieldMatches, VisualSortSpec } from '../../../engine/visualSort';
+import { formatValue, formatCurrency, formatNumber, formatPercent } from '../../../lib/formatter';
+import { applyVisualSort, buildVisualSortSpec, fieldMatches, VisualSortSpec } from '../../../lib/visualSort';
 import {
   BLANK_LABEL,
   DrillLevel,
@@ -13,11 +13,12 @@ import {
   describeDrillFilterSpecs,
   isMatrixPathExpanded,
   toggleMatrixPath,
-} from '../../../engine/drill';
+} from '../../../lib/drill';
 import { patchForHeaderClick } from '../visualSortOptions';
 import { getFieldFormat, activeFormats, styleForTotalCell } from '../conditionalFormat/apply';
 import { FormattedCell } from '../conditionalFormat/FormattedCell';
 import { MatrixColumnNode, MatrixNode, MatrixQueryResult } from './engineQuery';
+import { filterValueForCategoryLabel } from '../blankMember';
 
 export interface HierarchicalMatrixProps {
   visual: Visual;
@@ -121,13 +122,22 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
   onCellHover,
 }) => {
   const measures = useBiStore(s => s.measures);
+  const tables = useBiStore(s => s.tables);
   const updateVisual = useBiStore(s => s.updateVisual);
   const setCrossFilter = useBiStore(s => s.setCrossFilter);
   const setDrillCrossFilter = useBiStore(s => s.setDrillCrossFilter);
   const { t } = useTranslation();
   const mt = t.matrix;
-  /** Substitui o rótulo padrão "(Em branco)" do motor (`BLANK_LABEL`) pela tradução ativa. */
-  const localizeLabel = (label: string): string => (label === BLANK_LABEL ? mt.blank : label);
+  /** Rótulo do membro em branco (nó da matriz, com `key`): usa a CHAVE
+   * (`null` tanto para uma linha de dimensão literalmente em branco quanto
+   * para o bucket sintético de órfãos — ver `matrix_columns.rs`), nunca o
+   * rótulo em si — robusto contra uma string real "Sem dados" nos dados
+   * (que teria `key` igual à própria string, não `null`). */
+  const localizeNodeLabel = (node: { key: unknown; label: string }): string => (node.key === null ? mt.blank : node.label);
+  /** Mesma troca para rótulos SEM chave disponível (ex.: `name` da legenda
+   * de 1 nível, antes do pivô de N níveis nas colunas) — sinal mais fraco
+   * (string), mantido só por compatibilidade com esse caminho mais antigo. */
+  const localizeLabel = (label: string): string => (label === BLANK_LABEL || label === 'Sem dados' ? mt.blank : label);
   const dc = visual.dataConfig;
   // v0.11 Rodada 2 (Frente I): com N níveis nas colunas, `seriesNames` fica
   // vazio e as "colunas" vêm de `data.columnHeader` (achatado em `columnLeaves`).
@@ -178,9 +188,20 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
     return any ? acc : null;
   };
 
+  // v0.12 Rodada 4 (Frente H): subtotal de linha liga/desliga GERAL + por nível.
+  // `rowSubtotalsOn(depth)` só vale para a linha "extra" que um grupo EXPANDIDO
+  // mostra (seu próprio agregado, ao lado dos filhos) — um grupo RECOLHIDO
+  // continua aparecendo sempre (é a única forma de ver aquele grupo), então
+  // desligar o subtotal nunca esconde folha nem muda nenhum valor, só a linha
+  // de subtotal em si. Mesmo princípio de `columnSubtotalsOn` abaixo.
+  const mf = dc.matrixFormat;
+  const rowSubtotalsMasterOn = mf?.rowSubtotalsEnabled !== false;
+  const rowSubtotalsOn = (depth: number) => rowSubtotalsMasterOn && (mf?.rowSubtotals?.[depth] ?? true) !== false;
+  const rowTotalPosition: 'first' | 'last' = mf?.totalPosition ?? 'first';
+
   const rows: FlatRow[] = useMemo(() => {
     if (!data) return [];
-    const base = globalDataEngine.getVisualSortSpec(visual);
+    const base = buildVisualSortSpec(visual, tables, measures);
     const specFor = (depth: number, nodes: MatrixNode[]): VisualSortSpec => {
       const lv = levels[depth];
       const indexKeys = new Map<string, unknown>(nodes.map((n, i) => [n.label, i]));
@@ -197,13 +218,23 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
     const walk = (nodes: MatrixNode[], depth: number, path: unknown[]) => {
       for (const n of sortSiblings(nodes, seriesNames, specFor(depth, nodes))) {
         const p = [...path, n.key];
-        out.push({ node: n, depth, path: p });
-        if (n.expanded) walk(n.children, depth + 1, p);
+        if (!n.expanded) {
+          // Recolhido: única representação do grupo, sempre visível.
+          out.push({ node: n, depth, path: p });
+          continue;
+        }
+        const pushSubtotal = () => {
+          if (rowSubtotalsOn(depth)) out.push({ node: n, depth, path: p });
+        };
+        if (rowTotalPosition === 'first') pushSubtotal();
+        walk(n.children, depth + 1, p);
+        if (rowTotalPosition === 'last') pushSubtotal();
       }
     };
     walk(data.rows, 0, []);
     return out;
-  }, [data, visual, levels, seriesNames, dc.sortField, dc.sortOrder, dc.limit]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, visual, tables, measures, levels, seriesNames, dc.sortField, dc.sortOrder, dc.limit, mf, rowTotalPosition]);
 
   if (error) {
     return (
@@ -228,7 +259,14 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
   const sortBy = (field: string) => updateVisual(visual.id, { dataConfig: { ...dc, ...patchForHeaderClick(visual, field) } });
 
   const rowField = levels[0]?.field;
-  const showTotalCol = hasPivotColumns ? true : seriesNames.length > 1;
+  // v0.12 Rodada 4 (Frente H): total geral independente dos subtotais por
+  // nível — `rowTotals` liga/desliga a coluna "Total" à direita (soma de cada
+  // LINHA), `columnTotals` liga/desliga a linha "Total geral" no rodapé (soma
+  // de cada COLUNA). Nenhum dos dois muda valor de folha nem de subtotal.
+  const rowTotalsOn = mf?.rowTotals !== false;
+  const columnTotalsOn = mf?.columnTotals !== false;
+  const totalColLabel = mf?.subtotalLabel?.trim() || mt.total;
+  const showTotalCol = rowTotalsOn && (hasPivotColumns ? true : seriesNames.length > 1);
   // Com legenda (ou N níveis nas colunas) o total da linha vem do motor (medida sem o
   // filtro da coluna). Sem legenda e com várias medidas, mantém o comportamento antigo.
   const rowTotalOf = (n: MatrixNode): number | null =>
@@ -295,7 +333,7 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
                           {cell.node.expanded ? <SquareMinus className="w-3 h-3" /> : <SquarePlus className="w-3 h-3" />}
                         </button>
                       )}
-                      <span>{localizeLabel(cell.node.label)}</span>
+                      <span>{localizeNodeLabel(cell.node)}</span>
                     </span>
                   </th>
                 ))}
@@ -304,7 +342,7 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
                     rowSpan={headerRowSpanTotal}
                     className="sticky top-0 z-10 px-2.5 py-1.5 font-bold text-right text-slate-900 dark:text-amber-300 border-b border-l border-slate-200 dark:border-slate-700 bg-slate-200 dark:bg-slate-800 align-bottom"
                   >
-                    {mt.total}
+                    {totalColLabel}
                   </th>
                 )}
               </tr>
@@ -336,22 +374,22 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
                         type="button"
                         onClick={e => {
                           e.stopPropagation();
-                          setCrossFilter(dc.tableId, dc.legendField!, name);
+                          setCrossFilter(dc.tableId, dc.legendField!, filterValueForCategoryLabel(name));
                         }}
                         className="p-0.5 rounded text-slate-400 hover:text-amber-600 hover:bg-slate-200 dark:hover:bg-slate-700"
-                        title={`Filtrar por ${name}`}
+                        title={`Filtrar por ${localizeLabel(name)}`}
                       >
                         <FilterIcon className="w-2.5 h-2.5" />
                       </button>
                     )}
                     {sortArrow(name)}
-                    {name}
+                    {localizeLabel(name)}
                   </span>
                 </th>
               ))}
               {showTotalCol && (
                 <th className="sticky top-0 z-10 px-2.5 py-1.5 font-bold text-right text-slate-900 dark:text-amber-300 border-b border-l border-slate-200 dark:border-slate-700 bg-slate-200 dark:bg-slate-800">
-                  {mt.total}
+                  {totalColLabel}
                 </th>
               )}
             </tr>
@@ -408,7 +446,7 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
                         {node.expanded ? <SquareMinus className="w-3 h-3" /> : <SquarePlus className="w-3 h-3" />}
                       </button>
                     )}
-                    <span>{localizeLabel(node.label)}</span>
+                    <span>{localizeNodeLabel(node)}</span>
                   </div>
                 </td>
                 {columns.map(col => {
@@ -492,6 +530,7 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
             v0.11 Rodada 2/Frente I) e no total geral, cada grupo com a própria
             escala (ver `rowTotalsByDepth`, `colTotalsVisible`, `[grandTotal]`). */}
         <tfoot className="bg-slate-100 dark:bg-slate-800 font-bold">
+          {columnTotalsOn && (
           <tr>
             <td className="bg-slate-100 dark:bg-slate-800 px-2.5 py-1.5 text-slate-900 dark:text-amber-300 border-t-2 border-r border-slate-300 dark:border-slate-700">
               {mt.grandTotal}
@@ -518,6 +557,7 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
               </td>
             )}
           </tr>
+          )}
         </tfoot>
       </table>
     </div>

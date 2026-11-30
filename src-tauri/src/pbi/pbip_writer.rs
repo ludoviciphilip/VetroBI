@@ -51,6 +51,29 @@ pub struct ExportTablePayload {
     pub is_calculated: Option<bool>,
     #[serde(default)]
     pub calculated_expression: Option<String>,
+    /// v0.12 Frente A2: TMDL `calculationGroup` block, when this table is a
+    /// calculation group dimension (round-trips with `pbi::tmdl::parse_table_tmdl`).
+    #[serde(default)]
+    pub calculation_group: Option<ExportCalcGroupPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportCalcItemPayload {
+    pub name: String,
+    pub expression: String,
+    #[serde(default)]
+    pub ordinal: i32,
+    #[serde(default)]
+    pub format_string_expression: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportCalcGroupPayload {
+    #[serde(default)]
+    pub precedence: i32,
+    pub items: Vec<ExportCalcItemPayload>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +85,14 @@ pub struct ExportRelationshipPayload {
     pub to_column: String,
     pub cross_filter_direction: String,
     pub is_active: bool,
+    /// Bug #2 (v0.12-D): a cardinalidade ("1:N", "N:1", "1:1", "N:N") não
+    /// era enviada pelo frontend nem gravada no TMDL — o escritor sempre
+    /// deixava o Power BI assumir o padrão (muitos-para-um), corrompendo
+    /// em silêncio qualquer relacionamento "um-para-muitos"/"um-para-um"/
+    /// "muitos-para-muitos" criado no app. `None`/ausente = "N:1"
+    /// (compatível com payloads antigos, mesmo comportamento de antes).
+    #[serde(default)]
+    pub cardinality: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -137,6 +168,26 @@ pub struct ExportVisualPayload {
     /// igual a `matrix_row_fields`/`x_axis_field`); vazio = só a legenda (1 nível).
     #[serde(default)]
     pub matrix_column_fields: Vec<String>,
+    // --- v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível ---
+    #[serde(default)]
+    pub matrix_row_subtotals_enabled: Option<bool>,
+    #[serde(default)]
+    pub matrix_column_subtotals_enabled: Option<bool>,
+    /// Indexado como `matrix_row_fields`/`matrix_column_fields` (sem duplicar
+    /// o 1º nível de novo — mesmo tamanho da lista completa de níveis).
+    #[serde(default)]
+    pub matrix_row_subtotals_per_level: Vec<bool>,
+    #[serde(default)]
+    pub matrix_column_subtotals_per_level: Vec<bool>,
+    /// `'first' | 'last'` (TS) -> `"Top" | "Bottom"` no PBIR.
+    #[serde(default)]
+    pub matrix_row_subtotals_position: Option<String>,
+    #[serde(default)]
+    pub matrix_subtotal_label: Option<String>,
+    #[serde(default)]
+    pub matrix_row_totals: Option<bool>,
+    #[serde(default)]
+    pub matrix_column_totals: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -258,6 +309,25 @@ pub struct ExportPbipPayload {
     /// `definition/bookmarks/*.bookmark.json` + `bookmarks.json`.
     #[serde(default)]
     pub bookmarks: Vec<ExportBookmarkPayload>,
+    /// v0.12 Frente A2 (RLS): `definition/roles/*.tmdl` (standard TMDL).
+    #[serde(default)]
+    pub roles: Vec<ExportRolePayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportRoleTablePermissionPayload {
+    pub table: String,
+    pub filter_expression: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportRolePayload {
+    pub name: String,
+    #[serde(default)]
+    pub model_permission: String,
+    pub table_permissions: Vec<ExportRoleTablePermissionPayload>,
 }
 
 pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Result<String, String> {
@@ -296,7 +366,7 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
 
     fs::write(
         def_dir.join("model.tmdl"),
-        format!("model Model\n\tculture: pt-BR\n\tdefaultPowerBIDataSourceVersion: powerBI_V3\n"),
+        "model Model\n\tculture: pt-BR\n\tdefaultPowerBIDataSourceVersion: powerBI_V3\n",
     )
     .map_err(|e| format!("Erro ao gravar model.tmdl: {}", e))?;
 
@@ -305,6 +375,14 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
         tmdl.push_str(&format!("table {}\n", quote_tmdl_ident(&tbl.name)));
         if tbl.is_hidden.unwrap_or(false) {
             tmdl.push_str("\tisHidden\n");
+        }
+        // v0.12 Frente A2: TMDL `calculationGroup` block (grupo de cálculo),
+        // round-trips with `pbi::tmdl::parse_table_tmdl`'s `calculationGroup`
+        // parsing.
+        if let Some(cg) = &tbl.calculation_group {
+            tmdl.push_str("\tcalculationGroup\n");
+            tmdl.push_str(&format!("\t\tprecedence: {}\n", cg.precedence));
+            tmdl.push('\n');
         }
         tmdl.push('\n');
 
@@ -326,6 +404,28 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
                 tmdl.push_str(&format!("\t\tdisplayFolder: {}\n", df));
             }
             tmdl.push('\n');
+        }
+
+        // v0.12 Frente A2: calculation items belonging to this calc group table.
+        if let Some(cg) = &tbl.calculation_group {
+            let mut items: Vec<&ExportCalcItemPayload> = cg.items.iter().collect();
+            items.sort_by_key(|it| it.ordinal);
+            for it in items {
+                tmdl.push_str(&format!("\tcalculationItem {} =\n\t\t\t```\n", quote_tmdl_ident(&it.name)));
+                for line in it.expression.lines() {
+                    tmdl.push_str(&format!("\t\t\t{}\n", line));
+                }
+                tmdl.push_str("\t\t\t```\n");
+                tmdl.push_str(&format!("\t\tordinal: {}\n", it.ordinal));
+                if let Some(fsd) = &it.format_string_expression {
+                    tmdl.push_str("\t\tformatStringDefinition =\n\t\t\t\t```\n");
+                    for line in fsd.lines() {
+                        tmdl.push_str(&format!("\t\t\t\t{}\n", line));
+                    }
+                    tmdl.push_str("\t\t\t\t```\n");
+                }
+                tmdl.push('\n');
+            }
         }
 
         // Columns
@@ -363,7 +463,7 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
             }
             tmdl.push_str("\t\t\t```\n");
             tmdl.push('\n');
-        } else if let Some(ref m_code) = tbl.m_script.as_deref().filter(|s| !s.trim().is_empty()) {
+        } else if let Some(m_code) = tbl.m_script.as_deref().filter(|s| !s.trim().is_empty()) {
             tmdl.push_str(&format!("\tpartition {} = m\n\t\tmode: import\n\t\tsource =\n", quote_tmdl_ident(&tbl.name)));
             for line in m_code.lines() {
                 tmdl.push_str(&format!("\t\t\t\t{}\n", line));
@@ -373,6 +473,29 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
 
         let tfile = tables_dir.join(format!("{}.tmdl", sanitize_fs_name(&tbl.name)));
         fs::write(&tfile, tmdl).map_err(|e| format!("Erro ao gravar '{}': {}", tfile.display(), e))?;
+    }
+
+    // v0.12 Frente A2 (RLS): `definition/roles/<Nome>.tmdl` (standard TMDL,
+    // round-trips with `pbi::tmdl::parse_role_tmdl`).
+    if !payload.roles.is_empty() {
+        let roles_dir = def_dir.join("roles");
+        fs::create_dir_all(&roles_dir).map_err(|e| format!("Erro ao criar pasta roles: {}", e))?;
+        for role in &payload.roles {
+            let mut role_tmdl = String::new();
+            role_tmdl.push_str(&format!("role {}\n", quote_tmdl_ident(&role.name)));
+            let perm = if role.model_permission.is_empty() { "read" } else { &role.model_permission };
+            role_tmdl.push_str(&format!("\tmodelPermission: {}\n", perm));
+            role_tmdl.push('\n');
+            for p in &role.table_permissions {
+                role_tmdl.push_str(&format!(
+                    "\ttablePermission {} = {}\n",
+                    quote_tmdl_ident(&p.table),
+                    p.filter_expression
+                ));
+            }
+            let rfile = roles_dir.join(format!("{}.tmdl", sanitize_fs_name(&role.name)));
+            fs::write(&rfile, role_tmdl).map_err(|e| format!("Erro ao gravar '{}': {}", rfile.display(), e))?;
+        }
     }
 
     // Relationships
@@ -390,6 +513,29 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
                 quote_tmdl_ident(&rel.to_table),
                 quote_tmdl_ident(&rel.to_column)
             ));
+            // Bug #2 (v0.12-D): cardinalidade real do relacionamento.
+            // "N:1" é o default do TMDL (não precisa de linha extra); os
+            // outros três precisam de `fromCardinality`/`toCardinality`
+            // explícitos, senão o Power BI assume muitos-para-um mesmo
+            // quando o usuário criou um-para-muitos, um-para-um ou
+            // muitos-para-muitos no VetroBI.
+            match rel.cardinality.as_deref().unwrap_or("N:1") {
+                "1:N" => {
+                    rel_tmdl.push_str("\tfromCardinality: one\n");
+                    rel_tmdl.push_str("\ttoCardinality: many\n");
+                }
+                "1:1" => {
+                    rel_tmdl.push_str("\tfromCardinality: one\n");
+                    rel_tmdl.push_str("\ttoCardinality: one\n");
+                }
+                "N:N" => {
+                    rel_tmdl.push_str("\tfromCardinality: many\n");
+                    rel_tmdl.push_str("\ttoCardinality: many\n");
+                }
+                _ => {
+                    // "N:1" (default do TMDL: fromCardinality=many, toCardinality=one).
+                }
+            }
             if rel.cross_filter_direction.eq_ignore_ascii_case("both") {
                 rel_tmdl.push_str("\tcrossFilteringBehavior: bothDirections\n");
             }
@@ -637,6 +783,15 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
             if !vis.cond_formats.is_empty() {
                 if let Some(values_card) = build_pbir_cond_format_objects(&vis.cond_formats) {
                     objects_map.insert("values".into(), values_card);
+                }
+            }
+            // v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível na matriz.
+            if vis.visual_type == "matrix" {
+                if let Some(subtotals) = build_pbir_matrix_subtotal_objects(vis) {
+                    objects_map.insert("subTotals".into(), subtotals);
+                }
+                if let Some(totals) = build_pbir_matrix_total_objects(vis) {
+                    objects_map.insert("total".into(), totals);
                 }
             }
             if !objects_map.is_empty() {
@@ -979,6 +1134,90 @@ fn build_pbir_cond_format_entry(cf: &ExportCondFormatPayload) -> Option<serde_js
     }))
 }
 
+/// v0.12 Rodada 4 (Frente H): `objects.subTotals` do `pivotTable` — entrada 0
+/// com as propriedades gerais (`rowSubtotals`/`columnSubtotals`/
+/// `rowSubtotalsPosition`/`rowSubtotalsLabel`), e uma entrada por nível
+/// DESLIGADO (`levelSubtotalEnabled: false`, com `selector.metadata` = campo
+/// qualificado) — níveis ligados (padrão) não geram entrada, mantendo o
+/// arquivo pequeno. Esquema conferido contra `pbip::extract_pbir_matrix_subtotals`
+/// (mesma fonte/doc) — ver o comentário lá para a referência oficial.
+fn build_pbir_matrix_subtotal_objects(vis: &ExportVisualPayload) -> Option<serde_json::Value> {
+    let mut general = serde_json::Map::new();
+    if let Some(v) = vis.matrix_row_subtotals_enabled {
+        general.insert("rowSubtotals".into(), json!({ "expr": { "Literal": { "Value": if v { "true" } else { "false" } } } }));
+    }
+    if let Some(v) = vis.matrix_column_subtotals_enabled {
+        general.insert("columnSubtotals".into(), json!({ "expr": { "Literal": { "Value": if v { "true" } else { "false" } } } }));
+    }
+    if let Some(ref pos) = vis.matrix_row_subtotals_position {
+        let pbi_pos = if pos.eq_ignore_ascii_case("first") { "Top" } else { "Bottom" };
+        general.insert("rowSubtotalsPosition".into(), json!({ "expr": { "Literal": { "Value": format!("'{}'", pbi_pos) } } }));
+    }
+    if let Some(ref label) = vis.matrix_subtotal_label {
+        if !label.trim().is_empty() {
+            let esc = label.replace('\'', "''");
+            general.insert("rowSubtotalsLabel".into(), json!({ "expr": { "Literal": { "Value": format!("'{}'", esc) } } }));
+        }
+    }
+
+    let mut entries = Vec::new();
+    if !general.is_empty() {
+        entries.push(json!({ "properties": serde_json::Value::Object(general) }));
+    }
+    let qualify = |f: &str| if f.contains('.') { f.to_string() } else { format!("{}.{}", vis.table_id, f) };
+    for (i, field) in vis.matrix_row_subtotals_per_level.iter().enumerate() {
+        if *field {
+            continue;
+        }
+        if let Some(name) = vis.matrix_row_fields.get(i) {
+            entries.push(json!({
+                "properties": { "levelSubtotalEnabled": { "expr": { "Literal": { "Value": "false" } } } },
+                "selector": { "metadata": qualify(name) }
+            }));
+        }
+    }
+    for (i, field) in vis.matrix_column_subtotals_per_level.iter().enumerate() {
+        if *field {
+            continue;
+        }
+        if let Some(name) = vis.matrix_column_fields.get(i) {
+            entries.push(json!({
+                "properties": { "levelSubtotalEnabled": { "expr": { "Literal": { "Value": "false" } } } },
+                "selector": { "metadata": qualify(name) }
+            }));
+        }
+    }
+    if entries.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Array(entries))
+    }
+}
+
+/// `objects.total`: `rowTotals`/`columnTotals` (total geral, independente dos
+/// subtotais por nível — ver docstring de `extract_pbir_matrix_totals`
+/// quanto à procedência do nome). Só grava quando algum dos dois valores
+/// vem definido (visual criado/editado nesta frente, ou migrado — ver
+/// `migrateMatrixSubtotals` em `src/lib/migrations/drill.ts`).
+fn build_pbir_matrix_total_objects(vis: &ExportVisualPayload) -> Option<serde_json::Value> {
+    let mut props = serde_json::Map::new();
+    // `rowTotals`/`columnTotals` are not confirmed in the official PBIR schema,
+    // so they are only written when they differ from Power BI's default (on).
+    // A matrix that keeps its grand totals exports byte-for-byte like before,
+    // and Power BI never sees an unverified property on the common path.
+    if vis.matrix_row_totals == Some(false) {
+        props.insert("rowTotals".into(), json!({ "expr": { "Literal": { "Value": "false" } } }));
+    }
+    if vis.matrix_column_totals == Some(false) {
+        props.insert("columnTotals".into(), json!({ "expr": { "Literal": { "Value": "false" } } }));
+    }
+    if props.is_empty() {
+        None
+    } else {
+        Some(json!([{ "properties": serde_json::Value::Object(props) }]))
+    }
+}
+
 /// Gravação de todos os `ConditionalFormat` do visual no card `objects.values`.
 fn build_pbir_cond_format_objects(cond_formats: &[ExportCondFormatPayload]) -> Option<serde_json::Value> {
     let entries: Vec<serde_json::Value> = cond_formats.iter().filter_map(build_pbir_cond_format_entry).collect();
@@ -1196,7 +1435,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let payload = ExportPbipPayload {
             project_name: "Projeto Calculada".into(),
-            tables: vec![ExportTablePayload {
+            tables: vec![ExportTablePayload { calculation_group: None, 
                 name: "CalendarioCalc".into(),
                 is_hidden: Some(false),
                 m_script: None,
@@ -1235,7 +1474,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let payload = ExportPbipPayload {
             project_name: "Projeto RoundTrip".into(),
-            tables: vec![ExportTablePayload {
+            tables: vec![ExportTablePayload { calculation_group: None, 
                 name: "f_Vendas".into(),
                 is_hidden: Some(false),
                 m_script: Some("let\n    Fonte = Csv.Document(File.Contents(\"vendas.csv\"))\nin\n    Fonte".into()),
@@ -1369,7 +1608,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let payload = ExportPbipPayload {
             project_name: "Projeto CondFmt2".into(),
-            tables: vec![ExportTablePayload {
+            tables: vec![ExportTablePayload { calculation_group: None, 
                 name: "f_Vendas".into(),
                 is_hidden: Some(false),
                 m_script: None,
@@ -1586,7 +1825,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let payload = ExportPbipPayload {
             project_name: "Projeto Hierarquia".into(),
-            tables: vec![ExportTablePayload {
+            tables: vec![ExportTablePayload { calculation_group: None, 
                 name: "f_Vendas".into(),
                 is_hidden: Some(false),
                 m_script: None,
@@ -1713,5 +1952,295 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].visual_state, Some(json!({ "v1": { "visible": false } })));
         assert_eq!(list[0].slicer_selections, Some(json!({ "s1": ["Sul"] })));
+    }
+
+    #[test]
+    fn test_pbip_round_trip_calculation_group_and_roles() {
+        // v0.12 Frente A2: write calculationGroup/calculationItem + roles,
+        // then re-parse with the import side (`pbi::tmdl`) to prove the
+        // round-trip -- same pattern as `test_pbip_round_trip_save_and_reopen`.
+        let dir = tempdir().unwrap();
+        let payload = ExportPbipPayload {
+            project_name: "Projeto CalcGroups".into(),
+            tables: vec![ExportTablePayload {
+                calculation_group: Some(ExportCalcGroupPayload {
+                    precedence: 10,
+                    items: vec![
+                        ExportCalcItemPayload {
+                            name: "YTD".into(),
+                            expression: "CALCULATE(SELECTEDMEASURE(), DATESYTD('Date'[Date]))".into(),
+                            ordinal: 1,
+                            format_string_expression: Some("SELECTEDMEASUREFORMATSTRING()".into()),
+                        },
+                        ExportCalcItemPayload {
+                            name: "Atual".into(),
+                            expression: "SELECTEDMEASURE()".into(),
+                            ordinal: 0,
+                            format_string_expression: None,
+                        },
+                    ],
+                }),
+                name: "Time Intelligence".into(),
+                is_hidden: Some(false),
+                m_script: None,
+                columns: vec![ExportColumnPayload {
+                    name: "Name".into(),
+                    data_type: "text".into(),
+                    format_string: None,
+                    sort_by_column: None,
+                    is_hidden: None,
+                    is_calculated: None,
+                    expression: None,
+                }],
+                is_calculated: None,
+                calculated_expression: None,
+            }],
+            relationships: vec![],
+            measures: vec![],
+            pages: vec![],
+            theme_name: None,
+            theme_palette: None,
+            roles: vec![ExportRolePayload {
+                name: "Curitiba".into(),
+                model_permission: "read".into(),
+                table_permissions: vec![ExportRoleTablePermissionPayload {
+                    table: "d_Cliente".into(),
+                    filter_expression: "[Cidade] = \"Curitiba\"".into(),
+                }],
+            }],
+            ..Default::default()
+        };
+        save_pbip_project(dir.path(), &payload).unwrap();
+
+        let sem_dir = dir.path().join("Projeto CalcGroups.SemanticModel");
+        let tmdl_path = sem_dir.join("definition").join("tables").join("Time Intelligence.tmdl");
+        let content = fs::read_to_string(&tmdl_path).expect("tmdl do grupo de cálculo deve existir");
+        let parsed = crate::pbi::tmdl::parse_table_tmdl(&content).expect("tmdl deve parsear");
+        let cg = parsed.calculation_group.expect("calculation group deve round-tripar");
+        assert_eq!(cg.precedence, 10);
+        assert_eq!(cg.items.len(), 2);
+        // Writer sorts by ordinal, so "Atual" (ordinal 0) comes first.
+        assert_eq!(cg.items[0].name, "Atual");
+        assert_eq!(cg.items[1].name, "YTD");
+        assert_eq!(cg.items[1].ordinal, 1);
+        assert_eq!(cg.items[1].format_string_expression.as_deref(), Some("SELECTEDMEASUREFORMATSTRING()"));
+
+        let role_path = sem_dir.join("definition").join("roles").join("Curitiba.tmdl");
+        let role_content = fs::read_to_string(&role_path).expect("tmdl do papel deve existir");
+        let role = crate::pbi::tmdl::parse_role_tmdl(&role_content).expect("tmdl de papel deve parsear");
+        assert_eq!(role.name, "Curitiba");
+        assert_eq!(role.table_permissions.len(), 1);
+        assert_eq!(role.table_permissions[0].table, "d_Cliente");
+        assert_eq!(role.table_permissions[0].filter_expression, "[Cidade] = \"Curitiba\"");
+    }
+
+    /// Bug #2 (v0.12-D): round-trip de ponta a ponta do que o Luis pediu
+    /// para verificar — medida nova, relacionamento novo (com a
+    /// cardinalidade certa, não o "N:1" padrão), etapa de Power Query nova
+    /// (M de uma mescla/merge) e um visual na página, tudo via .pbip real
+    /// (TMDL de tabela/partition/relationships + PBIR do report).
+    #[test]
+    fn test_pbip_round_trip_relationship_cardinality_merge_step_and_visual() {
+        let dir = tempdir().unwrap();
+        let merge_m = "let\n    Origem = Csv.Document(File.Contents(\"vendas.csv\")),\n    Mesclado = Table.NestedJoin(Origem, {\"ID_Cliente\"}, Clientes, {\"ID_Cliente\"}, \"Clientes\", JoinKind.LeftOuter),\n    Expandido = Table.ExpandTableColumn(Mesclado, \"Clientes\", {\"Nome\"}, {\"Clientes.Nome\"})\nin\n    Expandido";
+
+        let payload = ExportPbipPayload {
+            project_name: "Projeto Merge".into(),
+            tables: vec![
+                ExportTablePayload {
+                    calculation_group: None,
+                    name: "f_Vendas".into(),
+                    is_hidden: Some(false),
+                    m_script: Some(merge_m.into()),
+                    columns: vec![
+                        ExportColumnPayload { name: "ID_Cliente".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
+                        ExportColumnPayload { name: "Valor".into(), data_type: "currency".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
+                        ExportColumnPayload { name: "Clientes.Nome".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
+                    ],
+                    is_calculated: None,
+                    calculated_expression: None,
+                },
+                ExportTablePayload {
+                    calculation_group: None,
+                    name: "d_Cliente".into(),
+                    is_hidden: Some(false),
+                    m_script: None,
+                    columns: vec![
+                        ExportColumnPayload { name: "ID_Cliente".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
+                        ExportColumnPayload { name: "Nome".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
+                    ],
+                    is_calculated: None,
+                    calculated_expression: None,
+                },
+            ],
+            // Relacionamento novo: d_Cliente é o lado "1" (valores únicos
+            // de ID_Cliente) e f_Vendas é o lado "N" — bug #2 cobre que
+            // essa cardinalidade real ("1:N") precisa sobreviver ao
+            // round-trip, não virar o "N:1" padrão do TMDL.
+            relationships: vec![ExportRelationshipPayload {
+                from_table: "d_Cliente".into(),
+                from_column: "ID_Cliente".into(),
+                to_table: "f_Vendas".into(),
+                to_column: "ID_Cliente".into(),
+                cross_filter_direction: "single".into(),
+                is_active: true,
+                cardinality: Some("1:N".into()),
+            }],
+            measures: vec![ExportMeasurePayload {
+                name: "Total Vendas".into(),
+                table_name: "f_Vendas".into(),
+                formula: "SUM(f_Vendas[Valor])".into(),
+                format_string: None,
+                display_folder: None,
+                description: None,
+            }],
+            pages: vec![ExportPagePayload {
+                id: "pg_1".into(),
+                name: "Resumo".into(),
+                width: 1280.0,
+                height: 720.0,
+                filters: vec![],
+                visuals: vec![ExportVisualPayload {
+                    id: "vis_1".into(),
+                    visual_type: "card".into(),
+                    title: "Total".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    w: 200.0,
+                    h: 100.0,
+                    table_id: "f_Vendas".into(),
+                    y_axis_fields: vec!["Total Vendas".into()],
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        };
+
+        let pbip_path = save_pbip_project(dir.path(), &payload).expect("save pbip");
+
+        // TMDL da partition tem o M da mescla, não um #table estático.
+        let sem_dir = dir.path().join("Projeto Merge.SemanticModel");
+        let table_tmdl = fs::read_to_string(sem_dir.join("definition").join("tables").join("f_Vendas.tmdl"))
+            .expect("tmdl da tabela deve existir");
+        assert!(table_tmdl.contains("Table.NestedJoin"), "M da etapa de mesclagem deve estar na partition");
+        assert!(table_tmdl.contains("Table.ExpandTableColumn"));
+
+        // relationships.tmdl grava a cardinalidade real (1:N), não o
+        // padrão N:1 que o Power BI assumiria se a linha não existisse.
+        let rel_tmdl = fs::read_to_string(sem_dir.join("definition").join("relationships.tmdl"))
+            .expect("relationships.tmdl deve existir");
+        assert!(rel_tmdl.contains("fromCardinality: one"), "relationships.tmdl:\n{rel_tmdl}");
+        assert!(rel_tmdl.contains("toCardinality: many"), "relationships.tmdl:\n{rel_tmdl}");
+
+        // Reabre e confirma que tudo (tabelas, relacionamento com a
+        // cardinalidade certa, medida, consulta M, visual) voltou.
+        let reopened = open_pbip_project(Path::new(&pbip_path), None).expect("reopen pbip");
+        assert_eq!(reopened.tables.len(), 2);
+        assert_eq!(reopened.relationships.len(), 1);
+        assert_eq!(reopened.relationships[0].from_table, "d_Cliente");
+        assert_eq!(reopened.relationships[0].to_table, "f_Vendas");
+        assert_eq!(reopened.relationships[0].cardinality, "1:N");
+        assert!(reopened.relationships[0].is_active);
+        assert_eq!(reopened.tables[0].measures.iter().chain(reopened.tables[1].measures.iter()).count(), 1);
+        let pq = reopened.power_query_scripts.iter().find(|s| s.name == "f_Vendas").expect("script M da tabela mesclada");
+        assert!(pq.script.contains("Table.NestedJoin"));
+        assert_eq!(reopened.pages.len(), 1);
+        assert_eq!(reopened.pages[0].visuals.len(), 1);
+        assert_eq!(reopened.pages[0].visuals[0].visual_type, "card");
+    }
+
+    /// v0.12 Rodada 4 (Frente H): round-trip de `objects.subTotals`/`objects.total`
+    /// — grava um nível de linha desligado, um nível de coluna desligado, posição
+    /// "Top", rótulo customizado e os dois grand totals desligados; reabre e
+    /// confere que tudo volta IGUAL (nomes PBIR: `rowSubtotals`/`columnSubtotals`/
+    /// `rowSubtotalsPosition`/`rowSubtotalsLabel` em `subTotals`, `levelSubtotalEnabled`
+    /// com `selector.metadata` por nível, `rowTotals`/`columnTotals` em `total`).
+    #[test]
+    fn test_pbip_round_trip_matrix_subtotals_and_totals() {
+        let dir = tempdir().unwrap();
+        let payload = ExportPbipPayload {
+            project_name: "Projeto Matriz Subtotais".into(),
+            tables: vec![ExportTablePayload {
+                calculation_group: None,
+                name: "fVendas".into(),
+                is_hidden: Some(false),
+                m_script: None,
+                columns: vec![
+                    ExportColumnPayload { name: "Regiao".into(), data_type: "text".into(), ..Default::default() },
+                    ExportColumnPayload { name: "Cidade".into(), data_type: "text".into(), ..Default::default() },
+                ],
+                is_calculated: None,
+                calculated_expression: None,
+            }],
+            measures: vec![ExportMeasurePayload {
+                name: "Total Vendas".into(),
+                table_name: "fVendas".into(),
+                formula: "SUM(fVendas[Valor])".into(),
+                format_string: None,
+                display_folder: None,
+                description: None,
+            }],
+            pages: vec![ExportPagePayload {
+                id: "page1".into(),
+                name: "Página 1".into(),
+                width: 1280.0,
+                height: 720.0,
+                filters: vec![],
+                visuals: vec![ExportVisualPayload {
+                    id: "mx1".into(),
+                    visual_type: "matrix".into(),
+                    title: "Matriz".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    w: 400.0,
+                    h: 300.0,
+                    table_id: "fVendas".into(),
+                    x_axis_field: Some("Regiao".into()),
+                    y_axis_fields: vec!["Total Vendas".into()],
+                    matrix_row_fields: vec!["Regiao".into(), "Cidade".into()],
+                    matrix_row_subtotals_enabled: Some(true),
+                    matrix_column_subtotals_enabled: Some(false),
+                    matrix_row_subtotals_per_level: vec![true, false],
+                    matrix_row_subtotals_position: Some("first".into()),
+                    matrix_subtotal_label: Some("Subtotal".into()),
+                    matrix_row_totals: Some(true),
+                    matrix_column_totals: Some(false),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        };
+
+        let pbip_path = save_pbip_project(dir.path(), &payload).expect("save pbip");
+        let visual_json = fs::read_to_string(
+            dir.path()
+                .join("Projeto Matriz Subtotais.Report")
+                .join("definition")
+                .join("pages")
+                .join("page1")
+                .join("visuals")
+                .join("mx1")
+                .join("visual.json"),
+        )
+        .expect("visual.json deve existir");
+        assert!(visual_json.contains("subTotals"), "visual.json:\n{visual_json}");
+        assert!(visual_json.contains("levelSubtotalEnabled"));
+        assert!(visual_json.contains("Cidade"), "nível desligado deve referenciar o campo certo");
+        assert!(visual_json.contains("rowSubtotalsPosition"));
+        assert!(visual_json.contains("Subtotal"), "rótulo customizado deve estar no arquivo");
+        // Default (on) grand totals are not written; only the switched-off one is.
+        assert!(!visual_json.contains("rowTotals"));
+        assert!(visual_json.contains("columnTotals"));
+
+        let reopened = open_pbip_project(Path::new(&pbip_path), None).expect("reopen pbip");
+        let v = &reopened.pages[0].visuals[0];
+        assert_eq!(v.matrix_row_subtotals_enabled, Some(true));
+        assert_eq!(v.matrix_column_subtotals_enabled, Some(false));
+        assert_eq!(v.matrix_row_subtotals_per_level, vec![true, false]);
+        assert_eq!(v.matrix_row_subtotals_position.as_deref(), Some("Top"));
+        assert_eq!(v.matrix_subtotal_label.as_deref(), Some("Subtotal"));
+        // Grand total left on is not written, so it reads back as unset (= on).
+        assert_eq!(v.matrix_row_totals, None);
+        assert_eq!(v.matrix_column_totals, Some(false));
     }
 }

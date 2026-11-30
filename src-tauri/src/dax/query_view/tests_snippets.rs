@@ -33,7 +33,7 @@ fn daily_calendar_rows(start: &str, end: &str) -> Vec<serde_json::Map<String, se
 /// fixture in `daxQuerySnippetParity.test.ts`.
 fn model() -> DaxModel {
     let mut m = DaxModel::new();
-    let f_vendas = DaxTableInput {
+    let f_vendas = DaxTableInput { calculation_group: None, 
         name: "f_Vendas".into(),
         columns: vec!["Data".into(), "Produto".into(), "Valor".into()],
         rows: vec![
@@ -46,14 +46,14 @@ fn model() -> DaxModel {
         column_types: vec![Some("date".into()), Some("text".into()), Some("number".into())],
         ..Default::default()
     };
-    let d_calendario = DaxTableInput {
+    let d_calendario = DaxTableInput { calculation_group: None, 
         name: "d_Calendario".into(),
         columns: vec!["Data".into(), "Ano".into()],
         rows: daily_calendar_rows("2023-01-01", "2024-12-31"),
         column_types: vec![Some("date".into()), Some("number".into())],
         ..Default::default()
     };
-    let d_produtos = DaxTableInput {
+    let d_produtos = DaxTableInput { calculation_group: None, 
         name: "d_Produtos".into(),
         columns: vec!["Produto".into()],
         rows: vec![
@@ -70,16 +70,14 @@ fn model() -> DaxModel {
         to_table: "d_Calendario".into(),
         to_column: "Data".into(),
         cross_filter_direction: "single".into(),
-        is_active: true,
-    };
+        is_active: true, cardinality: "N:1".into(), };
     let rel_produto = DaxRelationshipInput {
         from_table: "f_Vendas".into(),
         from_column: "Produto".into(),
         to_table: "d_Produtos".into(),
         to_column: "Produto".into(),
         cross_filter_direction: "single".into(),
-        is_active: true,
-    };
+        is_active: true, cardinality: "N:1".into(), };
     m.sync_from_payload(DaxModelSyncPayload {
         tables: vec![f_vendas, d_calendario, d_produtos],
         relationships: vec![rel_data, rel_produto],

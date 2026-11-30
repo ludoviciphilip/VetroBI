@@ -10,12 +10,56 @@
 //! subtotal de linha × subtotal de coluna sai de brinde: é só mais um par
 //! (contexto de linha, caminho de coluna) avaliado da mesma forma.
 use super::query_planner::{
-    collect_groups, eval_field_opt, NativeGroupLevel, NativeMatrixNode, NativeVisualQueryRequest, NativeVisualQueryResult,
+    collect_groups, eval_field_opt, relationship_orphans_exist, LevelGroup, NativeGroupLevel, NativeMatrixNode, NativeVisualQueryRequest,
+    NativeVisualQueryResult,
 };
 use crate::dax::{DaxModel, FilterContext, ValueKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::HashSet;
+
+/// Rótulo interno (pré-i18n) do membro em branco sintetizado — mesma string
+/// usada por `query_planner::collect_sorted_entries` para o caminho sem
+/// matriz, assim o front-end (que já reconhece "Sem dados" como o bucket do
+/// membro em branco) não precisa diferenciar a origem.
+const BLANK_BUCKET_LABEL: &str = "Sem dados";
+
+/// v0.12 Frente B deixou o `collect_groups` genérico (usado por linhas E
+/// colunas da matriz, via `build_tree`/`row_context_for_path` aqui e por
+/// `build_matrix_nodes` em `query_planner.rs`) sem a mesma sintetização de
+/// bucket "Sem dados" que `collect_sorted_entries` já tem — porque a
+/// dimensão em si nunca tem uma linha com chave BLANK quando o problema é um
+/// FK órfão (a linha órfã mora no FATO, não na dimensão: `collect_groups`
+/// itera as linhas da dimensão, então nunca "vê" o órfão). Mesmo fix de
+/// `collect_sorted_entries`, reaplicado aqui: se depois de agrupar não há
+/// nenhum grupo cuja chave seja BLANK, mas o membro em branco da dimensão
+/// está visível em `ctx` E existe pelo menos um órfão de relacionamento para
+/// essa tabela, sintetiza o grupo (chave `null`, todas as linhas cujo valor é
+/// BLANK — real ou órfão, via `FilterContext`/`get_visible_row_indices`).
+/// Não se aplica a `date_part` (hierarquia de data): um órfão nunca tem uma
+/// parte de data "em branco" própria para agrupar por.
+fn collect_groups_with_blank(
+    model: &DaxModel,
+    req: &NativeVisualQueryRequest,
+    ctx: &FilterContext,
+    level: &NativeGroupLevel,
+) -> (String, String, Vec<LevelGroup>) {
+    let (tbl, col, mut groups) = collect_groups(model, req, ctx, level);
+    if level.date_part.is_some() {
+        return (tbl, col, groups);
+    }
+    let has_blank = groups.iter().any(|g| g.allowed.contains(&ValueKey::Blank));
+    if !has_blank && model.blank_member_visible(&tbl.to_lowercase(), ctx) && relationship_orphans_exist(model, ctx, &tbl) {
+        let mut allowed = HashSet::new();
+        allowed.insert(ValueKey::Blank);
+        groups.push(LevelGroup {
+            key: JsonValue::Null,
+            label: BLANK_BUCKET_LABEL.to_string(),
+            allowed,
+        });
+    }
+    (tbl, col, groups)
+}
 
 /// Um nó da árvore de colunas (cabeçalho). `value` é o subtotal do nível (ou o
 /// valor da coluna-folha), avaliado no contexto BASE (sem filtro de linha) —
@@ -66,7 +110,7 @@ fn build_tree(
     leaves_out: &mut Vec<ColumnLeafPath>,
 ) -> Vec<NativeMatrixColumnNode> {
     let levels = &req.matrix_columns;
-    let (tbl, col, groups) = collect_groups(model, req, base_ctx, &levels[depth]);
+    let (tbl, col, groups) = collect_groups_with_blank(model, req, base_ctx, &levels[depth]);
     let mut out = Vec::with_capacity(groups.len());
     for g in groups {
         path.push(g.key.clone());
@@ -110,7 +154,7 @@ fn row_context_for_path(model: &DaxModel, req: &NativeVisualQueryRequest, base_c
     let mut ctx = base_ctx.clone();
     for (depth, key) in path.iter().enumerate() {
         let Some(level) = req.matrix_rows.get(depth) else { break };
-        let (tbl, col, groups) = collect_groups(model, req, &ctx, level);
+        let (tbl, col, groups) = collect_groups_with_blank(model, req, &ctx, level);
         if let Some(g) = groups.into_iter().find(|g| &g.key == key) {
             ctx.set_column_filter(&tbl, &col, g.allowed);
         }
@@ -141,6 +185,10 @@ fn row_values_for_leaves(
         .collect()
 }
 
+// Recursive tree walk: the 8 arguments are the traversal state (model,
+// request, context, path and output accumulators); bundling them in a struct
+// would only move the same fields around.
+#[allow(clippy::too_many_arguments)]
 fn walk_rows(
     model: &DaxModel,
     req: &NativeVisualQueryRequest,
@@ -170,6 +218,44 @@ fn flatten_values(nodes: &[NativeMatrixColumnNode], out: &mut Vec<Option<f64>>) 
     }
 }
 
+/// v0.12 (membro em branco): sintetiza o nó de linha "Sem dados" quando
+/// `matrix.rows` (construído por `query_planner::build_matrix_nodes`, que
+/// usa `collect_groups` sem a sintetização de blank — mesmo problema das
+/// colunas, mas fora do território desta frente) não tem nenhum nó cuja
+/// chave seja `null`, MAS a dimensão de linhas tem órfãos visíveis. Sem
+/// isso, a interseção linha×coluna da matriz pivotada nunca mostraria o
+/// grupo em branco nas LINHAS (só nas colunas, via `build_tree` acima).
+/// Só o primeiro nível é sintetizado (suficiente para o caso coberto pelo
+/// corpus/teste); níveis mais profundos de uma hierarquia de linhas em
+/// branco não são tentados aqui.
+fn synthesize_blank_row_if_missing(
+    model: &DaxModel,
+    req: &NativeVisualQueryRequest,
+    base_ctx: &FilterContext,
+    existing_rows: &[NativeMatrixNode],
+) -> Option<NativeMatrixNode> {
+    if existing_rows.iter().any(|r| r.key.is_null()) {
+        // Já existe (linha de dimensão literalmente em branco, que
+        // `query_planner::build_matrix_nodes`/`collect_groups` já enumera
+        // normalmente — sem precisar de órfão nenhum para aparecer).
+        return None;
+    }
+    let level0 = req.matrix_rows.first()?;
+    let (_tbl, _col, groups) = collect_groups_with_blank(model, req, base_ctx, level0);
+    if !groups.iter().any(|g| g.key.is_null()) {
+        return None;
+    }
+    Some(NativeMatrixNode {
+        key: JsonValue::Null,
+        label: BLANK_BUCKET_LABEL.to_string(),
+        values: Vec::new(),
+        row_total: None,
+        has_children: false,
+        expanded: false,
+        children: Vec::new(),
+    })
+}
+
 /// Gancho chamado por `query_planner::execute_visual_query_dax` quando
 /// `req.matrix_columns` não é vazio. Troca `result.matrix.rows[*].values`
 /// (que vinham por série/legenda, 1 nível) pelos valores por coluna VISÍVEL
@@ -178,6 +264,15 @@ fn flatten_values(nodes: &[NativeMatrixColumnNode], out: &mut Vec<Option<f64>>) 
 pub fn pivot_matrix_columns(model: &DaxModel, req: &NativeVisualQueryRequest, base_ctx: &FilterContext, agg: &str, result: &mut NativeVisualQueryResult) {
     let Some(matrix) = result.matrix.as_mut() else { return };
     let primary = req.y_axis_fields.first().cloned().unwrap_or_default();
+
+    // v0.12 (membro em branco): injeta a linha "Sem dados" ANTES de montar
+    // a árvore de colunas/percorrer as linhas, para que ela passe pelo
+    // mesmo `walk_rows` (abaixo) que todo nó real — a interseção com cada
+    // coluna/subtotal sai de brinde, igual às linhas reais.
+    if let Some(blank_row) = synthesize_blank_row_if_missing(model, req, base_ctx, &matrix.rows) {
+        matrix.rows.push(blank_row);
+    }
+
     let mut leaves = Vec::new();
     let header = build_tree(model, req, base_ctx, agg, &primary, 0, &mut Vec::new(), &mut Vec::new(), &mut leaves);
 
@@ -187,8 +282,28 @@ pub fn pivot_matrix_columns(model: &DaxModel, req: &NativeVisualQueryRequest, ba
 
     for row in matrix.rows.iter_mut() {
         walk_rows(model, req, base_ctx, agg, &primary, &leaves, row, &mut Vec::new());
+        // v0.12 (membro em branco): `row_total` ("a medida no contexto da
+        // linha sem o filtro da coluna", ver docstring de `NativeMatrixNode`)
+        // só é preenchido aqui para o nó sintético (os reais já vêm prontos
+        // de `build_matrix_nodes`) — mesmo contexto que `walk_rows` monta
+        // para a profundidade 0, sem interseção de coluna.
+        if row.key.is_null() && row.label == BLANK_BUCKET_LABEL && row.row_total.is_none() {
+            let row_ctx = row_context_for_path(model, req, base_ctx, std::slice::from_ref(&row.key));
+            row.row_total = eval_field_opt(model, &row_ctx, &req.table_id, &primary, agg);
+        }
     }
     matrix.column_header = Some(header);
+    // v0.12 (membro em branco): com N níveis nas colunas, `execute_matrix_query`
+    // nunca calculava `grand_total` (só quando `legendField` está em uso,
+    // via `SeriesSpec::Legend` — `eval_row_total` retorna `None` para
+    // `SeriesSpec::Fields`, o caso de todo matrix_columns pivotado). Sem
+    // isso o "total geral bate com a medida sem filtro" (contrato do
+    // membro em branco) fica impossível de verificar aqui — recalcula
+    // direto, no mesmo contexto BASE (sem filtro nenhum) usado pela coluna
+    // "Sem dados" sintetizada acima.
+    if !primary.is_empty() {
+        matrix.grand_total = eval_field_opt(model, base_ctx, &req.table_id, &primary, agg);
+    }
 }
 
 #[cfg(test)]
@@ -215,7 +330,7 @@ mod tests {
         };
         let mut model = DaxModel::new();
         model.sync_from_payload(DaxModelSyncPayload {
-            tables: vec![DaxTableInput {
+            tables: vec![DaxTableInput { calculation_group: None, 
                 name: "fVendas".into(),
                 columns: vec!["Categoria".into(), "Regiao".into(), "Cliente".into(), "Valor".into()],
                 rows: vec![
@@ -266,8 +381,14 @@ mod tests {
         assert_eq!(header.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), vec!["Norte", "Sul"]);
         assert_eq!(header[0].value, Some(3.0));
         assert_eq!(header[1].value, Some(4.0));
-        // Total geral (grand_total do motor, não deste módulo): {C1,C2,C3,C4}=4.
-        assert_eq!(mx.grand_total.unwrap_or_default().round() as i64, 0); // sem legenda: rowTotal não aplicável aqui
+        // Total geral (grand_total): DISTINCTCOUNT(Cliente) sem filtro
+        // nenhum = {C1,C2,C3,C4}=4 — v0.12 (membro em branco): corrigido
+        // nesta frente (`pivot_matrix_columns` recalcula `grand_total`
+        // direto, já que `execute_matrix_query` só o calculava com legenda
+        // — ver `SeriesSpec::eval_row_total`); o "total geral bate com a
+        // medida sem filtro" (item B do contrato) agora vale também sem
+        // legenda/com N níveis nas colunas, nunca 0 por omissão.
+        assert_eq!(mx.grand_total, Some(4.0));
     }
 
     #[test]
@@ -319,7 +440,7 @@ mod tests {
         };
         let mut model = DaxModel::new();
         model.sync_from_payload(DaxModelSyncPayload {
-            tables: vec![DaxTableInput {
+            tables: vec![DaxTableInput { calculation_group: None, 
                 name: "fVendas".into(),
                 columns: vec!["Categoria".into(), "Regiao".into(), "Cidade".into(), "Cliente".into(), "Valor".into()],
                 rows: vec![
@@ -348,5 +469,198 @@ mod tests {
         let sul = header.iter().find(|n| n.label == "Sul").unwrap();
         assert!(!sul.expanded);
         assert!(sul.children.is_empty());
+    }
+
+    /// v0.12 (membro em branco): DUAS dimensões (`dCategoria` nas linhas,
+    /// `dRegiao` nas colunas), NENHUMA com linha literalmente em branco —
+    /// só órfãos do fato de cada lado (e um órfão dos dois lados ao mesmo
+    /// tempo, para testar a interseção branco×branco). A matriz tem que
+    /// mostrar "Sem dados" nas linhas E nas colunas (o bug relatado: esta
+    /// frente herdou `matrix_columns.rs` sem auditoria — `build_tree`,
+    /// usado só pelas COLUNAS, nunca sintetizava o bucket), e o total geral
+    /// (`grand_total`, calculado pelo motor sem filtro nenhum) tem que
+    /// bater com SUM(Valor) de todo o fato.
+    #[test]
+    fn matrix_with_orphan_fk_shows_blank_member_in_rows_and_columns() {
+        let fact_row = |cat_id: i64, regiao_id: i64, val: f64| {
+            let mut m = serde_json::Map::new();
+            m.insert("CategoriaId".into(), serde_json::json!(cat_id));
+            m.insert("RegiaoId".into(), serde_json::json!(regiao_id));
+            m.insert("Valor".into(), serde_json::json!(val));
+            m
+        };
+        let dim_row = |id: i64, nome: &str| {
+            let mut m = serde_json::Map::new();
+            m.insert("Id".into(), serde_json::json!(id));
+            m.insert("Nome".into(), serde_json::json!(nome));
+            m
+        };
+        let mut model = DaxModel::new();
+        model.sync_from_payload(DaxModelSyncPayload {
+            tables: vec![
+                DaxTableInput {
+                    name: "dCategoria".into(),
+                    columns: vec!["Id".into(), "Nome".into()],
+                    rows: vec![dim_row(1, "A"), dim_row(2, "B")],
+                    ..Default::default()
+                },
+                DaxTableInput {
+                    name: "dRegiao".into(),
+                    columns: vec!["Id".into(), "Nome".into()],
+                    rows: vec![dim_row(10, "Norte"), dim_row(20, "Sul")],
+                    ..Default::default()
+                },
+                DaxTableInput {
+                    name: "fVendas".into(),
+                    columns: vec!["CategoriaId".into(), "RegiaoId".into(), "Valor".into()],
+                    rows: vec![
+                        fact_row(1, 10, 100.0),  // A x Norte
+                        fact_row(1, 20, 50.0),   // A x Sul
+                        fact_row(2, 10, 200.0),  // B x Norte
+                        fact_row(99, 10, 500.0), // Sem dados (linha) x Norte — órfão de CategoriaId
+                        fact_row(1, 99, 30.0),   // A x Sem dados (coluna) — órfão de RegiaoId
+                        fact_row(99, 99, 7.0),   // Sem dados x Sem dados — órfão dos dois lados
+                    ],
+                    ..Default::default()
+                },
+            ],
+            relationships: vec![
+                DaxRelationshipInput {
+                    from_table: "fVendas".into(),
+                    from_column: "CategoriaId".into(),
+                    to_table: "dCategoria".into(),
+                    to_column: "Id".into(),
+                    cross_filter_direction: "single".into(),
+                    is_active: true, cardinality: "N:1".into(), },
+                DaxRelationshipInput {
+                    from_table: "fVendas".into(),
+                    from_column: "RegiaoId".into(),
+                    to_table: "dRegiao".into(),
+                    to_column: "Id".into(),
+                    cross_filter_direction: "single".into(),
+                    is_active: true, cardinality: "N:1".into(), },
+            ],
+            measures: Vec::new(),
+        });
+
+        let r = NativeVisualQueryRequest {
+            visual_id: "mx-orphan".into(),
+            visual_type: "matrix".into(),
+            table_id: "fVendas".into(),
+            x_axis_field: Some("dCategoria.Nome".into()),
+            y_axis_fields: vec!["Valor".into()],
+            aggregation: Some("SUM".into()),
+            matrix_rows: vec![NativeGroupLevel { field: "dCategoria.Nome".into(), date_part: None }],
+            matrix_columns: vec![NativeGroupLevel { field: "dRegiao.Nome".into(), date_part: None }],
+            ..Default::default()
+        };
+        let res = execute_visual_query(&model, &r).unwrap();
+        let mx = res.matrix.unwrap();
+
+        // Linhas: A, B, e o grupo em branco (órfãos de CategoriaId) — nunca descartado.
+        let row_labels: Vec<&str> = mx.rows.iter().map(|row| row.label.as_str()).collect();
+        assert!(row_labels.contains(&"Sem dados"), "linhas da matriz: {:?}", row_labels);
+        let blank_row = mx.rows.iter().find(|row| row.label == "Sem dados").expect("linha em branco");
+        assert!(blank_row.key.is_null(), "chave da linha em branco deve ser null, não a string");
+
+        // Colunas: Norte, Sul, e TAMBÉM "Sem dados" (órfãos de RegiaoId) —
+        // o bug relatado: `build_tree`/`collect_groups` nunca sintetizava
+        // esse bucket, só visível aqui porque a dimensão de colunas (dRegiao)
+        // não tem NENHUMA linha literal em branco.
+        let header = mx.column_header.clone().expect("cabeçalho de colunas N níveis");
+        let col_labels: Vec<&str> = header.iter().map(|n| n.label.as_str()).collect();
+        assert!(col_labels.contains(&"Sem dados"), "colunas da matriz: {:?}", col_labels);
+        let blank_col = header.iter().find(|n| n.label == "Sem dados").expect("coluna em branco");
+        assert!(blank_col.key.is_null(), "chave da coluna em branco deve ser null, não a string");
+
+        let norte_idx = header.iter().position(|n| n.label == "Norte").unwrap();
+        let sul_idx = header.iter().position(|n| n.label == "Sul").unwrap();
+        let blank_col_idx = header.iter().position(|n| n.label == "Sem dados").unwrap();
+
+        // Linha A: Norte=100, Sul=50, Sem dados(coluna)=30.
+        let row_a = mx.rows.iter().find(|row| row.label == "A").unwrap();
+        assert_eq!(row_a.values[norte_idx], Some(100.0));
+        assert_eq!(row_a.values[sul_idx], Some(50.0));
+        assert_eq!(row_a.values[blank_col_idx], Some(30.0));
+
+        // Linha B: Norte=200, Sul/Sem dados sem valor.
+        let row_b = mx.rows.iter().find(|row| row.label == "B").unwrap();
+        assert_eq!(row_b.values[norte_idx], Some(200.0));
+
+        // Linha Sem dados: Norte=500 (CategoriaId=99/RegiaoId=10), Sem
+        // dados(coluna)=7 (órfão dos dois lados) — a interseção branco×branco
+        // sai de brinde, sem código extra.
+        assert_eq!(blank_row.values[norte_idx], Some(500.0));
+        assert_eq!(blank_row.values[blank_col_idx], Some(7.0));
+
+        // Total geral da matriz = SUM(Valor) sem filtro nenhum =
+        // 100+50+200+500+30+7=887, batendo com a medida calculada direto
+        // (sem passar pela matriz) — "o total do visual tem que bater com
+        // o total da medida sem filtro".
+        let unfiltered = eval_field_opt(&model, &FilterContext::default(), "fVendas", "Valor", "SUM");
+        assert_eq!(unfiltered, Some(887.0));
+        assert_eq!(mx.grand_total, unfiltered, "total geral da matriz tem que bater com a medida sem filtro");
+    }
+
+    /// v0.12 (membro em branco): o `FilterContext` ("in [BLANK]") numa
+    /// coluna de dimensão já inclui os órfãos do fato — confirma o
+    /// comportamento de `DaxModel::get_visible_row_indices`/
+    /// `blank_member_visible` (`dax/mod.rs`, Frente B) que a UI (segmentador
+    /// e filtro cruzado — `blankMember.ts`) agora depende: um filtro
+    /// `{tbl: {col: {Blank}}}` tem que trazer SÓ os órfãos (sem nenhuma
+    /// linha de dimensão literal em branco neste modelo).
+    #[test]
+    fn filter_context_in_blank_includes_orphan_fact_rows() {
+        let fact_row = |cat_id: i64, val: f64| {
+            let mut m = serde_json::Map::new();
+            m.insert("CategoriaId".into(), serde_json::json!(cat_id));
+            m.insert("Valor".into(), serde_json::json!(val));
+            m
+        };
+        let dim_row = |id: i64, nome: &str| {
+            let mut m = serde_json::Map::new();
+            m.insert("Id".into(), serde_json::json!(id));
+            m.insert("Nome".into(), serde_json::json!(nome));
+            m
+        };
+        let mut model = DaxModel::new();
+        model.sync_from_payload(DaxModelSyncPayload {
+            tables: vec![
+                DaxTableInput {
+                    name: "dCategoria".into(),
+                    columns: vec!["Id".into(), "Nome".into()],
+                    rows: vec![dim_row(1, "A"), dim_row(2, "B")],
+                    ..Default::default()
+                },
+                DaxTableInput {
+                    name: "fVendas".into(),
+                    columns: vec!["CategoriaId".into(), "Valor".into()],
+                    rows: vec![fact_row(1, 100.0), fact_row(2, 200.0), fact_row(99, 500.0)],
+                    ..Default::default()
+                },
+            ],
+            relationships: vec![DaxRelationshipInput {
+                from_table: "fVendas".into(),
+                from_column: "CategoriaId".into(),
+                to_table: "dCategoria".into(),
+                to_column: "Id".into(),
+                cross_filter_direction: "single".into(),
+                is_active: true, cardinality: "N:1".into(), }],
+            measures: Vec::new(),
+        });
+
+        let mut blank_ctx = FilterContext::default();
+        let mut allowed = HashSet::new();
+        allowed.insert(ValueKey::Blank);
+        blank_ctx.set_column_filter("dCategoria", "Nome", allowed);
+        let blank_sum = eval_field_opt(&model, &blank_ctx, "fVendas", "Valor", "SUM");
+        assert_eq!(blank_sum, Some(500.0), "filtro BLANK na dimensão tem que incluir o órfão (500), não dar 0/None");
+
+        // Controle: um filtro por valor nomeado continua excluindo o órfão.
+        let mut named_ctx = FilterContext::default();
+        let mut named = HashSet::new();
+        named.insert(ValueKey::Text("a".into()));
+        named_ctx.set_column_filter("dCategoria", "Nome", named);
+        assert_eq!(eval_field_opt(&model, &named_ctx, "fVendas", "Valor", "SUM"), Some(100.0));
     }
 }
