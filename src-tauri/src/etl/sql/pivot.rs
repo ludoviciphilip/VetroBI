@@ -112,14 +112,14 @@ pub(super) fn compile_pivot_step(ctx: &mut CompileCtx<'_>, chain: &Chain, p: Str
             let mut union_parts = Vec::new();
             for (oi, tcol) in text_cols.iter().enumerate() {
                 let mut row_items = vec![format!("{} AS {}", oi + 1, qi(ROW_IDX))];
-                for k in 0..row_count {
+                for (k, cn) in col_names.iter().enumerate().take(row_count) {
                     row_items.push(format!(
                         "(SELECT {} FROM {} ORDER BY {} LIMIT 1 OFFSET {}) AS {}",
                         tcol,
                         p,
                         qi(ROW_IDX),
                         k,
-                        qi(&col_names[k])
+                        qi(cn)
                     ));
                 }
                 union_parts.push(format!("SELECT {}", row_items.join(", ")));

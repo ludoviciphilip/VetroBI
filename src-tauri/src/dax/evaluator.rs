@@ -37,7 +37,7 @@ pub struct RowContext<'a> {
 // limit (64) is far above any legitimate measure-reference chain but well
 // below the point where the real call stack would overflow.
 thread_local! {
-    static MEASURE_DEPTH: std::cell::Cell<u32> = std::cell::Cell::new(0);
+    static MEASURE_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 const MAX_MEASURE_DEPTH: u32 = 64;
 
@@ -88,7 +88,7 @@ thread_local! {
     /// do item de cálculo mais interno em expansão, para
     /// `SELECTEDMEASURE`/`SELECTEDMEASURENAME`/`ISSELECTEDMEASURE`/
     /// `SELECTEDMEASUREFORMATSTRING`.
-    static SELECTED_MEASURE_STACK: RefCell<Vec<(String, Option<String>)>> = RefCell::new(Vec::new());
+    static SELECTED_MEASURE_STACK: RefCell<Vec<(String, Option<String>)>> = const { RefCell::new(Vec::new()) };
 }
 
 struct CalcItemGuard(String);
@@ -114,7 +114,7 @@ fn pick_calc_item<'a>(model: &'a DaxModel, ctx: &FilterContext) -> Option<(&'a C
         return None;
     }
     let mut groups: Vec<&CalcGroupRuntime> = model.calc_groups.iter().collect();
-    groups.sort_by(|a, b| b.precedence.cmp(&a.precedence));
+    groups.sort_by_key(|g| std::cmp::Reverse(g.precedence));
     for g in groups {
         let guarded = CALC_ITEM_GUARD.with(|s| s.borrow().contains(&g.table));
         if guarded {

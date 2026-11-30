@@ -148,8 +148,8 @@ fn build_rls_row_masks(model: &DaxModel) -> HashMap<String, Arc<Vec<bool>>> {
                     continue;
                 }
             };
-            for row_idx in 0..tbl.rows.len() {
-                if mask[row_idx] {
+            for (row_idx, visible_flag) in mask.iter_mut().enumerate().take(tbl.rows.len()) {
+                if *visible_flag {
                     continue; // already visible via another role (OR)
                 }
                 let row_stack = [RowContext { table: tbl, row_idx }];
@@ -157,7 +157,7 @@ fn build_rls_row_masks(model: &DaxModel) -> HashMap<String, Arc<Vec<bool>>> {
                     .map(|v| v.as_bool())
                     .unwrap_or(false);
                 if visible {
-                    mask[row_idx] = true;
+                    *visible_flag = true;
                 }
             }
         }
@@ -317,7 +317,7 @@ impl DaxValue {
                     format!("n:{:.6}", v)
                 }
             }
-            DaxValue::DateTime(s) => format!("t:{}", functions::serial_to_iso(*s).get(..10).unwrap_or("").to_string()),
+            DaxValue::DateTime(s) => format!("t:{}", functions::serial_to_iso(*s).get(..10).unwrap_or("")),
             DaxValue::Boolean(b) => format!("b:{}", b),
             DaxValue::Text(s) => {
                 let t = s.trim();
@@ -1288,12 +1288,13 @@ impl DaxModel {
     ///    payloads antigos sem o campo) MAS os dados mostram que só
     ///    `from_table` tem valores únicos (nunca `to_table`), confia nos
     ///    DADOS — exatamente como o Power BI detecta na criação. Isso
+    ///
     ///    cobre o caso real do Luis: um projeto salvo antes deste campo
     ///    existir, com `dCalendario` (único) do lado `from`.
-    /// Nunca troca o lado quando os dois lados são únicos (1:1) ou nenhum
-    /// é (N:N) — mantém o padrão de sempre (`to`=1) para não alterar o
-    /// comportamento já coberto pelo corpus. Calculado uma vez por sync,
-    /// nunca por avaliação (contagem de distintos custa caro).
+    ///    Nunca troca o lado quando os dois lados são únicos (1:1) ou nenhum
+    ///    é (N:N) — mantém o padrão de sempre (`to`=1) para não alterar o
+    ///    comportamento já coberto pelo corpus. Calculado uma vez por sync,
+    ///    nunca por avaliação (contagem de distintos custa caro).
     fn compute_relationship_cardinality_sides(&self) -> Vec<bool> {
         self.relationships
             .iter()

@@ -5,6 +5,10 @@ use crate::dax::{DaxModel, FilterContext, ValueKey};
 use serde_json::Value as JsonValue;
 use std::collections::{HashMap, HashSet};
 
+/// Result of a vectorized fast-path aggregation: (series names, legend
+/// values, grouped rows of per-y-column aggregates).
+type FastPathResult = Option<(Vec<String>, Vec<JsonValue>, Vec<Vec<Option<f64>>>)>;
+
 /// v0.11 Frente G: single-pass vectorized group-by for the common shape of
 /// `execute_visual_query_dax`'s "standard grouped series" branch — one
 /// category column, one or more plain (non-measure) numeric columns, a
@@ -34,7 +38,7 @@ pub(crate) fn try_vectorized_group_agg(
     y_names: &[String],
     req_table_id: &str,
     agg: &str,
-) -> Option<(Vec<String>, Vec<JsonValue>, Vec<Vec<Option<f64>>>)> {
+) -> FastPathResult {
     // Relationship propagation can make a column filter on one table affect
     // visibility on another (or even loop back onto itself via a
     // bidirectional edge touching the same table through a different path).
@@ -147,9 +151,9 @@ pub(crate) fn try_vectorized_group_agg(
         let row: Vec<Option<f64>> = accs[gi]
             .iter()
             .map(|a| match agg_u.as_str() {
-                "COUNT" => (a.count > 0).then(|| a.count as f64),
-                "DISTINCTCOUNT" => (!a.distinct.is_empty()).then(|| a.distinct.len() as f64),
-                "AVG" | "AVERAGE" => (a.count > 0).then(|| a.sum / a.count as f64),
+                "COUNT" => (a.count > 0).then_some(a.count as f64),
+                "DISTINCTCOUNT" => (!a.distinct.is_empty()).then_some(a.distinct.len() as f64),
+                "AVG" | "AVERAGE" => (a.count > 0).then_some(a.sum / a.count as f64),
                 "MIN" => (a.count > 0).then_some(a.min),
                 "MAX" => (a.count > 0).then_some(a.max),
                 _ => (a.count > 0).then_some(a.sum),
@@ -238,7 +242,7 @@ pub(crate) fn try_vectorized_star_group_agg(
     y_names: &[String],
     req_table_id: &str,
     agg: &str,
-) -> Option<(Vec<String>, Vec<JsonValue>, Vec<Vec<Option<f64>>>)> {
+) -> FastPathResult {
     let agg_u = agg.to_ascii_uppercase();
     if !matches!(agg_u.as_str(), "SUM" | "COUNT" | "DISTINCTCOUNT" | "MIN" | "MAX" | "AVG" | "AVERAGE") {
         return None;
@@ -405,9 +409,9 @@ pub(crate) fn try_vectorized_star_group_agg(
         let row: Vec<Option<f64>> = accs[gi]
             .iter()
             .map(|a| match agg_u.as_str() {
-                "COUNT" => (a.count > 0).then(|| a.count as f64),
-                "DISTINCTCOUNT" => (!a.distinct.is_empty()).then(|| a.distinct.len() as f64),
-                "AVG" | "AVERAGE" => (a.count > 0).then(|| a.sum / a.count as f64),
+                "COUNT" => (a.count > 0).then_some(a.count as f64),
+                "DISTINCTCOUNT" => (!a.distinct.is_empty()).then_some(a.distinct.len() as f64),
+                "AVG" | "AVERAGE" => (a.count > 0).then_some(a.sum / a.count as f64),
                 "MIN" => (a.count > 0).then_some(a.min),
                 "MAX" => (a.count > 0).then_some(a.max),
                 _ => (a.count > 0).then_some(a.sum),

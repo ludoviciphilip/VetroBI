@@ -219,6 +219,10 @@ fn star_model_for_fastpath_diff() -> DaxModel {
 /// test re-derives). Catches bugs the fast path's own hashmap could
 /// hide (e.g. key collisions) because it resolves each fact row's
 /// category by SCANNING every visible dim row, not via `dim_key_to_row`.
+// too_many_arguments: oracle helper mirroring the production function's
+// flat parameter list for a 1:1 differential comparison; wrapping it in a
+// struct would just move the churn without reducing it.
+#[allow(clippy::too_many_arguments)]
 fn oracle_star_group_agg(
     model: &DaxModel,
     base_ctx: &FilterContext,

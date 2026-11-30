@@ -290,7 +290,7 @@ pub fn decode_utf8_or_utf16(bytes: &[u8]) -> String {
     }
 
     // Heuristic for BOM-less UTF-16LE (standard in Power BI Report/Layout and DataModelSchema)
-    if bytes.len() >= 4 && bytes.len() % 2 == 0 {
+    if bytes.len() >= 4 && bytes.len().is_multiple_of(2) {
         let sample_pairs = (bytes.len() / 2).min(64);
         let zero_odd = (0..sample_pairs).filter(|&i| bytes[i * 2 + 1] == 0).count();
         let nonzero_even = (0..sample_pairs).filter(|&i| bytes[i * 2] != 0).count();

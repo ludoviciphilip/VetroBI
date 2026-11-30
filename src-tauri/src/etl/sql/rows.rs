@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn compile_rows_step(ctx: &mut CompileCtx<'_>, chain: &Chain, p: String, vis: Vec<String>, kind: &StepKind) -> Result<String, String> {
+pub(super) fn compile_rows_step(_ctx: &mut CompileCtx<'_>, chain: &Chain, p: String, vis: Vec<String>, kind: &StepKind) -> Result<String, String> {
     Ok(match kind {
         StepKind::FilterRows { condition } => sel(
             &chain.passthrough(),

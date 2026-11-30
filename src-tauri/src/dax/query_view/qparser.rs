@@ -109,10 +109,8 @@ fn scan_expr_span(tokens: &[Token], mut i: usize, boundary: &[&str]) -> usize {
             TokenKind::Var if depth == 0 => expect_return = true,
             TokenKind::Return if depth == 0 => expect_return = false,
             TokenKind::Comma if depth == 0 && boundary.contains(&",") => return i,
-            TokenKind::Ident(s) if depth == 0 && !expect_return => {
-                if boundary.iter().any(|b| s.eq_ignore_ascii_case(b)) {
-                    return i;
-                }
+            TokenKind::Ident(s) if depth == 0 && !expect_return && boundary.iter().any(|b| s.eq_ignore_ascii_case(b)) => {
+                return i;
             }
             _ => {}
         }
