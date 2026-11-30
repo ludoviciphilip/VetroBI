@@ -7,6 +7,9 @@
 mod contract;
 mod fixtures;
 mod pq_gears_dedupe;
+mod repro_edit_source_grows;
+mod repro_legacy_refresh_table_native;
+mod repro_pbip_reopen_grows;
 mod repro_refresh;
 mod rhino;
 mod round2;
