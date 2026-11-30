@@ -57,6 +57,11 @@ import { toNativeFilters } from './drill/engineQuery';
 import type { DrillFilterSpec } from '../../lib/drill';
 import { buildEChartsOption } from './visuals/chartOptions/buildEChartsOption';
 import { useCrossFilter } from './useCrossFilter';
+import { formatCompactDisplay } from './visuals/chartOptions/shared';
+import { ActionButtonVisual } from './visuals/ActionButtonVisual';
+import { TextboxVisual } from './visuals/TextboxVisual';
+import { CardKpiVisual } from './visuals/CardKpiVisual';
+import { MultiCardVisual } from './visuals/MultiCardVisual';
 
 export interface SnapGuide {
   orientation: 'v' | 'h';
@@ -79,27 +84,6 @@ interface VisualCardProps {
 }
 
 const nativeQueryCache = new Map<string, NativeVisualQueryResult>();
-
-function formatCompactDisplay(val: number, isCurr: boolean, currSymbol: string): string {
-  const abs = Math.abs(val);
-  const sign = val < 0 ? '-' : '';
-  let scaled = abs;
-  let suffix = '';
-  if (abs >= 1_000_000_000) {
-    scaled = abs / 1_000_000_000;
-    suffix = ' Bi';
-  } else if (abs >= 1_000_000) {
-    scaled = abs / 1_000_000;
-    suffix = ' Mi';
-  } else if (abs >= 1_000) {
-    scaled = abs / 1_000;
-    suffix = ' Mil';
-  } else {
-    return isCurr ? formatCurrency(val) : formatNumber(val);
-  }
-  const numStr = scaled.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  return isCurr ? `${sign}${currSymbol} ${numStr}${suffix}` : `${sign}${numStr}${suffix}`;
-}
 
 export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSelected, isMultiSelected, onSelect, onSnapGuidesChange, isMobile, extraFilters, extraDrillFilters, isTooltipPreview }) => {
   const cardRef = useRef<HTMLDivElement>(null);
@@ -1135,170 +1119,27 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
             </table>
           </div>
         ) : visual.type === 'action-button' ? (
-          <div className="w-full h-full flex items-center justify-center p-1">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                const store = useBiStore.getState();
-                if (visual.formatConfig.actionType === 'bookmark') {
-                  // v0.10 (Indicadores): aplica o indicador configurado. Funciona em
-                  // Modo Apresentação e, em edição, com Ctrl+clique (como no Power BI).
-                  if (store.isPresentationMode || e.ctrlKey) {
-                    if (visual.formatConfig.actionBookmarkId) {
-                      store.applyBookmark(visual.formatConfig.actionBookmarkId);
-                    }
-                  }
-                } else if (visual.formatConfig.actionType === 'page-navigation' && visual.formatConfig.actionTargetPageId) {
-                  store.setActivePageId(visual.formatConfig.actionTargetPageId);
-                } else if (store.activeDrillthrough) {
-                  store.clearDrillthrough(true);
-                } else {
-                  const curIdx = store.pages.findIndex(p => p.id === activePageId);
-                  if (curIdx > 0) {
-                    store.setActivePageId(store.pages[curIdx - 1].id);
-                  }
-                }
-              }}
-              className="w-full h-full flex items-center justify-center gap-1.5 rounded-lg bg-slate-100 hover:bg-amber-500 hover:text-slate-950 dark:bg-slate-800 dark:hover:bg-amber-500 text-slate-700 dark:text-slate-200 font-semibold text-xs border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer"
-              title={
-                visual.formatConfig.actionType === 'bookmark'
-                  ? `${visual.title} (Ctrl+clique para aplicar o indicador em edição)`
-                  : visual.title
-              }
-            >
-              {visual.formatConfig.actionType === 'page-navigation' ? (
-                <ArrowRight className="w-4 h-4 shrink-0" />
-              ) : visual.formatConfig.actionType === 'bookmark' ? (
-                <BookmarkIcon className="w-4 h-4 shrink-0" />
-              ) : (
-                <ArrowLeft className="w-4 h-4 shrink-0" />
-              )}
-              <span className="truncate">{visual.title || 'Voltar'}</span>
-            </button>
-          </div>
+          <ActionButtonVisual visual={visual} activePageId={activePageId} />
         ) : visual.type === 'textbox' ? (
-          <div className="w-full h-full overflow-auto p-2 flex items-center text-xs text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
-            {visual.formatConfig.textContent || visual.title}
-          </div>
+          <TextboxVisual visual={visual} />
         ) : visual.type === 'card' || visual.type === 'kpi' ? (
-          (() => {
-            const isValBlank = queryResult.summaryValue === null || queryResult.summaryValue === undefined || isNaN(queryResult.summaryValue);
-            const showZero = Boolean(visual.formatConfig?.showBlankAsZero);
-            const val = isValBlank ? 0 : (queryResult.summaryValue ?? 0);
-            const yField = visual.dataConfig.yAxisFields?.[0] || '';
-            const targetMeasure = measures.find(m => m.name.toLowerCase() === yField.toLowerCase());
-            const isPct = visual.title.includes('%') || yField.toLowerCase().includes('pct') || yField.toLowerCase().includes('percent') || targetMeasure?.format === 'percentage';
-            const isCurr = isCurrencyField(yField) || targetMeasure?.format === 'currency' ||
-              visual.title.toLowerCase().includes('r$') ||
-              visual.title.toLowerCase().includes('$') ||
-              visual.title.toLowerCase().includes('€') ||
-              visual.title.toLowerCase().includes('faturamento') ||
-              visual.title.toLowerCase().includes('lucro') ||
-              visual.title.toLowerCase().includes('custo') ||
-              visual.title.toLowerCase().includes('revenue') ||
-              visual.title.toLowerCase().includes('profit') ||
-              visual.title.toLowerCase().includes('cost') ||
-              visual.title.toLowerCase().includes('precio');
-
-            let displayText = '';
-            if (!isValBlank || showZero) {
-              if (visual.formatConfig.displayUnits === 'auto' && !isPct) {
-                displayText = formatCompactDisplay(val, isCurr, currSymbol);
-              } else if (targetMeasure?.formatString) {
-                displayText = formatValue(val, targetMeasure.formatString, { showBlankAsZero: showZero, isLegacyColumn: false });
-              } else if (isPct) {
-                displayText = formatPercent(val);
-              } else if (isCurr) {
-                displayText = formatCurrency(val);
-              } else {
-                displayText = formatNumber(val);
-              }
-            }
-
-            const signColorClass = visual.formatConfig.colorBySign && !isValBlank
-              ? val > 0
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : val < 0
-                ? 'text-rose-600 dark:text-rose-400'
-                : 'text-slate-800 dark:text-slate-100'
-              : 'text-slate-800 dark:text-slate-100';
-
-            const cardCondFormat = isValBlank ? {} : getFieldFormat(activeFormats(visual), yField, val, [val]);
-
-            return (
-              <div className="flex flex-col items-center justify-center h-full text-center p-2">
-                <span
-                  className={`text-3xl font-extrabold tracking-tight ${cardCondFormat.color ? '' : signColorClass}`}
-                  style={cellStyleFromFormat(cardCondFormat)}
-                >
-                  {displayText}
-                </span>
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-1">
-                  {visual.dataConfig.tableId} • {visual.dataConfig.yAxisFields?.[0] || t.common.total} ({visual.dataConfig.aggregation || 'SUM'})
-                </span>
-              </div>
-            );
-          })()
+          <CardKpiVisual
+            visual={visual}
+            summaryValue={queryResult.summaryValue}
+            measures={measures}
+            isCurrencyField={isCurrencyField}
+            currSymbol={currSymbol}
+            totalLabelText={t.common.total}
+          />
         ) : visual.type === 'multi-card' ? (
-          (() => {
-            const cols = visual.formatConfig.cardColumns && visual.formatConfig.cardColumns > 0
-              ? visual.formatConfig.cardColumns
-              : Math.min(Math.max(1, queryResult.categories.length), 3);
-            return (
-              <div
-                className="w-full h-full overflow-auto grid gap-2 p-2 items-center"
-                style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
-              >
-                {queryResult.categories.map((label, idx) => {
-                  const rawVal = Number(queryResult.series[0]?.data[idx] ?? 0) || 0;
-                  const multiCardFormat = getFieldFormat(activeFormats(visual), label, rawVal, [rawVal]);
-                  const targetMeasure = measures.find(m => m.name.toLowerCase() === label.toLowerCase());
-                  const isPct = targetMeasure?.format === 'percentage' || label.includes('%');
-                  const isCurr = targetMeasure?.format === 'currency' || isCurrencyField(label);
-                  let formatted: string;
-                  if (visual.formatConfig.displayUnits === 'auto' && !isPct) {
-                    formatted = formatCompactDisplay(rawVal, isCurr, currSymbol);
-                  } else if (targetMeasure?.formatString) {
-                    formatted = formatValue(rawVal, targetMeasure.formatString, {
-                      showBlankAsZero: Boolean(visual.formatConfig?.showBlankAsZero),
-                      isLegacyColumn: false,
-                    });
-                  } else if (isPct) {
-                    formatted = formatPercent(rawVal);
-                  } else if (isCurr) {
-                    formatted = formatCurrency(rawVal);
-                  } else {
-                    formatted = formatNumber(rawVal);
-                  }
-                  const signColorClass = visual.formatConfig.colorBySign
-                    ? rawVal > 0
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : rawVal < 0
-                      ? 'text-rose-600 dark:text-rose-400'
-                      : 'text-slate-900 dark:text-slate-100'
-                    : 'text-slate-900 dark:text-slate-100';
-                  return (
-                    <div
-                      key={label}
-                      className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 flex flex-col justify-center min-w-0"
-                      style={multiCardFormat.background ? { backgroundColor: multiCardFormat.background } : undefined}
-                    >
-                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate" title={label}>
-                        {label}
-                      </span>
-                      <span
-                        className={`text-lg font-extrabold mt-0.5 truncate ${multiCardFormat.color ? '' : signColorClass}`}
-                        style={multiCardFormat.color ? { color: multiCardFormat.color } : undefined}
-                      >
-                        {formatted}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          })()
+          <MultiCardVisual
+            visual={visual}
+            categories={queryResult.categories}
+            series={queryResult.series}
+            measures={measures}
+            isCurrencyField={isCurrencyField}
+            currSymbol={currSymbol}
+          />
         ) : visual.type === 'slicer' ? (
           (() => {
             const rawSlicerCol = visual.dataConfig.xAxisField || 'Canal';
