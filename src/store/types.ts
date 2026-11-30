@@ -1,0 +1,361 @@
+import {
+  ActiveView,
+  Table,
+  Column,
+  TableSourceConfig,
+  Relationship,
+  Measure,
+  Page,
+  Visual,
+  VisualType,
+  VisualDataConfig,
+  Filter,
+  Bookmark,
+  DashboardTile,
+  Goal,
+  RlsRole,
+  WhatIfParameter,
+  PerformanceMetric,
+  BiTheme,
+  ActiveDrillthrough,
+  CalculationGroup,
+  UserDefinedFunction,
+  DaxQueryTab,
+  CanvasSizeConfig,
+} from '../types/bi';
+import { EtlQuery, EtlStep } from '../types/etl';
+import { ProjectState } from '../lib/storage';
+import { UpdateCheckResult } from '../bridge/tauriBridge';
+import { SupportedLocale, SupportedCurrency } from '../lib/formatter';
+import { ThemeMode } from '../services/themeService';
+import { RecentProjectEntry } from './helpers/recentProjects';
+
+export type { RecentProjectEntry };
+
+export interface ApplyAllQueriesResult {
+  applied: { tableId: string; name: string; rowCount: number; truncated: boolean; measuresOnly?: boolean }[];
+  errors: { tableId: string; name: string; stepIndex?: number; message: string } | null;
+}
+
+export interface ModelSlice {
+  tables: Table[];
+  relationships: Relationship[];
+  measures: Measure[];
+  setTables: (tables: Table[]) => void;
+  addTable: (table: Table) => void;
+  addTables: (tables: Table[]) => void;
+  updateTable: (id: string, partial: Partial<Table>) => void;
+  deleteTable: (id: string) => void;
+  duplicateTable: (id: string) => Table | undefined;
+  renameTable: (tableId: string, newName: string) => { ok: boolean; error?: string };
+  replaceTableData: (
+    targetTableId: string,
+    newColumns: Column[],
+    newRows: Record<string, any>[],
+    newSourceConfig?: TableSourceConfig,
+    meta?: { duckdbTable?: string; rowsTruncated?: boolean; totalRows?: number }
+  ) => boolean;
+  refreshTable: (tableId: string) => Promise<{ ok: boolean; message: string }>;
+  refreshAllData: () => Promise<{ refreshedTables: string[]; warnings: string[]; error?: string }>;
+
+  addRelationship: (rel: Relationship) => void;
+  deleteRelationship: (id: string) => void;
+  /** v0.12-D (bug #3b): ativa um relacionamento e desativa qualquer
+   * outro já ativo no mesmo par de tabelas (regra do Power BI). */
+  activateRelationship: (id: string) => void;
+
+  addMeasure: (measure: Measure) => void;
+  updateMeasure: (id: string, partial: Partial<Measure>) => void;
+  deleteMeasure: (id: string) => void;
+  editingMeasureId: string | null;
+  setEditingMeasureId: (id: string | null) => void;
+  openCustomMeasureModal: (measureId?: string) => void;
+
+  // Pages & Visuals
+  rlsRoles: RlsRole[];
+  activeRole: string | null;
+  setActiveRole: (roleId: string | null) => void;
+  syncRlsRolesToRust: () => void;
+  addRlsRole: (role: RlsRole) => void;
+  updateRlsRole: (id: string, partial: Partial<RlsRole>) => void;
+  deleteRlsRole: (id: string) => void;
+  calculationGroups: CalculationGroup[];
+  setCalculationGroups: (groups: CalculationGroup[]) => void;
+  activeUser: {
+    username: string;
+    userPrincipalName: string;
+    userObjectId: string;
+    userCulture: string;
+    customData: string;
+  };
+  setActiveUser: (user: {
+    username: string;
+    userPrincipalName: string;
+    userObjectId: string;
+    userCulture: string;
+    customData: string;
+  }) => void;
+  whatIfParameters: WhatIfParameter[];
+  updateWhatIfValue: (id: string, value: number) => void;
+  addWhatIfParameter: (param: WhatIfParameter) => void;
+
+  // User Defined Functions (UDF)
+  userDefinedFunctions: UserDefinedFunction[];
+  setUserDefinedFunctions: (udfs: UserDefinedFunction[]) => void;
+  addUserDefinedFunction: (udf: UserDefinedFunction) => void;
+  updateUserDefinedFunction: (id: string, partial: Partial<UserDefinedFunction>) => void;
+  deleteUserDefinedFunction: (id: string) => void;
+}
+
+export interface ReportSlice {
+  pages: Page[];
+  activePageId: string;
+  selectedVisualId: string | null;
+  selectedVisualIds: string[];
+  canvasZoom: number;
+  isPresentationMode: boolean;
+  layoutMode: 'desktop' | 'mobile';
+  setActivePageId: (id: string) => void;
+  addPage: (name?: string) => void;
+  renamePage: (id: string, newName: string) => void;
+  duplicatePage: (id: string) => void;
+  deletePage: (id: string) => void;
+  setPageCanvasSize: (pageId: string, canvasSize: CanvasSizeConfig, applyToAllPages?: boolean) => void;
+  /** v0.10 Rodada 2 (frente F): liga/desliga a página como dica de ferramenta e seus campos. */
+  setPageTooltipConfig: (pageId: string, tooltipPage: NonNullable<Page['tooltipPage']>) => void;
+  setSelectedVisualId: (id: string | null) => void;
+  setSelectedVisualIds: (ids: string[]) => void;
+  toggleVisualSelection: (id: string) => void;
+  setCanvasZoom: (zoom: number) => void;
+  setIsPresentationMode: (val: boolean) => void;
+  setLayoutMode: (mode: 'desktop' | 'mobile') => void;
+
+  addVisual: (type: VisualType, tableId?: string) => void;
+  updateVisual: (id: string, partial: Partial<Visual>) => void;
+  deleteVisual: (id: string) => void;
+  moveVisualsDelta: (ids: string[], dx: number, dy: number) => void;
+  deleteSelectedVisuals: () => void;
+  /** v0.11 (atalhos de teclado): clipboard interno de visuais para Ctrl+C/Ctrl+V. */
+  visualClipboard: Visual[] | null;
+  copySelectedVisuals: () => void;
+  pasteVisuals: () => void;
+  duplicateSelectedVisuals: () => void;
+  selectAllVisualsOnPage: () => void;
+  alignSelectedVisuals: (
+    mode: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'distribute-h' | 'distribute-v'
+  ) => void;
+  filters: Filter[];
+  addFilter: (filter: Filter) => void;
+  removeFilter: (id: string) => void;
+  clearFilters: () => void;
+  setCrossFilter: (tableId: string, column: string, value: any) => void;
+  /** v0.11 Frente D: cross-filter a partir de um ponto drillado de data (ano/trimestre/mês/dia)
+   *  ou de um caminho concatenado (modo expandido) — um `Filter` por `DrillFilterSpec`, todos com
+   *  `level: 'visual'`. Clicar de novo no mesmo ponto (mesmos specs/valores) limpa o filtro. */
+  setDrillCrossFilter: (specs: { field: string; datePart?: 'year' | 'quarter' | 'month' | 'day'; value: unknown; label: string }[]) => void;
+  /** Sets a slicer visual's selection (list/between/relative), computes its Filter,
+   *  and — when the visual has a syncGroup — propagates the same selection to every
+   *  other slicer visual sharing that group on the pages allowed by its syncPages. */
+  setSlicerSelection: (
+    visualId: string,
+    selection: Partial<Pick<NonNullable<VisualDataConfig['slicerConfig']>, 'selectedValues' | 'between' | 'relative'>>
+  ) => void;
+  /** Re-resolves every 'relative-date' slicer's filter against "today" (called on project load). */
+  recalculateRelativeDateFilters: () => void;
+
+  // Drill-through
+  activeDrillthrough: ActiveDrillthrough | null;
+  executeDrillthrough: (targetPageId: string, field: string, value: any, sourceVisualTitle?: string) => void;
+  clearDrillthrough: (returnToSource?: boolean) => void;
+
+  // Bookmarks
+  bookmarks: Bookmark[];
+  /** Captura o estado atual num novo indicador (Power BI "Adicionar"). */
+  addBookmark: (name: string, opts?: { capture?: Bookmark['capture']; scope?: Bookmark['scope'] }) => void;
+  /** Recaptura o estado atual sobre um indicador existente (Power BI "Atualizar"), mantendo id/nome/ordem/grupo. */
+  refreshBookmark: (id: string) => void;
+  /** Aplica um indicador: página, filtros, seleções de segmentador e estado dos visuais conforme capture/scope.
+   *  Uma única entrada no histórico de Undo (se o histórico existir). */
+  applyBookmark: (id: string) => void;
+  deleteBookmark: (id: string) => void;
+  renameBookmark: (id: string, name: string) => void;
+  duplicateBookmark: (id: string) => void;
+  /** Arrastar para reordenar: move `id` para a posição de `overId`. */
+  reorderBookmark: (id: string, overId: string) => void;
+  groupBookmarks: (ids: string[], groupId: string) => void;
+  ungroupBookmarks: (ids: string[]) => void;
+  updateBookmarkSettings: (id: string, patch: Partial<Pick<Bookmark, 'capture' | 'scope'>>) => void;
+
+  // Dashboards & Goals
+  dashboardTiles: DashboardTile[];
+  goals: Goal[];
+  pinVisualToDashboard: (visualId: string, pageId: string, title?: string) => void;
+  removeDashboardTile: (tileId: string) => void;
+  addGoal: (goal: Goal) => void;
+  updateGoal: (id: string, partial: Partial<Goal>) => void;
+}
+
+export interface PowerQuerySlice {
+  appliedSteps: Record<string, EtlQuery>;
+  /** Snapshot da última EtlQuery efetivamente aplicada por tabela — usado para detectar "consultas sujas". */
+  appliedQuerySnapshot: Record<string, EtlQuery>;
+  selectedStepByTable: Record<string, string | undefined>;
+  getOrInitQuery: (tableId: string) => EtlQuery;
+  /** Como getOrInitQuery, mas converte o M de tabelas .pbip em etapas (etl_from_m) e persiste a consulta. */
+  ensureQuery: (tableId: string) => Promise<EtlQuery>;
+  /** "Atualizar" de uma tabela com consulta ETL: relê a fonte bruta e reaplica as etapas. */
+  refreshEtlTable: (tableId: string) => Promise<void>;
+  /**
+   * "Alterar Fonte" / "Configurações da fonte de dados": troca só o
+   * caminho do arquivo (e a planilha/tabela, se informado) da etapa Fonte
+   * de uma consulta existente, preservando TODAS as etapas do usuário —
+   * paridade com o Power BI (editar a etapa Fonte ou Configurações da
+   * fonte de dados nunca apaga etapas). Reaplica a consulta inteira contra
+   * o novo arquivo; se uma etapa usar uma coluna que não existe mais, ela
+   * fica com erro (como no Power BI), mas não é removida.
+   */
+  changeTableSource: (
+    tableId: string,
+    patch: { filePath: string; sheetName?: string; sourceType?: TableSourceConfig['type'] }
+  ) => Promise<{ ok: boolean; message: string }>;
+  setQuery: (tableId: string, query: EtlQuery) => void;
+  addQueryStep: (tableId: string, step: EtlStep) => void;
+  updateQueryStep: (tableId: string, stepId: string, patch: Partial<EtlStep>) => void;
+  removeQueryStep: (tableId: string, stepId: string) => void;
+  moveQueryStepUp: (tableId: string, stepId: string) => void;
+  moveQueryStepDown: (tableId: string, stepId: string) => void;
+  renameQueryStep: (tableId: string, stepId: string, name: string) => void;
+  selectQueryStep: (tableId: string, stepId: string | undefined) => void;
+  closeAndApplyQuery: (tableId: string) => Promise<{ rowCount: number; truncated: boolean; measuresOnly: boolean }>;
+  refreshTableData: (tableId: string) => Promise<void>;
+  /** true se as etapas da tabela mudaram desde a última aplicação bem-sucedida. */
+  isQueryDirty: (tableId: string) => boolean;
+  /** true se QUALQUER tabela com consulta Power Query tem alterações pendentes. */
+  hasPendingQueryChanges: () => boolean;
+  /**
+   * Aplica TODAS as consultas sujas, em ordem de dependência (mergeQueries/appendQueries
+   * primeiro), reportando progresso via onProgress. Para no primeiro erro — mantém as
+   * tabelas já aplicadas com sucesso e devolve qual consulta/etapa falhou.
+   */
+  applyAllDirtyQueries: (onProgress?: (info: { name: string; index: number; total: number }) => void) => Promise<ApplyAllQueriesResult>;
+}
+
+export interface UiSlice {
+  daxQueries: DaxQueryTab[];
+  activeDaxQueryTabId: string;
+  setDaxQueries: (queries: DaxQueryTab[]) => void;
+  setActiveDaxQueryTabId: (id: string) => void;
+  addDaxQueryTab: (title?: string, initialQuery?: string) => string;
+  closeDaxQueryTab: (id: string) => void;
+  updateDaxQueryText: (id: string, query: string) => void;
+
+  // Performance Analyzer
+  performanceMetrics: PerformanceMetric[];
+  recordPerformanceMetric: (metric: PerformanceMetric) => void;
+
+  // Theme & Appearance (Gerenciador de Temas & Dark Mode)
+  theme: string;
+  activeThemeId: string;
+  customThemes: BiTheme[];
+  activePalette: string[];
+  themeModalOpen: boolean;
+  themeMode: ThemeMode;
+  isDarkMode: boolean;
+  setThemeModalOpen: (open: boolean) => void;
+  setTheme: (theme: string) => void;
+  setThemeId: (themeId: string) => void;
+  setThemeMode: (mode: ThemeMode) => void;
+  toggleThemeMode: () => void;
+  addCustomTheme: (theme: BiTheme) => void;
+  deleteCustomTheme: (themeId: string) => void;
+
+  // Grid & Canvas Settings
+  gridSize: number;
+  setGridSize: (size: number) => void;
+  showGrid: boolean;
+  setShowGrid: (show: boolean) => void;
+  snapToGrid: boolean;
+  setSnapToGrid: (snap: boolean) => void;
+
+  // Modals
+  dataSourceModalOpen: boolean;
+  setDataSourceModalOpen: (open: boolean) => void;
+  quickMeasureModalOpen: boolean;
+  setQuickMeasureModalOpen: (open: boolean) => void;
+  customMeasureModalOpen: boolean;
+  setCustomMeasureModalOpen: (open: boolean) => void;
+  limitationsModalOpen: boolean;
+  setLimitationsModalOpen: (open: boolean) => void;
+  aiModalOpen: boolean;
+  setAiModalOpen: (open: boolean) => void;
+  aiSettingsModalOpen: boolean;
+  setAiSettingsModalOpen: (open: boolean) => void;
+  canvasSizeModalOpen: boolean;
+  setCanvasSizeModalOpen: (open: boolean) => void;
+  updateModalOpen: boolean;
+  setUpdateModalOpen: (open: boolean) => void;
+  /** v0.11 (atalhos de teclado): diálogo "Atalhos de teclado" (Ctrl+/ ou ?). */
+  shortcutsModalOpen: boolean;
+  setShortcutsModalOpen: (open: boolean) => void;
+  availableUpdate: UpdateCheckResult | null;
+  setAvailableUpdate: (update: UpdateCheckResult | null) => void;
+}
+
+export interface HistorySlice {
+  historyPast: Page[][];
+  historyFuture: Page[][];
+  canUndo: boolean;
+  canRedo: boolean;
+
+  undo: () => void;
+  redo: () => void;
+}
+
+export interface ProjectSlice {
+  activeView: ActiveView;
+  setActiveView: (view: ActiveView) => void;
+
+  // Project Info
+  projectName: string;
+  setProjectName: (name: string) => void;
+  /** Id estável do projeto (v0.11+), usado só como chave do cache
+   * colunar nativo (`project_cache_*`). Nunca exibido/editável na UI. */
+  projectId?: string;
+  lastSavedAt: string | null;
+  dataVersion: number;
+  sourcePbipPath: string | null;
+  isRefreshingData: boolean;
+  refreshStatus: { type: 'success' | 'warning' | 'error'; message: string; timestamp: string } | null;
+  setRefreshStatus: (status: { type: 'success' | 'warning' | 'error'; message: string; timestamp: string } | null) => void;
+  replaceTargetTableId: string | null;
+  setReplaceTargetTableId: (tableId: string | null) => void;
+  openReplaceTableModal: (tableId: string) => void;
+
+  // Schema
+  showWelcomeScreen: boolean;
+  setShowWelcomeScreen: (show: boolean) => void;
+  recentProjects: RecentProjectEntry[];
+  addRecentProject: (entry: RecentProjectEntry) => void;
+  removeRecentProject: (id: string) => void;
+
+  // Language & Currency (i18n)
+  language: SupportedLocale;
+  currency: SupportedCurrency;
+  setLanguage: (lang: SupportedLocale) => void;
+  setCurrency: (currency: SupportedCurrency) => void;
+
+  // State actions
+  newProject: (name?: string) => void;
+  executeDuckDbQuery: (sql: string) => Promise<any[]>;
+  loadInitialSampleData: () => void;
+  generateCalendar: (startDate?: string, endDate?: string) => void;
+  saveProject: () => Promise<void>;
+  loadProject: () => Promise<boolean>;
+  getProjectState: () => ProjectState;
+  loadStateFromProject: (state: ProjectState) => void;
+}
+
+/** Estado completo da store, composto pelos slices em `src/store/slices/**`.
+ * `useBiStore` (src/store/useBiStore.ts) continua expondo este MESMO tipo —
+ * a divisão em slices é só de organização interna (v0.12 Rodada 3, Frente E). */
+export type BiState = ModelSlice & ReportSlice & PowerQuerySlice & UiSlice & HistorySlice & ProjectSlice;
