@@ -7,6 +7,7 @@ import { migrateSlicerConfigs } from './migrations/slicers';
 import { migrateBookmarks } from './migrations/bookmarks';
 import { migrateTooltipPages } from './migrations/tooltipPages';
 import { migrateDrillConfigs } from './migrations/drill';
+import { migrateDedupedColumnSuffixes } from './migrations/dedupeColumns';
 
 export const CURRENT_ENGINE_VERSION = '2.2.0';
 
@@ -422,8 +423,8 @@ export function migrateProjectState(rawState: any): ProjectState {
     gridSize: typeof rawState.gridSize === 'number' ? rawState.gridSize : 20,
     showGrid: rawState.showGrid !== undefined ? Boolean(rawState.showGrid) : true,
     snapToGrid: rawState.snapToGrid !== undefined ? Boolean(rawState.snapToGrid) : true,
-    appliedSteps: migrateAppliedSteps(rawState.appliedSteps, synced.tables),
-    appliedQuerySnapshot: migrateAppliedSteps(rawState.appliedQuerySnapshot, synced.tables),
+    appliedSteps: migrateDedupedColumnSuffixes(migrateAppliedSteps(rawState.appliedSteps, synced.tables)),
+    appliedQuerySnapshot: migrateDedupedColumnSuffixes(migrateAppliedSteps(rawState.appliedQuerySnapshot, synced.tables)),
     updatedAt: rawState.updatedAt || new Date().toISOString(),
   };
 }
