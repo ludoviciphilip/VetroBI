@@ -125,7 +125,7 @@ export const createPowerQuerySlice: StateCreator<BiState, [], [], PowerQuerySlic
     set({ selectedStepByTable: { ...get().selectedStepByTable, [tableId]: stepId } });
   },
 
-  closeAndApplyQuery: async (tableId) => {
+  closeAndApplyQuery: async (tableId, opts) => {
     const query = get().getOrInitQuery(tableId);
     const table = get().tables.find(t => t.id === tableId);
     const payload = await etlApply({ query, targetTable: table?.originalName || table?.name || tableId });
@@ -151,7 +151,7 @@ export const createPowerQuerySlice: StateCreator<BiState, [], [], PowerQuerySlic
       ...(payload.tableName ? { duckdbTable: payload.tableName } : {}),
       rowsTruncated: !!payload.truncated,
       totalRows: payload.totalRows ?? payload.rows.length,
-    });
+    }, opts);
     set({ appliedQuerySnapshot: { ...get().appliedQuerySnapshot, [tableId]: query } });
     return { rowCount: payload.totalRows ?? payload.rows.length, truncated: !!payload.truncated, measuresOnly: false };
   },
@@ -229,13 +229,13 @@ export const createPowerQuerySlice: StateCreator<BiState, [], [], PowerQuerySlic
     return { applied, errors: null };
   },
 
-  refreshEtlTable: async (tableId) => {
+  refreshEtlTable: async (tableId, opts) => {
     const table = get().tables.find(t => t.id === tableId);
     const query = get().appliedSteps[tableId];
     if (!table || !query) return;
     const pbipRoot = table.sourceConfig?.pbipRoot || get().sourcePbipPath || undefined;
     await withTimeout(etlLoadRaw({ query: query.name, source: query.source, pbipRoot }), `Fonte de "${table.name}"`);
-    await withTimeout(get().closeAndApplyQuery(tableId), `Consulta de "${table.name}"`);
+    await withTimeout(get().closeAndApplyQuery(tableId, opts), `Consulta de "${table.name}"`);
   },
 
   changeTableSource: async (tableId, patch) => {
@@ -288,7 +288,7 @@ export const createPowerQuerySlice: StateCreator<BiState, [], [], PowerQuerySlic
       // Relê a fonte nova e reaplica TODAS as etapas existentes — se uma
       // etapa usar uma coluna que sumiu no arquivo novo, ela fica com
       // erro (como no Power BI), mas não é removida nem substituída.
-      await get().refreshEtlTable(table.id);
+      await get().refreshEtlTable(table.id, { skipSync: true });
       await withTimeout(pushModelToRustAsync(get().tables, get().relationships, get().measures), 'Sincronizar modelo');
       set(s => ({ dataVersion: s.dataVersion + 1 }));
       return { ok: true, message: `Fonte de "${table.name}" atualizada — etapas preservadas.` };

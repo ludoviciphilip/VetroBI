@@ -10,7 +10,7 @@ import {
   CalculationGroup,
   UserDefinedFunction,
 } from '../../types/bi';
-import { findActiveRelationshipConflict, activateRelationshipExclusive } from '../../lib/relationshipRules';
+import { findActiveRelationshipConflict, activateRelationshipExclusive, checkRelationshipCardinality } from '../../lib/relationshipRules';
 import { renameMeasureReferences } from '../../lib/model/dependencyGraph';
 import { syncWhatIfWithModel } from '../../lib/migrations';
 import {
@@ -24,7 +24,7 @@ import {
 } from '../../bridge/tauriBridge';
 import { getSampleDatasets } from '../../data/sampleDatasets';
 import { hasEtlQuery } from '../helpers/etlQuery';
-import { withTimeout } from '../helpers/async';
+import { withTimeout, REFRESH_ALL_CEILING_MS } from '../helpers/async';
 import { rewriteTableRefsInDax } from '../helpers/daxRefs';
 import { mergeRefreshedColumns, nativePayloadToColumns, inferColumnsFromJsonRows } from '../helpers/tableData';
 import { pushModelToRustAsync } from '../rustSync';
@@ -85,10 +85,11 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
     );
   },
 
-  updateTable: (id, partial) => {
+  updateTable: (id, partial, opts) => {
     const newTables = get().tables.map(t => (t.id === id ? { ...t, ...partial } : t));
     set(s => ({ tables: newTables, dataVersion: s.dataVersion + 1 }));
     const updated = newTables.find(t => t.id === id);
+    if (opts?.skipSync) return;
     pushModelToRustAsync(newTables, get().relationships, get().measures, () =>
       set(s => ({ dataVersion: s.dataVersion + 1 }))
     );
@@ -216,7 +217,7 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
     return { ok: true };
   },
 
-  replaceTableData: (targetTableId, newColumns, newRows, newSourceConfig, meta) => {
+  replaceTableData: (targetTableId, newColumns, newRows, newSourceConfig, meta, opts) => {
     const target = get().tables.find(
       t =>
         t.id === targetTableId ||
@@ -256,6 +257,7 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
 
     set(s => ({ tables: newTables, dataVersion: s.dataVersion + 1 }));
     const updatedTable = newTables.find(t => t.id === target.id);
+    if (opts?.skipSync) return true;
     pushModelToRustAsync(newTables, get().relationships, get().measures, () =>
       set(s => ({ dataVersion: s.dataVersion + 1 }))
     );
@@ -275,7 +277,7 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
       // Tabela com consulta do Power Query: as etapas editadas mandam. O
       // interpretador M antigo e o recarregamento do .pbip as descartariam.
       if (hasEtlQuery(get().appliedSteps[target.id])) {
-        await get().refreshEtlTable(target.id);
+        await get().refreshEtlTable(target.id, { skipSync: true });
         await withTimeout(pushModelToRustAsync(get().tables, get().relationships, get().measures), 'Sincronizar modelo');
         set(s => ({
           dataVersion: s.dataVersion + 1,
@@ -299,7 +301,7 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
           duckdbTable: payload.tableName,
           rowsTruncated: payload.truncated,
           totalRows: payload.totalRows,
-        });
+        }, { skipSync: true });
         await withTimeout(pushModelToRustAsync(get().tables, get().relationships, get().measures), 'Sincronizar modelo');
         set(s => ({
           dataVersion: s.dataVersion + 1,
@@ -325,7 +327,7 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
         get().replaceTableData(target.id, cols.length > 0 ? cols : target.columns, rows, {
           ...sc,
           lastRefreshedAt: new Date().toISOString(),
-        });
+        }, undefined, { skipSync: true });
         await withTimeout(pushModelToRustAsync(get().tables, get().relationships, get().measures), 'Sincronizar modelo');
         set(s => ({
           dataVersion: s.dataVersion + 1,
@@ -357,7 +359,7 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
           duckdbTable: payload.tableName,
           rowsTruncated: payload.truncated,
           totalRows: payload.totalRows,
-        });
+        }, { skipSync: true });
         await withTimeout(pushModelToRustAsync(get().tables, get().relationships, get().measures), 'Sincronizar modelo');
         set(s => ({
           dataVersion: s.dataVersion + 1,
@@ -389,7 +391,7 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
             duckdbTable: matched.tableName,
             rowsTruncated: matched.truncated,
             totalRows: matched.totalRows,
-          });
+          }, { skipSync: true });
           await withTimeout(pushModelToRustAsync(get().tables, get().relationships, get().measures), 'Sincronizar modelo');
           set(s => ({
             dataVersion: s.dataVersion + 1,
@@ -428,6 +430,18 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
   },
 
   refreshAllData: async () => {
+    // v0.12.1 (rede de segurança extra — ver `REFRESH_ALL_CEILING_MS`): a
+    // função real roda numa closure `runRefreshAll`; o `Promise.race` com o
+    // teto global garante que o botão "Atualizar" NUNCA fica preso além de
+    // ~2 min e que `isRefreshingData` sempre volta a `false`, mesmo se
+    // a execução real (que continua em segundo plano até terminar sozinha)
+    // demorar mais que isso por alguma fonte externa lenta.
+    //
+    // `currentStep` (v0.12.1 rodada 2): a etapa (tabela/passo) em curso no
+    // momento em que o teto global dispara, para o erro dizer QUEM travou
+    // em vez de um "algo deu errado" genérico.
+    const currentStep = { label: 'iniciando' };
+    const runRefreshAll = async (): Promise<{ refreshedTables: string[]; warnings: string[]; error?: string }> => {
     set({ isRefreshingData: true });
     const nowTime = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     const refreshedTables: string[] = [];
@@ -443,8 +457,9 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
       for (const tbl of currentTables) {
         if (!hasEtlQuery(get().appliedSteps[tbl.id])) continue;
         etlTableIds.add(tbl.id);
+        currentStep.label = `consulta Power Query de "${tbl.name}"`;
         try {
-          await get().refreshEtlTable(tbl.id);
+          await get().refreshEtlTable(tbl.id, { skipSync: true });
           refreshedTables.push(tbl.name);
         } catch (err: any) {
           warnings.push(`${tbl.name}: ${err?.message || String(err)}`);
@@ -456,6 +471,7 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
         if (!sc || etlTableIds.has(tbl.id)) continue;
 
         if (sc.type === 'db' && sc.db && isTauriRuntime()) {
+          currentStep.label = `banco de dados de "${tbl.name}"`;
           try {
             const dbConfig = sc.db;
             const payload = await withTimeout(dbRefreshImport(
@@ -468,12 +484,13 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
             get().replaceTableData(tbl.id, cols, payload.rows, {
               ...sc,
               lastRefreshedAt: new Date().toISOString(),
-            });
+            }, undefined, { skipSync: true });
             refreshedTables.push(tbl.name);
           } catch (err: any) {
             warnings.push(`${tbl.name}: ${err?.message || String(err)}`);
           }
         } else if (sc.type === 'rest' && sc.url) {
+          currentStep.label = `REST de "${tbl.name}"`;
           try {
             const resp = await fetch(sc.url);
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -484,12 +501,13 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
               ? (json as any).data
               : (Object.values(json || {}).find(v => Array.isArray(v)) as Record<string, any>[]) || [];
             const cols = inferColumnsFromJsonRows(rows, tbl.id);
-            get().replaceTableData(tbl.id, cols.length > 0 ? cols : tbl.columns, rows, sc);
+            get().replaceTableData(tbl.id, cols.length > 0 ? cols : tbl.columns, rows, sc, undefined, { skipSync: true });
             refreshedTables.push(tbl.name);
           } catch (err: any) {
             warnings.push(`${tbl.name}: ${err?.message || String(err)}`);
           }
         } else if (isTauriRuntime() && sc.filePath && sc.type !== 'sample') {
+          currentStep.label = `arquivo fonte de "${tbl.name}"`;
           try {
             const payload = await withTimeout(refreshTableNative({
               tableName: tbl.name,
@@ -504,7 +522,7 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
               ...sc,
               filePath: payload.sourcePath || sc.filePath,
               sheetName: payload.sheetName || sc.sheetName,
-            });
+            }, undefined, { skipSync: true });
             refreshedTables.push(tbl.name);
           } catch (err: any) {
             warnings.push(`${tbl.name}: ${err?.message || String(err)}`);
@@ -514,6 +532,7 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
 
       // Refresh remaining PBIP tables if project came from a .pbip file
       if (isTauriRuntime() && pbipPath) {
+        currentStep.label = 'projeto .pbip (tabelas restantes)';
         try {
           const pbipRes = await withTimeout(refreshPbipTables(pbipPath), 'Projeto .pbip');
           for (const warn of pbipRes.warnings) {
@@ -544,7 +563,7 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
                 sheetName: lt.sheetName || match.sourceConfig?.sheetName,
                 mScript: match.sourceConfig?.mScript,
                 pbipRoot: pbipPath,
-              });
+              }, undefined, { skipSync: true });
               refreshedTables.push(match.name);
             }
           }
@@ -554,6 +573,7 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
       }
 
       // Always re-sync model schema & DuckDB and bump dataVersion so visuals recalculate cleanly
+      currentStep.label = 'sincronizar modelo com o Rust (passo final, único por atualização)';
       const latestTables = get().tables;
       const latestRels = get().relationships;
       const latestMeasures = get().measures;
@@ -608,6 +628,26 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
     } finally {
       set({ isRefreshingData: false });
     }
+    };
+
+    let ceilingTimer: ReturnType<typeof setTimeout> | undefined;
+    const ceiling = new Promise<{ refreshedTables: string[]; warnings: string[]; error?: string }>(resolve => {
+      ceilingTimer = setTimeout(() => {
+        set({
+          isRefreshingData: false,
+          refreshStatus: {
+            type: 'error',
+            message: `Atualização excedeu o tempo máximo (${Math.round(REFRESH_ALL_CEILING_MS / 60_000)} min) e foi interrompida pela interface na etapa "${currentStep.label}". Os dados já atualizados até agora foram mantidos; tente atualizar de novo ou verifique essa fonte/tabela especificamente.`,
+            timestamp: new Date().toLocaleTimeString('pt-BR'),
+          },
+        });
+        resolve({ refreshedTables: [], warnings: [`Atualização interrompida pelo teto global de tempo na etapa "${currentStep.label}".`], error: 'global-timeout' });
+      }, REFRESH_ALL_CEILING_MS);
+    });
+
+    return Promise.race([runRefreshAll(), ceiling]).finally(() => {
+      if (ceilingTimer) clearTimeout(ceilingTimer);
+    });
   },
 
   duplicateTable: (id) => {
@@ -666,6 +706,53 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
     pushModelToRustAsync(get().tables, newRels, get().measures, () =>
       set(s => ({ dataVersion: s.dataVersion + 1 }))
     );
+  },
+
+  updateRelationship: (id, partial, opts) => {
+    const existing = get().relationships.find(r => r.id === id);
+    if (!existing) {
+      return { ok: false, message: 'Relacionamento não encontrado.' };
+    }
+    const candidate: Relationship = { ...existing, ...partial };
+
+    // v0.12.1 (fix do bug novo do Luis): valida a cardinalidade contra a
+    // unicidade real dos dados ANTES de tocar no estado — nunca salva (nem
+    // sincroniza com o Rust) uma escolha inválida em silêncio. `force`
+    // deixa o usuário confirmar mesmo assim (fica marcado como inválido na
+    // Visão de Modelo, nunca invertido por baixo dos panos).
+    if (!opts?.force) {
+      const fromTbl = get().tables.find(t => t.id === candidate.fromTable || t.name === candidate.fromTable);
+      const toTbl = get().tables.find(t => t.id === candidate.toTable || t.name === candidate.toTable);
+      const validity = checkRelationshipCardinality(fromTbl, candidate.fromColumn, toTbl, candidate.toColumn, candidate.cardinality);
+      if (!validity.valid) {
+        return { ok: false, message: validity.message, suggested: validity.suggested };
+      }
+    }
+
+    // Mesma exclusividade de par ativo que `addRelationship`: só um
+    // relacionamento ATIVO por par de tabelas.
+    const conflict = candidate.isActive
+      ? findActiveRelationshipConflict(get().relationships, get().tables, candidate)
+      : undefined;
+    const finalRel: Relationship = conflict ? { ...candidate, isActive: false } : candidate;
+
+    const newRels = get().relationships.map(r => (r.id === id ? finalRel : r));
+    set(s => ({ relationships: newRels, dataVersion: s.dataVersion + 1 }));
+    if (conflict) {
+      get().setRefreshStatus({
+        type: 'warning',
+        message: `Já existe um relacionamento ativo entre ${conflict.fromTable} e ${conflict.toTable} (${conflict.fromColumn} → ${conflict.toColumn}). Este relacionamento foi salvo INATIVO — ative-o na lista abaixo (isso desativa o outro).`,
+        timestamp: new Date().toLocaleTimeString('pt-BR'),
+      });
+    }
+    // Uma ÚNICA chamada de sync por edição — nunca um laço: `addRelationship`/
+    // `deleteRelationship`/`activateRelationship` seguem o mesmo padrão (uma
+    // chamada fire-and-forget que só reage ao próprio `onSynced`, nunca a um
+    // subscribe/effect que observe `relationships` e reaplique a edição).
+    pushModelToRustAsync(get().tables, newRels, get().measures, () =>
+      set(s => ({ dataVersion: s.dataVersion + 1 }))
+    );
+    return { ok: true };
   },
 
   activateRelationship: (id) => {
