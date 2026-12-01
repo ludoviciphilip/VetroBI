@@ -221,3 +221,85 @@ export function suggestCardinality(
   // Sem dados de amostra suficientes para decidir: mantém o padrão N:1.
   return { cardinality: 'N:1', fromIsUnique: false, toIsUnique: false, reason: '' };
 }
+
+/** v0.12.1 (fix do bug novo do Luis): qual lado é "1"/dimensão e qual é
+ * "N"/fato DE VERDADE, honrando a cardinalidade declarada — espelha
+ * `DaxModel::compute_relationship_cardinality_sides` no Rust (`dax/mod.rs`),
+ * que depois do fix v0.12.1 nunca mais inverte isso pela unicidade dos
+ * dados. "1:N" -> `fromTable` é o lado 1; qualquer outra coisa ("N:1",
+ * "1:1", "N:N") -> `toTable` é o lado 1. Nunca chame isto para decidir se
+ * a cardinalidade está correta — é só "o que o motor vai fazer com o que
+ * foi declarado"; para validar contra os dados, use
+ * `checkRelationshipCardinality`. */
+export function effectiveFilterSides(
+  rel: Pick<Relationship, 'fromTable' | 'toTable' | 'cardinality'>
+): { oneTable: string; manyTable: string; fromIsOne: boolean } {
+  const fromIsOne = rel.cardinality === '1:N';
+  return fromIsOne
+    ? { oneTable: rel.fromTable, manyTable: rel.toTable, fromIsOne: true }
+    : { oneTable: rel.toTable, manyTable: rel.fromTable, fromIsOne: false };
+}
+
+/** Texto curto pro card do relacionamento na Visão de Modelo mostrando o
+ * sentido REAL do filtro (não a seta de origem/destino da criação, que não
+ * diz nada sobre qual lado filtra o quê): "filtra: A → B" sempre no sentido
+ * dimensão -> fato, mais "e B → A" quando também propaga ao contrário
+ * (direção "Ambas", ou cardinalidade "1:1" — que no motor é SEMPRE nos dois
+ * sentidos, ver `dax/mod.rs`). */
+export function describeFilterDirection(
+  rel: Pick<Relationship, 'fromTable' | 'toTable' | 'cardinality' | 'crossFilterDirection'>
+): string {
+  const { oneTable, manyTable } = effectiveFilterSides(rel);
+  const bothWays = rel.crossFilterDirection === 'both' || rel.cardinality === '1:1';
+  return bothWays ? `filtra: ${oneTable} ↔ ${manyTable}` : `filtra: ${oneTable} → ${manyTable}`;
+}
+
+export interface RelationshipValidity {
+  valid: boolean;
+  /** Mensagem pronta para mostrar ao usuário (recusa no modal, ou aviso
+   * no card do relacionamento quando já estava salvo assim). */
+  message?: string;
+  /** Cardinalidade que os dados realmente sugerem (ver `suggestCardinality`). */
+  suggested?: Relationship['cardinality'];
+}
+
+/** v0.12.1: valida a cardinalidade ESCOLHIDA contra a unicidade real dos
+ * dados — como o Power BI faz ao criar/editar um relacionamento. Nunca
+ * inverte nada por conta própria (isso é o bug que está sendo corrigido):
+ * só diz se a declaração é consistente com os dados, e se não for, qual
+ * coluna tem valores repetidos e qual cardinalidade os dados sugerem. Sem
+ * amostra suficiente (tabela vazia) para decidir, retorna válido — o motor
+ * trata esse caso exatamente como hoje (honra a declaração, sem checagem). */
+export function checkRelationshipCardinality(
+  fromTable: Table | undefined,
+  fromColumn: string,
+  toTable: Table | undefined,
+  toColumn: string,
+  cardinality: Relationship['cardinality']
+): RelationshipValidity {
+  const fromStats = uniqueness(fromTable?.rows || [], fromColumn);
+  const toStats = uniqueness(toTable?.rows || [], toColumn);
+  if (fromStats.total === 0 || toStats.total === 0) {
+    return { valid: true };
+  }
+  const suggestion = suggestCardinality(fromTable, fromColumn, toTable, toColumn);
+
+  const fail = (badTable: Table | undefined, badColumn: string): RelationshipValidity => ({
+    valid: false,
+    message: `A cardinalidade selecionada não é válida: ${badTable?.name}[${badColumn}] tem valores repetidos.`,
+    suggested: suggestion.cardinality,
+  });
+
+  if (cardinality === '1:N' && !fromStats.isUnique) {
+    return fail(fromTable, fromColumn);
+  }
+  if (cardinality === 'N:1' && !toStats.isUnique) {
+    return fail(toTable, toColumn);
+  }
+  if (cardinality === '1:1') {
+    if (!fromStats.isUnique) return fail(fromTable, fromColumn);
+    if (!toStats.isUnique) return fail(toTable, toColumn);
+  }
+  // "N:N" nunca exige unicidade de nenhum lado.
+  return { valid: true };
+}

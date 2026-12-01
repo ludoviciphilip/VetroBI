@@ -44,7 +44,19 @@ export interface ModelSlice {
   setTables: (tables: Table[]) => void;
   addTable: (table: Table) => void;
   addTables: (tables: Table[]) => void;
-  updateTable: (id: string, partial: Partial<Table>) => void;
+  /**
+   * `opts.skipSync` (v0.12.1, bugfix do laço no "Atualizar"): pula o
+   * `pushModelToRustAsync` embutido. Usado só por quem vai chamá-lo UMA
+   * vez no fim de um lote (`refreshAllData`/`refreshTable`/
+   * `changeTableSource`) — ver docs/V012.md "Laço no Atualizar". Sem
+   * isso, cada tabela do lote disparava seu próprio `sync_model_to_rust`
+   * (sem `await`) que corria em paralelo com o sync final explícito: N
+   * chamadas concorrentes reconstruindo o mesmo DuckDB/modelo Rust, cada
+   * uma mais lenta que a anterior conforme os dados cresciam — não era
+   * travamento no sentido estrito, mas uma amplificação que nunca
+   * terminava num tempo razoável.
+   */
+  updateTable: (id: string, partial: Partial<Table>, opts?: { skipSync?: boolean }) => void;
   deleteTable: (id: string) => void;
   duplicateTable: (id: string) => Table | undefined;
   renameTable: (tableId: string, newName: string) => { ok: boolean; error?: string };
@@ -53,13 +65,27 @@ export interface ModelSlice {
     newColumns: Column[],
     newRows: Record<string, any>[],
     newSourceConfig?: TableSourceConfig,
-    meta?: { duckdbTable?: string; rowsTruncated?: boolean; totalRows?: number }
+    meta?: { duckdbTable?: string; rowsTruncated?: boolean; totalRows?: number },
+    opts?: { skipSync?: boolean }
   ) => boolean;
   refreshTable: (tableId: string) => Promise<{ ok: boolean; message: string }>;
   refreshAllData: () => Promise<{ refreshedTables: string[]; warnings: string[]; error?: string }>;
 
   addRelationship: (rel: Relationship) => void;
   deleteRelationship: (id: string) => void;
+  /** v0.12.1: edita um relacionamento já existente (cardinalidade, direção
+   * do filtro cruzado, colunas) pelo mesmo caminho que `addRelationship`
+   * — mesma checagem de conflito de par ativo, mesmo `pushModelToRustAsync`
+   * (uma única chamada, nunca um laço). Retorna `{ok:false}` sem aplicar
+   * nada quando a cardinalidade escolhida contradiz os dados (ver
+   * `checkRelationshipCardinality`), a menos que `force` seja `true`
+   * (usuário confirmou mesmo assim — o relacionamento fica salvo como
+   * inválido, com aviso na Visão de Modelo, nunca invertido em silêncio). */
+  updateRelationship: (
+    id: string,
+    partial: Partial<Pick<Relationship, 'fromTable' | 'fromColumn' | 'toTable' | 'toColumn' | 'cardinality' | 'crossFilterDirection' | 'isActive'>>,
+    opts?: { force?: boolean }
+  ) => { ok: boolean; message?: string; suggested?: Relationship['cardinality'] };
   /** v0.12-D (bug #3b): ativa um relacionamento e desativa qualquer
    * outro já ativo no mesmo par de tabelas (regra do Power BI). */
   activateRelationship: (id: string) => void;
@@ -204,7 +230,7 @@ export interface PowerQuerySlice {
   /** Como getOrInitQuery, mas converte o M de tabelas .pbip em etapas (etl_from_m) e persiste a consulta. */
   ensureQuery: (tableId: string) => Promise<EtlQuery>;
   /** "Atualizar" de uma tabela com consulta ETL: relê a fonte bruta e reaplica as etapas. */
-  refreshEtlTable: (tableId: string) => Promise<void>;
+  refreshEtlTable: (tableId: string, opts?: { skipSync?: boolean }) => Promise<void>;
   /**
    * "Alterar Fonte" / "Configurações da fonte de dados": troca só o
    * caminho do arquivo (e a planilha/tabela, se informado) da etapa Fonte
@@ -226,7 +252,7 @@ export interface PowerQuerySlice {
   moveQueryStepDown: (tableId: string, stepId: string) => void;
   renameQueryStep: (tableId: string, stepId: string, name: string) => void;
   selectQueryStep: (tableId: string, stepId: string | undefined) => void;
-  closeAndApplyQuery: (tableId: string) => Promise<{ rowCount: number; truncated: boolean; measuresOnly: boolean }>;
+  closeAndApplyQuery: (tableId: string, opts?: { skipSync?: boolean }) => Promise<{ rowCount: number; truncated: boolean; measuresOnly: boolean }>;
   refreshTableData: (tableId: string) => Promise<void>;
   /** true se as etapas da tabela mudaram desde a última aplicação bem-sucedida. */
   isQueryDirty: (tableId: string) => boolean;

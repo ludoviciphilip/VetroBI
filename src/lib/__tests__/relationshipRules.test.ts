@@ -6,6 +6,9 @@ import {
   dedupeActiveRelationships,
   activateRelationshipExclusive,
   suggestCardinality,
+  checkRelationshipCardinality,
+  effectiveFilterSides,
+  describeFilterDirection,
 } from '../relationshipRules';
 
 function col(name: string, dataType: any = 'text') {
@@ -161,5 +164,115 @@ describe('suggestCardinality (bug #3c)', () => {
     const a = makeTable('a', 'a', [col('x')], [{ x: 1 }, { x: 1 }, { x: 2 }]);
     const b = makeTable('b', 'b', [col('x')], [{ x: 1 }, { x: 2 }]);
     expect(suggestCardinality(a, 'x', b, 'x').cardinality).toBe('N:1');
+  });
+
+  // v0.12.1 item (4) do pedido do Luis: a sugestão precisa propor 1:1
+  // quando as duas colunas candidatas são únicas dos dois lados — ex.:
+  // fAberturas[Data] <-> dCalendario[Data] (cada um só aparece uma vez).
+  it('sugere 1:1 quando as duas colunas são únicas (fAberturas[Data] <-> dCalendario[Data])', () => {
+    const fAberturas = makeTable('t_ab', 'fAberturas', [col('Data', 'date')], [
+      { Data: '2026-04-01' }, { Data: '2026-05-01' }, { Data: '2026-11-01' },
+    ]);
+    const dCalendario = makeTable('t_cal', 'dCalendario', [col('Data', 'date')], [
+      { Data: '2026-04-01' }, { Data: '2026-05-01' }, { Data: '2026-11-01' },
+    ]);
+    const suggestion = suggestCardinality(fAberturas, 'Data', dCalendario, 'Data');
+    expect(suggestion.cardinality).toBe('1:1');
+    expect(suggestion.fromIsUnique).toBe(true);
+    expect(suggestion.toIsUnique).toBe(true);
+  });
+});
+
+// v0.12.1 — bug novo relatado pelo Luis: ele trocou o relacionamento para
+// fAberturas[Mês/Ano] -> dCalendario[Mês/Ano], N:1, direção Única, e o
+// card continuou somando tudo. Causa: dCalendario[Mês/Ano] tem valores
+// repetidos (não é único), então a cardinalidade N:1 (que declara
+// dCalendario como o lado "1") contradiz os dados — o Power BI recusaria
+// isso na criação; o VetroBI v0.12.0 deixava passar e o motor Rust
+// invertia o lado em silêncio (bug corrigido em `dax/mod.rs`). A UI tem
+// de recusar essa escolha ANTES de chegar no Rust.
+describe('checkRelationshipCardinality (bug novo do Luis — validação como no Power BI)', () => {
+  // dCalendario: 2 datas por mês (Mês/Ano repetido) — igual ao projeto real.
+  const dCalendario = makeTable(
+    't_cal',
+    'dCalendario',
+    [col('Data', 'date'), col('MesAno')],
+    [
+      { Data: '2026-04-01', MesAno: 'Abr/2026' }, { Data: '2026-04-15', MesAno: 'Abr/2026' },
+      { Data: '2026-11-01', MesAno: 'Nov/2026' }, { Data: '2026-11-15', MesAno: 'Nov/2026' },
+    ]
+  );
+  // fAberturas: Data e MesAno únicos, 1 linha por mês.
+  const fAberturas = makeTable(
+    't_ab',
+    'fAberturas',
+    [col('Data', 'date'), col('MesAno')],
+    [
+      { Data: '2026-04-01', MesAno: 'Abr/2026', Valor: 124941.54 },
+      { Data: '2026-11-01', MesAno: 'Nov/2026', Valor: 184830 },
+    ]
+  );
+
+  it('recusa N:1 fAberturas[MesAno] -> dCalendario[MesAno] (dCalendario repete valores)', () => {
+    const result = checkRelationshipCardinality(fAberturas, 'MesAno', dCalendario, 'MesAno', 'N:1');
+    expect(result.valid).toBe(false);
+    expect(result.message).toContain('dCalendario[MesAno]');
+    expect(result.message).toContain('valores repetidos');
+    // Os dados sugerem o sentido contrário: dCalendario único? Não — aqui
+    // quem é único é fAberturas, então a sugestão é 1:N (fAberturas = lado 1).
+    expect(result.suggested).toBe('1:N');
+  });
+
+  it('aceita N:1 dCalendario[MesAno] -> fAberturas[MesAno] (fAberturas é o lado 1, de fato único)', () => {
+    const result = checkRelationshipCardinality(dCalendario, 'MesAno', fAberturas, 'MesAno', 'N:1');
+    expect(result.valid).toBe(true);
+  });
+
+  it('recusa 1:1 quando um dos lados repete valores', () => {
+    const result = checkRelationshipCardinality(dCalendario, 'MesAno', fAberturas, 'MesAno', '1:1');
+    expect(result.valid).toBe(false);
+    expect(result.message).toContain('dCalendario[MesAno]');
+  });
+
+  it('aceita 1:1 fAberturas[Data] <-> dCalendario[Data] quando os dois são únicos', () => {
+    const dCalUnico = makeTable('t_cal2', 'dCalendario', [col('Data', 'date')], [
+      { Data: '2026-04-01' }, { Data: '2026-11-01' },
+    ]);
+    const result = checkRelationshipCardinality(fAberturas, 'Data', dCalUnico, 'Data', '1:1');
+    expect(result.valid).toBe(true);
+  });
+
+  it('sem amostra suficiente (tabela vazia), não bloqueia — mantém o comportamento atual', () => {
+    const empty = makeTable('t_empty', 'vazia', [col('x')], []);
+    const result = checkRelationshipCardinality(empty, 'x', fAberturas, 'MesAno', 'N:1');
+    expect(result.valid).toBe(true);
+  });
+});
+
+describe('effectiveFilterSides / describeFilterDirection (v0.12.1 — sentido real do filtro)', () => {
+  it('N:1 honra o `to_table` declarado como lado 1, nunca inverte pela unicidade dos dados', () => {
+    const rel: Relationship = {
+      id: 'r', fromTable: 'fAberturas', fromColumn: 'MesAno', toTable: 'dCalendario', toColumn: 'MesAno',
+      cardinality: 'N:1', crossFilterDirection: 'single', isActive: true,
+    };
+    expect(effectiveFilterSides(rel)).toEqual({ oneTable: 'dCalendario', manyTable: 'fAberturas', fromIsOne: false });
+    expect(describeFilterDirection(rel)).toBe('filtra: dCalendario → fAberturas');
+  });
+
+  it('1:N honra o `from_table` declarado como lado 1', () => {
+    const rel: Relationship = {
+      id: 'r', fromTable: 'dCalendario', fromColumn: 'MesAno', toTable: 'fAberturas', toColumn: 'MesAno',
+      cardinality: '1:N', crossFilterDirection: 'both', isActive: true,
+    };
+    expect(effectiveFilterSides(rel)).toEqual({ oneTable: 'dCalendario', manyTable: 'fAberturas', fromIsOne: true });
+    expect(describeFilterDirection(rel)).toBe('filtra: dCalendario ↔ fAberturas');
+  });
+
+  it('1:1 é sempre bidirecional na descrição, mesmo com direção declarada "single"', () => {
+    const rel: Relationship = {
+      id: 'r', fromTable: 'fAberturas', fromColumn: 'Data', toTable: 'dCalendario', toColumn: 'Data',
+      cardinality: '1:1', crossFilterDirection: 'single', isActive: true,
+    };
+    expect(describeFilterDirection(rel)).toBe('filtra: dCalendario ↔ fAberturas');
   });
 });
