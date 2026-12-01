@@ -1374,3 +1374,30 @@ export async function etlFromM(name: string, m: string): Promise<NativeEtlFromMR
 export async function etlStepM(query: NativeEtlQuery, index: number): Promise<string> {
   return await invoke<string>('etl_step_m', { query, index });
 }
+
+// ---------------------------------------------------------------------
+// v0.13 Frente A: editor de relacionamentos — unicidade vinda do motor.
+// ---------------------------------------------------------------------
+
+/** Resultado de `column_uniqueness` (ver
+ * `dax::uniqueness::ColumnUniquenessResult` no Rust) — a mesma unicidade
+ * normalizada (`ValueKey`) que o motor usa para propagar filtros, não o
+ * `Set` cru do frontend sobre o preview de 5.000 linhas. */
+export interface ColumnUniquenessResult {
+  total: number;
+  distinct: number;
+  blanks: number;
+  isUnique: boolean;
+  sampleDuplicates: string[];
+}
+
+/** Unicidade de `table[column]` vinda do motor Rust (tabela inteira, via
+ * DuckDB quando a tabela usa `duckdbTable`). Usada pelo editor de
+ * relacionamentos para sugerir e validar a cardinalidade — ver
+ * `src/lib/relationshipRules.ts` (`suggestCardinalityFromStats`,
+ * `checkRelationshipCardinalityFromStats`). Lança se a tabela/coluna não
+ * existir no modelo já sincronizado no Rust (ex.: fora do runtime Tauri,
+ * ou sync ainda em andamento) — quem chama decide o fallback local. */
+export async function columnUniqueness(table: string, column: string): Promise<ColumnUniquenessResult> {
+  return await invoke<ColumnUniquenessResult>('column_uniqueness', { table, column });
+}
