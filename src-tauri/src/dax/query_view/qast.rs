@@ -76,6 +76,17 @@ pub enum Define {
     /// names a `DEFINE TABLE` in the same query; applied as a calculated
     /// column on that table after it's materialized.
     Column { table: String, name: String, expr: Expr },
+    /// v0.13 Frente B: `FUNCTION Name = (param: TYPE MODE, ...) => <body>`,
+    /// a query-scoped UDF (DAX Query View syntax per
+    /// `docs/V013.md`/learn.microsoft.com/dax/best-practices/dax-user-defined-functions).
+    /// `params`/`body_src` are kept as raw text (not parsed here) because
+    /// the `name: TYPE MODE` grammar uses `:`, which the shared
+    /// `dax::lexer` token set has no token for — `qparser::extract_function_defines`
+    /// extracts this block from the raw query text *before* tokenizing the
+    /// rest of the query, and the real parsing happens in
+    /// `dax::udf::parse_udf_definition` (single source of truth, shared
+    /// with the model-level UDF library).
+    Function { name: String, params: String, body_src: String, pos: Pos },
 }
 
 #[derive(Debug, Default)]
