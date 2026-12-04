@@ -25,10 +25,11 @@ import { useTranslation } from '../../i18n';
 import { useUiPrefs } from '../../store/useUiPrefs';
 import { CollapsedPaneStrip, PaneCollapseButton } from './PaneCollapseShell';
 
-/** Minúsculas e sem acentos ("Lançamentos" casa com "lancamentos"). */
-export function normalizeSearch(text: string): string {
-  return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
-}
+// v0.13 Rodada 2 (Frente E): normalizeSearch mudou de dono para
+// `src/lib/search.ts` (reaproveitado pela Paleta de Comandos). Reexportado
+// aqui para não quebrar nenhum import existente (ver fieldsSearch.test.tsx).
+import { normalizeSearch } from '../../lib/search';
+export { normalizeSearch };
 
 export const FieldsPane: React.FC = React.memo(() => {
   const { t } = useTranslation();

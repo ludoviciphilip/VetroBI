@@ -46,6 +46,7 @@ import { useTranslation } from '../../i18n';
 import { getEffectiveCanvasSize } from '../../lib/canvasPresets';
 import { subscribeShortcutAction, getShortcutHint } from '../../services/shortcuts/registry';
 import { PowerBiImportModal } from '../modals/PowerBiImportModal';
+import { ReportPdfExportModal } from '../report/ReportPdfExportModal';
 import { etlToM } from '../../services/etl/etlClient';
 import { conditionalFormatsToExportPayload } from '../../lib/conditionalFormat';
 import {
@@ -80,6 +81,8 @@ export const Ribbon: React.FC<{
   const [activeRibbonTab, setActiveRibbonTab] = useState<'inicio' | 'inserir' | 'modelagem' | 'exibir' | 'ajuda'>('inicio');
   const [showNewProjectModal, setShowNewProjectModal] = useState(false);
   const [showPbiImportModal, setShowPbiImportModal] = useState(false);
+  // v0.13 Rodada 2, Frente D (docs/V013.md §D): PDF do relatório inteiro.
+  const [showPdfExportModal, setShowPdfExportModal] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // v0.11 (atalhos de teclado): Ctrl+O e Ctrl+N vivem no hook global, mas
@@ -92,6 +95,8 @@ export const Ribbon: React.FC<{
         fileInputRef.current?.click();
       } else if (action === 'new-project-modal') {
         setShowNewProjectModal(true);
+      } else if (action === 'export-pdf') {
+        setShowPdfExportModal(true);
       }
     });
   }, []);
@@ -454,6 +459,17 @@ export const Ribbon: React.FC<{
       alert(`Erro ao exportar .pbip: ${err?.message || err}`);
     }
   };
+
+  // v0.13 Rodada 2 (Frente E): a Paleta de Comandos ('Exportar .pbip') só
+  // dispara este evento — a lógica real (diálogo de pasta, confirmação de
+  // sobrescrita) continua só aqui, em `handleExportPbip`, para não duplicar.
+  useEffect(() => {
+    return subscribeShortcutAction(action => {
+      if (action === 'export-pbip') {
+        void handleExportPbip();
+      }
+    });
+  }, [handleExportPbip]);
 
   const handleImportInsight = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -848,9 +864,9 @@ export const Ribbon: React.FC<{
                 <span className="text-[10px] font-semibold mt-0.5">{t.topBar.exportInsight}</span>
               </button>
               <button
-                onClick={() => window.print()}
+                onClick={() => setShowPdfExportModal(true)}
                 className="flex flex-col items-center p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
-                title={`PDF / Print (${getShortcutHint('file.exportPdf')})`}
+                title={`${t.exportPdf.menuLabel} (${getShortcutHint('file.exportPdf')})`}
               >
                 <Share2 className="w-5 h-5 text-slate-600 dark:text-slate-300" />
                 <span className="text-[10px] font-semibold mt-0.5">PDF</span>
@@ -1309,6 +1325,8 @@ export const Ribbon: React.FC<{
         isOpen={showPbiImportModal}
         onClose={() => setShowPbiImportModal(false)}
       />
+
+      {showPdfExportModal && <ReportPdfExportModal onClose={() => setShowPdfExportModal(false)} />}
 
       {refreshStatus &&
         typeof document !== 'undefined' &&
