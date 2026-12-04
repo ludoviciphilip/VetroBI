@@ -312,6 +312,8 @@ export function useVisualDrill(visual: Visual, filters: Filter[], opts: VisualDr
         expansion,
         matrixColumnLevels,
         columnExpansion,
+        dc.matrixFormat?.columnSubtotals,
+        dc.matrixFormat?.columnSubtotalsEnabled,
         filters,
         extraDrillFilters,
       ])
@@ -334,6 +336,11 @@ export function useVisualDrill(visual: Visual, filters: Filter[], opts: VisualDr
               matrixColumnExpandDepth: columnExpansion.depth,
               matrixColumnExpanded: columnExpansion.expanded.map(id => JSON.parse(id) as unknown[]),
               matrixColumnCollapsed: columnExpansion.collapsed.map(id => JSON.parse(id) as unknown[]),
+              // v0.13 Rodada 2, Frente F: coluna de subtotal ao lado dos filhos
+              // expandidos — liga/desliga por nível e geral, paridade com o
+              // subtotal de LINHA (`matrixFormat.rowSubtotals`/`rowSubtotalsEnabled`).
+              matrixColumnSubtotals: dc.matrixFormat?.columnSubtotals,
+              matrixColumnSubtotalsEnabled: dc.matrixFormat?.columnSubtotalsEnabled,
             }
           : {}),
       }).then(r => matrixFromNativeWithColumns(r, matrixLevels, matrixColumnLevels))
