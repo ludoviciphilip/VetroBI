@@ -1572,7 +1572,6 @@ export interface PdfPageInput {
 export async function exportReportPdf(pages: PdfPageInput[], path: string, pageSize: PdfPageSize): Promise<number> {
   return await invoke<number>('export_report_pdf', { pages, path, pageSize });
 }
-}
 
 // ---------------------------------------------------------------------
 // v0.13 Rodada 2 (Frente E): Paleta de Comandos + Múltiplas Janelas.
