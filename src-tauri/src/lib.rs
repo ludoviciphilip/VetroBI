@@ -787,7 +787,7 @@ pub fn run() {
             project_cache_load,
             project_cache_info,
             project_cache_invalidate,
-            cli::get_startup_file,
+            cli::startup::get_startup_file,
         ])
         .run(tauri::generate_context!())
         .expect("Erro ao executar VetroBI");

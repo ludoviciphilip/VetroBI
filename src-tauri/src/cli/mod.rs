@@ -18,7 +18,7 @@
 mod export;
 mod query;
 mod refresh;
-mod startup;
+pub mod startup;
 
 use clap::Parser;
 use std::path::PathBuf;
@@ -102,7 +102,10 @@ fn run_refresh(args: &[String]) -> i32 {
     match refresh::run(&parsed.project) {
         Ok(summary) => {
             refresh::print_summary(&summary);
-            if summary.warnings.is_empty() { 0 } else { 0 }
+            // Avisos (ex.: colunas truncadas) não tornam o refresh um erro —
+            // já aparecem em stderr via `print_summary`; o código de saída
+            // continua 0 (êxito) em qualquer caso de sucesso do carregamento.
+            0
         }
         Err(e) => {
             eprintln!("erro: {e}");
