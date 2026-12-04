@@ -349,6 +349,19 @@ export interface ProjectSlice {
   projectId?: string;
   lastSavedAt: string | null;
   dataVersion: number;
+  /** v0.13 Frente C: `dataVersion` no último save/carregamento bem-sucedido
+   * — comparar com `dataVersion` dá "há alterações não salvas?" sem
+   * precisar de um flag `isDirty` espalhado por toda ação de edição (ver
+   * `hasUnsavedChanges`). */
+  lastSavedDataVersion: number;
+  hasUnsavedChanges: () => boolean;
+  /** v0.13 Frente C: caminho de um .pbip/.pbix/.insight pedido fora da UI
+   * (duplo clique, 2a instância do app via single-instance, ou
+   * `get_startup_file`) — `App.tsx` abre `PowerBiImportModal` com este
+   * `initialPath` quando não for `null`, perguntando antes se houver
+   * alterações não salvas (nunca descarta em silêncio). */
+  pendingExternalOpenPath: string | null;
+  setPendingExternalOpenPath: (path: string | null) => void;
   sourcePbipPath: string | null;
   isRefreshingData: boolean;
   refreshStatus: { type: 'success' | 'warning' | 'error'; message: string; timestamp: string } | null;

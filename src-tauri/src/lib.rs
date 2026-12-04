@@ -1,3 +1,4 @@
+pub mod cli;
 pub mod connectors;
 pub mod dax;
 pub mod engine;
@@ -731,6 +732,13 @@ pub fn run() {
     let db = DuckDbStore::new_in_memory().expect("Falha ao inicializar DuckDB nativo");
 
     tauri::Builder::default()
+        // Frente C (v0.13): precisa ser o PRIMEIRO plugin registrado (doc do
+        // plugin). Segunda instância manda o arquivo (.pbip/.pbix/.insight)
+        // para esta via o evento `vetrobi://open-file` — ver `get_startup_file`
+        // (fim deste arquivo) e `src/App.tsx`.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            cli::notify_second_instance(app, &argv);
+        }))
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             db,
@@ -792,6 +800,7 @@ pub fn run() {
             project_cache_invalidate,
             dax::uniqueness::column_uniqueness,
             validate_udf_definition,
+            cli::startup::get_startup_file,
         ])
         .run(tauri::generate_context!())
         .expect("Erro ao executar VetroBI");
