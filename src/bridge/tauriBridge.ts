@@ -1469,3 +1469,99 @@ export async function getStartupFile(): Promise<string | null> {
 export async function listenOpenFile(handler: (path: string) => void): Promise<UnlistenFn> {
   return await listen<string>(OPEN_FILE_EVENT, event => handler(event.payload));
 }
+
+// ---------------------------------------------------------------------
+// v0.13 Rodada 2, Frente D (docs/V013.md §D): exportação de visual
+// (CSV/XLSX dos dados agregados, PNG) e PDF do relatório. Wrappers
+// acrescentados aqui no FIM do arquivo, como pedido pela rodada.
+// ---------------------------------------------------------------------
+
+/** Tipo/formato de uma coluna exportada — espelha `export::ExportColumn`
+ * no Rust (`src-tauri/src/export/mod.rs`). Decide a escrita no xlsx
+ * (número com formato, data, texto, booleano). */
+export interface ExportColumn {
+  name: string;
+  dataType: 'number' | 'date' | 'text' | 'bool';
+  numFormat?: string;
+}
+
+/** Diálogo nativo de "Salvar como" para os dados de um visual (CSV ou
+ * Excel). Retorna `null` se o usuário cancelar. */
+export async function pickSaveVisualDataDialog(
+  defaultFileName: string,
+  format: 'csv' | 'xlsx'
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await saveDialog({
+    title: format === 'csv' ? 'Exportar dados do visual (CSV)' : 'Exportar dados do visual (Excel)',
+    defaultPath: defaultFileName,
+    filters: [
+      format === 'csv'
+        ? { name: 'CSV', extensions: ['csv'] }
+        : { name: 'Excel', extensions: ['xlsx'] },
+    ],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+/** Diálogo nativo de "Salvar como" para o PNG de um visual. */
+export async function pickSaveVisualPngDialog(defaultFileName: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await saveDialog({
+    title: 'Salvar visual como PNG',
+    defaultPath: defaultFileName,
+    filters: [{ name: 'Imagem PNG', extensions: ['png'] }],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+/** Diálogo nativo de "Salvar como" para o PDF do relatório. */
+export async function pickSaveReportPdfDialog(defaultFileName: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await saveDialog({
+    title: 'Exportar relatório em PDF',
+    defaultPath: defaultFileName,
+    filters: [{ name: 'PDF', extensions: ['pdf'] }],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+/** CSV dos dados AGREGADOS que o visual mostra (`export_visual_csv`
+ * no Rust) — `columns`/`rows` já respeitam todos os filtros (página,
+ * relatório, segmentadores, filtro cruzado e drill), pois vêm da mesma
+ * consulta que desenha o visual. Devolve o número de linhas gravadas. */
+export async function exportVisualCsv(columns: ExportColumn[], rows: unknown[][], path: string): Promise<number> {
+  return await invoke<number>('export_visual_csv', { columns, rows, path });
+}
+
+/** Excel (.xlsx) dos dados AGREGADOS que o visual mostra
+ * (`export_visual_xlsx` no Rust), com os tipos certos e o formato de
+ * número da medida. Devolve o número de linhas gravadas. */
+export async function exportVisualXlsx(columns: ExportColumn[], rows: unknown[][], path: string): Promise<number> {
+  return await invoke<number>('export_visual_xlsx', { columns, rows, path });
+}
+
+/** Grava bytes arbitrários (PNG de um visual) no caminho escolhido pelo
+ * diálogo nativo — par binário de `saveTextFile` (ver regra dura: nada
+ * de `<a download>`/Blob URL dentro do webview do Tauri). `bytes` é um
+ * `Uint8Array` (ex.: de `canvas.toBlob`/`html-to-image` convertido). */
+export async function saveBinaryFile(path: string, bytes: Uint8Array): Promise<string> {
+  return await invoke<string>('save_binary_file', { path, bytes: Array.from(bytes) });
+}
+
+/** Tamanho de página do PDF do relatório — espelha `export::PdfPageSize`
+ * no Rust. */
+export type PdfPageSize = 'widescreen' | 'a4-landscape';
+
+/** Uma página do PDF do relatório: o PNG (2x) já renderizado no
+ * frontend para essa página. */
+export interface PdfPageInput {
+  pngBytes: number[];
+}
+
+/** Monta o PDF multipágina do relatório (uma página por folha) a partir
+ * dos PNGs já renderizados — `export_report_pdf` no Rust. Devolve o
+ * número de páginas gravadas. */
+export async function exportReportPdf(pages: PdfPageInput[], path: string, pageSize: PdfPageSize): Promise<number> {
+  return await invoke<number>('export_report_pdf', { pages, path, pageSize });
+}

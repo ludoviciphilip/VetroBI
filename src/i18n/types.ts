@@ -133,6 +133,9 @@ export interface Translations {
     restoreSize: string;
     deleteVisual: string;
     exportCsv: string;
+    exportXlsx: string;
+    copyImage: string;
+    savePng: string;
     viewTable: string;
     viewChart: string;
     moveTooltip: string;
@@ -326,5 +329,22 @@ export interface Translations {
     menuItem: string;
     columnAction: string;
     columnShortcut: string;
+  };
+  /** v0.13 Rodada 2, Frente D (docs/V013.md §D): exportação do relatório
+   * inteiro em PDF (uma página por folha) — modal de progresso/cancelar. */
+  exportPdf: {
+    menuLabel: string;
+    dialogTitle: string;
+    dialogSubtitle: string;
+    pageSizeWidescreen: string;
+    pageSizeA4: string;
+    allPages: string;
+    selectedPages: string;
+    progressLabel: string;
+    cancel: string;
+    cancelled: string;
+    success: string;
+    failure: string;
+    savePdf: string;
   };
 }
