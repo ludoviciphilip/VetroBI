@@ -328,6 +328,57 @@ export const SHORTCUTS: ShortcutDef[] = [
     label: { 'pt-BR': 'Atalhos de teclado', 'en-US': 'Keyboard shortcuts', 'es-ES': 'Atajos de teclado' },
     action: () => useBiStore.getState().setShortcutsModalOpen(true),
   },
+
+  // --- Paleta de comandos (v0.13 Rodada 2, Frente E) ---
+  {
+    id: 'palette.open',
+    category: 'palette',
+    combos: [{ key: 'k', mod: true }, { key: 'p', mod: true, shift: true }],
+    label: { 'pt-BR': 'Paleta de comandos', 'en-US': 'Command palette', 'es-ES': 'Paleta de comandos' },
+    allowInEditable: true,
+    action: () => useBiStore.getState().setCommandPaletteOpen(true),
+  },
+  {
+    id: 'model.newMeasure',
+    category: 'palette',
+    combos: [],
+    label: { 'pt-BR': 'Nova medida', 'en-US': 'New measure', 'es-ES': 'Nueva medida' },
+    action: () => useBiStore.getState().openCustomMeasureModal(),
+  },
+  {
+    id: 'view.toggleTheme',
+    category: 'palette',
+    combos: [],
+    label: { 'pt-BR': 'Alternar tema', 'en-US': 'Toggle theme', 'es-ES': 'Alternar tema' },
+    action: () => useBiStore.getState().toggleThemeMode(),
+  },
+  {
+    id: 'daxquery.open',
+    category: 'palette',
+    combos: [],
+    label: { 'pt-BR': 'Abrir DAX Query View', 'en-US': 'Open DAX Query View', 'es-ES': 'Abrir DAX Query View' },
+    action: () => useBiStore.getState().setActiveView('daxquery'),
+  },
+  {
+    id: 'file.exportPbip',
+    category: 'palette',
+    combos: [],
+    label: { 'pt-BR': 'Exportar .pbip', 'en-US': 'Export .pbip', 'es-ES': 'Exportar .pbip' },
+    // Ribbon.tsx: handleExportPbip tem estado local (diálogo de pasta,
+    // confirmação de sobrescrita) — a paleta só dispara via actionBus
+    // para não duplicar essa lógica (handledElsewhere=false pois a
+    // paleta precisa ativamente emitir o evento, ver commandPalette.ts).
+    action: () => emitShortcutAction('export-pbip'),
+  },
+  {
+    id: 'window.new',
+    category: 'palette',
+    combos: [{ key: 'n', mod: true, shift: true }],
+    label: { 'pt-BR': 'Nova janela', 'en-US': 'New window', 'es-ES': 'Nueva ventana' },
+    action: () => {
+      void import('../../bridge/tauriBridge').then(({ openNewAppWindow }) => openNewAppWindow());
+    },
+  },
 ];
 
 export const SHORTCUT_CATEGORY_LABEL: Record<string, Record<string, string>> = {
@@ -337,6 +388,7 @@ export const SHORTCUT_CATEGORY_LABEL: Record<string, Record<string, string>> = {
   navigation: { 'pt-BR': 'Navegação', 'en-US': 'Navigation', 'es-ES': 'Navegación' },
   view: { 'pt-BR': 'Visualização', 'en-US': 'View', 'es-ES': 'Visualización' },
   daxquery: { 'pt-BR': 'DAX Query View', 'en-US': 'DAX Query View', 'es-ES': 'DAX Query View' },
+  palette: { 'pt-BR': 'Paleta de comandos', 'en-US': 'Command palette', 'es-ES': 'Paleta de comandos' },
   help: { 'pt-BR': 'Ajuda', 'en-US': 'Help', 'es-ES': 'Ayuda' },
 };
 

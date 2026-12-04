@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Database, Search, Download, Filter, Hash, Type, Calendar, ArrowUpDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useBiStore } from '../../store/useBiStore';
 import { computeColumnProfiles } from '../../lib/etl/columnProfile';
@@ -10,6 +10,18 @@ export const DataView: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [pageIndex, setPageIndex] = useState(0);
   const pageSize = 50;
+
+  // v0.13 Rodada 2 (Frente E): a Paleta de Comandos pede uma tabela via
+  // `pendingDataViewTableId` (ver src/lib/commandPalette.ts) — consome e
+  // limpa, no padrão já usado por `pendingExternalOpenPath`.
+  const pendingDataViewTableId = useBiStore(s => s.pendingDataViewTableId);
+  const setPendingDataViewTableId = useBiStore(s => s.setPendingDataViewTableId);
+  useEffect(() => {
+    if (!pendingDataViewTableId) return;
+    setActiveTableId(pendingDataViewTableId);
+    setPendingDataViewTableId(null);
+  }, [pendingDataViewTableId, setPendingDataViewTableId]);
+
 
   const currentTable = tables.find(t => t.id === activeTableId) || tables[0];
 
