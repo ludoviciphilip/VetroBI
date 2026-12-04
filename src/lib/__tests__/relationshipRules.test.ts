@@ -9,6 +9,10 @@ import {
   checkRelationshipCardinality,
   effectiveFilterSides,
   describeFilterDirection,
+  suggestCardinalityFromStats,
+  checkRelationshipCardinalityFromStats,
+  calendarFilterWarning,
+  relationshipValidityWarning,
 } from '../relationshipRules';
 
 function col(name: string, dataType: any = 'text') {
@@ -274,5 +278,99 @@ describe('effectiveFilterSides / describeFilterDirection (v0.12.1 — sentido re
       cardinality: '1:1', crossFilterDirection: 'single', isActive: true,
     };
     expect(describeFilterDirection(rel)).toBe('filtra: dCalendario ↔ fAberturas');
+  });
+});
+
+// v0.13 Frente A: mesma decisão de `suggestCardinality`/`checkRelationshipCardinality`,
+// mas a partir da unicidade que vem do comando Rust `column_uniqueness`
+// (ver src-tauri/src/dax/uniqueness.rs) em vez do `Set` local sobre
+// `table.rows`. Casos Rhino do contrato (docs/V013.md item A).
+describe('suggestCardinalityFromStats / checkRelationshipCardinalityFromStats (v0.13 — unicidade do motor)', () => {
+  it('Rhino: fAberturas[Mês/Ano] único x dCalendario[Mês/Ano] repetido -> 1:N com fAberturas no lado 1', () => {
+    const fAberturasStats = { total: 12, distinct: 12, isUnique: true }; // uma linha por mês
+    const dCalendarioStats = { total: 336, distinct: 12, isUnique: false }; // expandido por dia (12*28)
+
+    const suggestion = suggestCardinalityFromStats(
+      'fAberturas[Mês/Ano]',
+      fAberturasStats,
+      'dCalendario[Mês/Ano]',
+      dCalendarioStats
+    );
+    expect(suggestion.cardinality).toBe('1:N');
+    expect(suggestion.fromIsUnique).toBe(true);
+    expect(suggestion.reason).toContain('fAberturas[Mês/Ano]');
+
+    // dCalendario não filtra fAberturas quando a cardinalidade é 1:N com
+    // fAberturas no lado 1 — a dica correspondente é responsabilidade de
+    // `describeFilterDirection`/`effectiveFilterSides` no card do
+    // relacionamento, não desta função (que só decide a cardinalidade).
+    const rel: Relationship = {
+      id: 'r', fromTable: 'fAberturas', fromColumn: 'Mês/Ano', toTable: 'dCalendario', toColumn: 'Mês/Ano',
+      cardinality: suggestion.cardinality, crossFilterDirection: 'single', isActive: true,
+    };
+    expect(describeFilterDirection(rel)).toBe('filtra: fAberturas → dCalendario');
+  });
+
+  it('Rhino: fAberturas[Data] x dCalendario[Data], ambos únicos -> 1:1', () => {
+    const stats = { total: 12, distinct: 12, isUnique: true };
+    const suggestion = suggestCardinalityFromStats('fAberturas[Data]', stats, 'dCalendario[Data]', stats);
+    expect(suggestion.cardinality).toBe('1:1');
+  });
+
+  it('recusa N:1 quando o lado "1" declarado na verdade repete, usando os rótulos formatados', () => {
+    const fromStats = { total: 10, distinct: 10, isUnique: true };
+    const toStats = { total: 10, distinct: 4, isUnique: false };
+    const result = checkRelationshipCardinalityFromStats('t1[Col]', fromStats, 't2[Col]', toStats, 'N:1');
+    expect(result.valid).toBe(false);
+    expect(result.message).toContain('t2[Col]');
+    expect(result.suggested).toBe('1:N');
+  });
+
+  it('sem amostra (total 0 de um dos lados) não bloqueia', () => {
+    const empty = { total: 0, distinct: 0, isUnique: false };
+    const other = { total: 10, distinct: 10, isUnique: true };
+    const result = checkRelationshipCardinalityFromStats('vazia[x]', empty, 't[y]', other, 'N:1');
+    expect(result.valid).toBe(true);
+  });
+});
+
+describe('calendarFilterWarning / relationshipValidityWarning (v0.13 — lista de relacionamentos)', () => {
+  it('Rhino: avisa que dCalendario não filtra fAberturas quando ele é o lado N', () => {
+    const tables: Table[] = [
+      makeTable('fAberturas', 'fAberturas', [col('Mês/Ano')], []),
+      makeTable('dCalendario', 'dCalendario', [col('Mês/Ano')], [], { isCalendar: true }),
+    ];
+    const rel: Relationship = {
+      id: 'r', fromTable: 'fAberturas', fromColumn: 'Mês/Ano', toTable: 'dCalendario', toColumn: 'Mês/Ano',
+      cardinality: '1:N', crossFilterDirection: 'single', isActive: true,
+    };
+    expect(calendarFilterWarning(rel, tables)).toBe('dCalendario não filtra fAberturas');
+  });
+
+  it('sem calendário no lado N, não avisa nada', () => {
+    const tables: Table[] = [
+      makeTable('fAberturas', 'fAberturas', [col('Mês/Ano')], []),
+      makeTable('dRegiao', 'dRegiao', [col('Mês/Ano')], []),
+    ];
+    const rel: Relationship = {
+      id: 'r', fromTable: 'fAberturas', fromColumn: 'Mês/Ano', toTable: 'dRegiao', toColumn: 'Mês/Ano',
+      cardinality: '1:N', crossFilterDirection: 'single', isActive: true,
+    };
+    expect(calendarFilterWarning(rel, tables)).toBeUndefined();
+  });
+
+  it('relationshipValidityWarning repete a mensagem de checkRelationshipCardinality quando inválido', () => {
+    const dCalendario = makeTable('dCalendario', 'dCalendario', [col('MesAno')], [
+      { MesAno: '01/2026' }, { MesAno: '01/2026' },
+    ]);
+    const fAberturas = makeTable('fAberturas', 'fAberturas', [col('MesAno')], [
+      { MesAno: '01/2026' }, { MesAno: '02/2026' },
+    ]);
+    const rel: Relationship = {
+      id: 'r', fromTable: 'dCalendario', fromColumn: 'MesAno', toTable: 'fAberturas', toColumn: 'MesAno',
+      cardinality: '1:1', crossFilterDirection: 'both', isActive: true,
+    };
+    const warning = relationshipValidityWarning(rel, [dCalendario, fAberturas]);
+    expect(warning).toContain('dCalendario[MesAno]');
   });
 });

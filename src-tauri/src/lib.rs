@@ -779,6 +779,7 @@ pub fn run() {
             project_cache_load,
             project_cache_info,
             project_cache_invalidate,
+            dax::uniqueness::column_uniqueness,
         ])
         .run(tauri::generate_context!())
         .expect("Erro ao executar VetroBI");
