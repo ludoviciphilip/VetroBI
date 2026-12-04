@@ -372,15 +372,10 @@ export const SHORTCUTS: ShortcutDef[] = [
     // paleta precisa ativamente emitir o evento, ver commandPalette.ts).
     action: () => emitShortcutAction('export-pbip'),
   },
-  {
-    id: 'window.new',
-    category: 'palette',
-    combos: [{ key: 'n', mod: true, shift: true }],
-    label: { 'pt-BR': 'Nova janela', 'en-US': 'New window', 'es-ES': 'Nueva ventana' },
-    action: () => {
-      void import('../../bridge/tauriBridge').then(({ openNewAppWindow }) => openNewAppWindow());
-    },
-  },
+  // 'window.new' (Ctrl+Shift+N) fica fora até o motor Rust ter estado por
+  // janela: hoje AppState.dax_model/db são globais e duas janelas
+  // misturariam os projetos. Plano em docs/V013.md; openNewAppWindow() já
+  // existe em tauriBridge.ts.
 ];
 
 export const SHORTCUT_CATEGORY_LABEL: Record<string, Record<string, string>> = {
