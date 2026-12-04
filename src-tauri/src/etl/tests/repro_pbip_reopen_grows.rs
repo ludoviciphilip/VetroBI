@@ -41,8 +41,8 @@ fn open_pbip_project_after_external_edit_is_fast_and_relationships_stay_consiste
     for entry in std::fs::read_dir(dir.join("Rhino Bip.SemanticModel/definition/tables")).unwrap() {
         let entry = entry.unwrap();
         let content = std::fs::read_to_string(entry.path()).unwrap().replace(
-            &dir.to_string_lossy().to_string(),
-            &work_dir.to_string_lossy().to_string(),
+            dir.to_string_lossy().as_ref(),
+            work_dir.to_string_lossy().as_ref(),
         );
         std::fs::write(work_dir.join("Rhino Bip.SemanticModel/definition/tables").join(entry.file_name()), content)
             .unwrap();
