@@ -102,7 +102,18 @@ pub fn load_model_from_pbip(project: &Path) -> Result<(DaxModel, DuckDbStore), S
         .collect();
 
     let mut model = DaxModel::new();
-    model.sync_from_payload_with_duckdb(DaxModelSyncPayload { tables, relationships, measures }, freshly);
+    model.sync_from_payload_with_duckdb(DaxModelSyncPayload {
+        tables,
+        relationships,
+        measures,
+        // UDF library from `functions.tmdl`, same as `open_pbip_project` in
+        // lib.rs, so `vetrobi query` can call the model's UDFs.
+        functions: summary
+            .functions
+            .iter()
+            .map(|f| crate::dax::DaxUdfInput { name: f.name.clone(), params: f.params.clone(), body: f.body.clone() })
+            .collect(),
+    }, freshly);
     Ok((model, db))
 }
 

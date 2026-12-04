@@ -139,7 +139,7 @@ mod tests {
     /// todas as tabelas de um cenário precisam ir num único payload (nunca
     /// uma chamada por tabela, que apagaria a anterior).
     fn sync_tables(model: &mut DaxModel, tables: Vec<DaxTableInput>) {
-        model.sync_from_payload(DaxModelSyncPayload { tables, relationships: vec![], measures: vec![] });
+        model.sync_from_payload(DaxModelSyncPayload { tables, relationships: vec![], measures: vec![], functions: vec![] });
     }
 
     fn sync_table(model: &mut DaxModel, name: &str, columns: &[&str], rows: Vec<serde_json::Value>) {

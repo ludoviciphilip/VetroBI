@@ -42,7 +42,7 @@
       "expr": "Loop(1)",
       "expected": { "error": true },
       "source": "docs/V013.md Frente B: 'recursão bloqueada com erro claro' (requisito do contrato, não da documentação pública do DAX, que não define UDFs recursivas)",
-      "notes": "Loop(x: SCALAR VAL) => Loop(x) + 1 chama a si mesma diretamente. O motor detecta via pilha de chamada (thread-local em dax::udf) e recusa com erro, em vez de recursão infinita/estouro de pilha. Esperado: erro, não um número."
+      "notes": "Loop(x: SCALAR VAL) => Loop(x) + 1 chama a si mesma diretamente. O motor detecta pelo grafo de chamadas estático das definições (dax::udf) e recusa com erro, em vez de recursão infinita/estouro de pilha. Esperado: erro, não um número."
     }
   ]
 }
