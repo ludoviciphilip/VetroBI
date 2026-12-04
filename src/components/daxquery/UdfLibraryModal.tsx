@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { X, Plus, Trash2, Edit3, Download, Upload, Check, AlertCircle, Code } from 'lucide-react';
+import { X, Plus, Trash2, Edit3, Download, Upload, Check, AlertCircle, Code, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { useBiStore } from '../../store/useBiStore';
 import { UserDefinedFunction } from '../../types/bi';
 import { UdfManager } from '../../lib/model/udfManager';
 import { validateDaxFormula } from '../../bridge/nativeDax';
+import { validateUdfDefinition } from '../../bridge/tauriBridge';
 
 interface UdfLibraryModalProps {
   isOpen: boolean;
@@ -80,6 +81,14 @@ export const UdfLibraryModal: React.FC<UdfLibraryModalProps> = ({ isOpen, onClos
       .map(p => p.trim())
       .filter(p => p.length > 0);
 
+    // v0.13 Frente B: the real acceptance criterion is the Rust parser
+    // (`dax::udf::parse_udf_definition`) — it understands the full UDF
+    // grammar (types/subtypes/VAL/EXPR/defaults) and is the one that will
+    // actually run the UDF, so this is checked independently from the
+    // plain-body-expression check above (name collision with a native
+    // function, bad parameter grammar, etc. are only caught here).
+    const engineRes = await validateUdfDefinition(name.trim(), params.join(', '), body.trim());
+
     const savedUdf: UserDefinedFunction = {
       id: editingUdf?.id || `udf_${Date.now()}`,
       name: name.trim(),
@@ -88,14 +97,24 @@ export const UdfLibraryModal: React.FC<UdfLibraryModalProps> = ({ isOpen, onClos
       description: description.trim(),
       category: category.trim() || 'Geral',
       updatedAt: new Date().toISOString(),
+      engineAccepted: engineRes.ok,
+      engineError: engineRes.error ?? undefined,
+      engineSignature: engineRes.signature ?? undefined,
     };
+
+    if (!engineRes.ok) {
+      setErrorMsg(`Rejeitada pelo motor Rust: ${engineRes.error}`);
+      // Still saved (metadata-only) so the user can see/fix it in the
+      // list, mirroring `UdfLibraryModal`'s "nunca muda em silêncio" —
+      // but it won't be callable from any formula until it parses.
+    }
 
     if (editingUdf && userDefinedFunctions.some(u => u.id === editingUdf.id)) {
       updateUserDefinedFunction(editingUdf.id, savedUdf);
-      setSuccessMsg(`Função "${savedUdf.name}" atualizada com sucesso!`);
+      setSuccessMsg(engineRes.ok ? `Função "${savedUdf.name}" atualizada e aceita pelo motor!` : `Função "${savedUdf.name}" atualizada (rejeitada pelo motor, veja o erro acima).`);
     } else {
       addUserDefinedFunction(savedUdf);
-      setSuccessMsg(`Função "${savedUdf.name}" adicionada com sucesso!`);
+      setSuccessMsg(engineRes.ok ? `Função "${savedUdf.name}" adicionada e aceita pelo motor!` : `Função "${savedUdf.name}" adicionada (rejeitada pelo motor, veja o erro acima).`);
     }
 
     setEditingUdf(null);
@@ -245,7 +264,26 @@ export const UdfLibraryModal: React.FC<UdfLibraryModalProps> = ({ isOpen, onClos
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono">
                           ({udf.parameters.join(', ') || 'sem parâmetros'})
                         </span>
+                        {udf.engineAccepted === true && (
+                          <span
+                            title={udf.engineSignature ? `Assinatura normalizada: ${udf.engineSignature}` : 'Aceita pelo motor Rust'}
+                            className="flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-medium"
+                          >
+                            <ShieldCheck className="w-3 h-3" /> motor OK
+                          </span>
+                        )}
+                        {udf.engineAccepted === false && (
+                          <span
+                            title={udf.engineError}
+                            className="flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-medium"
+                          >
+                            <ShieldAlert className="w-3 h-3" /> erro de parse
+                          </span>
+                        )}
                       </div>
+                      {udf.engineAccepted === false && udf.engineError && (
+                        <p className="text-[11px] text-rose-600 mt-1">{udf.engineError}</p>
+                      )}
                       {udf.description && (
                         <p className="text-xs text-slate-500 mt-1 line-clamp-2">{udf.description}</p>
                       )}
@@ -302,9 +340,12 @@ export const UdfLibraryModal: React.FC<UdfLibraryModalProps> = ({ isOpen, onClos
                     type="text"
                     value={paramsStr}
                     onChange={e => setParamsStr(e.target.value)}
-                    placeholder="Ex: receita, custo"
+                    placeholder="Ex: receita, custo  — ou tipado: x: SCALAR VAL, t: TABLE"
                     className="w-full mt-1 px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono outline-none focus:border-indigo-500"
                   />
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Nome simples = ANYVAL VAL. Ou use a sintaxe DAX UDF oficial: tipo (ANYVAL/SCALAR/TABLE/...) e modo (VAL = avaliado uma vez no contexto de quem chama; EXPR = avaliado onde é usado dentro da função).
+                  </p>
                 </div>
 
                 <div>

@@ -57,7 +57,7 @@ fn stores_model() -> DaxModel {
         })
         .collect();
     let mut model = DaxModel::new();
-    model.sync_from_payload(DaxModelSyncPayload {
+    model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
         tables: vec![DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
             duckdb_table: None,
             name: "fVendas".into(),
@@ -225,7 +225,7 @@ fn matrix_with_legend_columns_has_engine_row_totals() {
 fn dates_model() -> DaxModel {
     let data = [("2023-11-05", 10), ("2024-01-10", 5), ("2024-02-20", 7), ("2024-04-01", 3), ("2024-12-31", 1)];
     let mut model = DaxModel::new();
-    model.sync_from_payload(DaxModelSyncPayload {
+    model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
         tables: vec![DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
             duckdb_table: None,
             name: "fPedidos".into(),

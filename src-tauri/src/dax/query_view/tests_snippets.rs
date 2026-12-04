@@ -78,7 +78,7 @@ fn model() -> DaxModel {
         to_column: "Produto".into(),
         cross_filter_direction: "single".into(),
         is_active: true, cardinality: "N:1".into(), };
-    m.sync_from_payload(DaxModelSyncPayload {
+    m.sync_from_payload(DaxModelSyncPayload { functions: vec![],
         tables: vec![f_vendas, d_calendario, d_produtos],
         relationships: vec![rel_data, rel_produto],
         measures: vec![DaxMeasureInput { name: "Receita".into(), table_name: "f_Vendas".into(), formula: "SUM(f_Vendas[Valor])".into(), format_string: None }],

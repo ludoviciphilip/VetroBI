@@ -824,7 +824,7 @@ mod tests {
             f_rows.push(row(json!({"VendaID": 8, "ProdutoID": 9, "ClienteID": 1, "Valor": 99.0})));
         }
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
                     duckdb_table: None,

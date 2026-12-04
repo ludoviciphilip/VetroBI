@@ -568,7 +568,7 @@ pub(crate) fn sample_model() -> DaxModel {
         m.insert("Valor".into(), serde_json::json!(val));
         m
     };
-    model.sync_from_payload(DaxModelSyncPayload {
+    model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
         tables: vec![DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None,
             name: "fVendas".into(),
             columns: vec!["Categoria".into(), "Valor".into()],

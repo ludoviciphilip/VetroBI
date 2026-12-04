@@ -442,6 +442,12 @@ export const Ribbon: React.FC<{
           name: r.name,
           tablePermissions: r.rules.map(rule => ({ table: resolveTableName(rule.tableId), filterExpression: rule.filterExpression })),
         })),
+        // v0.13 Frente B: UDF library, round-trip com `definition/functions.tmdl`.
+        functions: (state.userDefinedFunctions || []).map(f => ({
+          name: f.name,
+          params: f.parameters.join(', '),
+          body: f.body,
+        })),
       });
       alert(`Projeto .pbip exportado com sucesso em:\n${savedPath}`);
     } catch (err: any) {

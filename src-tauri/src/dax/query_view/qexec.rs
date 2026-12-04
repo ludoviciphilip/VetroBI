@@ -70,10 +70,20 @@ pub struct Defines {
     pub tables: HashMap<String, TableExprSrc>,
     /// table name (lowercase) -> [(column name, row expression), ...].
     pub columns: HashMap<String, Vec<(String, Expr)>>,
+    /// v0.13 Frente B: function name (uppercase, matching
+    /// `dax::udf::is_native_function_name`'s own casing convention) ->
+    /// parsed query-scoped UDF (`DEFINE FUNCTION`).
+    pub functions: HashMap<String, crate::dax::udf::UdfDef>,
 }
 
 impl Defines {
-    pub fn from_program(defines: &[Define]) -> Self {
+    /// Parses every `Define::Function` entry's raw text through
+    /// `dax::udf::parse_udf_definition` (same parser the model-level UDF
+    /// library uses — single source of truth) and fails the whole query
+    /// with a `QError` pointing at the `FUNCTION` keyword if any signature
+    /// or body doesn't parse (bad syntax, or a name colliding with a
+    /// native function).
+    pub fn from_program(defines: &[Define]) -> Result<Self, QError> {
         let mut d = Defines::default();
         for def in defines {
             match def {
@@ -89,9 +99,14 @@ impl Defines {
                 Define::Column { table, name, expr } => {
                     d.columns.entry(table.to_lowercase()).or_default().push((name.clone(), expr.clone()));
                 }
+                Define::Function { name, params, body_src, pos } => {
+                    let udf_def = crate::dax::udf::parse_udf_definition(name, params, body_src)
+                        .map_err(|e| QError::new(e, *pos))?;
+                    d.functions.insert(udf_def.name.to_uppercase(), udf_def);
+                }
             }
         }
-        d
+        Ok(d)
     }
 }
 
@@ -99,11 +114,20 @@ const MAX_SUBSTITUTION_DEPTH: u32 = 64;
 
 /// Recursively replaces `Expr::Ident`/`Expr::BracketRef` nodes that name a
 /// `DEFINE VAR`/`TABLE`/`MEASURE` with that define's own (also substituted)
-/// expression. `depth` guards against a cycle (measure A -> B -> A).
+/// expression, and inlines any `Expr::Call` to a `DEFINE FUNCTION`
+/// (v0.13 Frente B) by expanding its body (`dax::udf::expand_call`, the
+/// same VAL/EXPR binding logic the model-level UDF call path uses) and
+/// recursing into it — reusing `depth` as both the generic
+/// MEASURE/VAR/TABLE cycle guard and the query-scoped-UDF recursion guard
+/// (a self-calling `DEFINE FUNCTION` simply runs past
+/// `MAX_SUBSTITUTION_DEPTH` and gets the same clear "circular reference"
+/// error; no separate call-stack needed at the query-text scope, unlike
+/// the thread-local one `dax::udf::call_udf` keeps for real model UDFs).
+/// `depth` guards against a cycle (measure A -> B -> A).
 pub fn substitute(expr: &Expr, defines: &Defines, depth: u32) -> Result<Expr, QError> {
     if depth > MAX_SUBSTITUTION_DEPTH {
         return Err(QError::at_start(
-            "Referência circular entre MEASURE/VAR do DEFINE desta consulta.",
+            "Referência circular entre MEASURE/VAR/FUNCTION do DEFINE desta consulta.",
         ));
     }
     Ok(match expr {
@@ -136,10 +160,15 @@ pub fn substitute(expr: &Expr, defines: &Defines, depth: u32) -> Result<Expr, QE
             expr: Box::new(substitute(e, defines, depth)?),
             list: list.iter().map(|x| substitute(x, defines, depth)).collect::<Result<_, _>>()?,
         },
-        Expr::Call { name, args } => Expr::Call {
-            name: name.clone(),
-            args: args.iter().map(|a| substitute(a, defines, depth)).collect::<Result<_, _>>()?,
-        },
+        Expr::Call { name, args } => {
+            let substituted_args: Vec<Expr> = args.iter().map(|a| substitute(a, defines, depth)).collect::<Result<_, _>>()?;
+            if let Some(def) = defines.functions.get(&name.to_uppercase()) {
+                let expanded = crate::dax::udf::expand_call(def, &substituted_args).map_err(QError::at_start)?;
+                substitute(&expanded, defines, depth + 1)?
+            } else {
+                Expr::Call { name: name.clone(), args: substituted_args }
+            }
+        }
         Expr::VarBlock { bindings, body } => Expr::VarBlock {
             bindings: bindings
                 .iter()
@@ -644,7 +673,10 @@ pub fn execute_query(model: &DaxModel, query: &str, opts: &DaxQueryOptions) -> D
         Ok(p) => p,
         Err(e) => return DaxQueryExecuteResult { result_sets: vec![], elapsed_ms: elapsed_ms(started), error: Some(e.into()) },
     };
-    let defines = Defines::from_program(&program.defines);
+    let defines = match Defines::from_program(&program.defines) {
+        Ok(d) => d,
+        Err(e) => return DaxQueryExecuteResult { result_sets: vec![], elapsed_ms: elapsed_ms(started), error: Some(e.into()) },
+    };
     let qp = QueryPos::new(query);
     let mut result_sets = Vec::new();
     for stmt in &program.evaluates {

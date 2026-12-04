@@ -53,7 +53,7 @@ fn seed_star_schema(conn: &Connection, n: i64) {
 }
 
 fn sync_payload() -> DaxModelSyncPayload {
-    DaxModelSyncPayload {
+    DaxModelSyncPayload { functions: vec![],
         tables: vec![
             DaxTableInput { calculation_group: None, 
                 name: "dim_cat".into(),

@@ -341,7 +341,17 @@ export const PowerBiImportModal: React.FC<PowerBiImportModalProps> = ({
       })),
       whatIfParameters: [],
       calculationGroups: [],
-      userDefinedFunctions: [],
+      // v0.13 Frente B: UDF library round-trip, `definition/functions.tmdl`.
+      // `params` comes back joined with `, ` from the raw TMDL text; split
+      // it the same way the library UI does (top-level commas — a default
+      // expression's internal commas aren't expected here since this is
+      // a straight re-import, not hand-typed text).
+      userDefinedFunctions: (summary.functions || []).map((f, fIdx) => ({
+        id: `pbi_udf_${fIdx}_${f.name}`,
+        name: f.name,
+        parameters: f.params.split(',').map(p => p.trim()).filter(p => p.length > 0),
+        body: f.body,
+      })),
       theme: 'powerbi-light',
       updatedAt: new Date().toISOString(),
     });

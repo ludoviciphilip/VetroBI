@@ -9,7 +9,7 @@
 //! "antes"/"depois" xlsx swap.
 
 use crate::pbi::m_loader::{refresh_single_table, RefreshTableRequest};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 fn scratch_dir() -> Option<PathBuf> {
@@ -18,7 +18,7 @@ fn scratch_dir() -> Option<PathBuf> {
     p.join("Rhino Bip.pbip").exists().then_some(p)
 }
 
-fn m_script_of(dir: &PathBuf, table: &str) -> String {
+fn m_script_of(dir: &Path, table: &str) -> String {
     std::fs::read_to_string(dir.join(format!("Rhino Bip.SemanticModel/definition/tables/{table}.tmdl")))
         .unwrap()
         .lines()

@@ -2,20 +2,20 @@ import { UserDefinedFunction } from '../../types/bi';
 import { DaxError } from '../errors';
 
 /**
- * Manages User Defined Function (UDF) METADATA (create/import/export/list).
+ * Manages User Defined Function (UDF) METADATA (create/import/export/list)
+ * on the frontend, and the shape sent to the Rust engine on sync.
  *
- * v0.12 Rodada 2, Frente D1: the Rust DAX engine has no `DEFINE FUNCTION` /
- * UDF support (checked `src-tauri/src/dax/**`), and Luis's real project
- * (`~/Documents/Power BI/Rhino`) defines none, so there is no real usage to
- * port. `UdfManager.evaluate()` (the only thing that needed the TS
- * evaluator -- `Evaluator`/`Parser`/`Lexer`/`ASTNode` from
- * `src/engine/expr/**`) was removed rather than reimplemented in Rust. The
- * UDF LIBRARY UI (`UdfLibraryModal`) keeps working as pure metadata
- * management (create/edit/import/export JSON), but a UDF can no longer be
- * CALLED from a formula: `dax_validate` reports it as an unknown function.
- * See the v0.12 Rodada 2 Frente D1 report for the full writeup; a future
- * round should either add minimal Rust support (scalar-only, expanded at
- * the call site) or drop the library UI if Luis never needs it.
+ * v0.13 Frente B: the Rust DAX engine now parses and evaluates UDFs
+ * (`src-tauri/src/dax/udf.rs`), following the official DAX UDF grammar —
+ * Microsoft Learn, "Use DAX user-defined functions"
+ * (learn.microsoft.com/dax/best-practices/dax-user-defined-functions) and
+ * "FUNCTION keyword (DAX)" (learn.microsoft.com/dax/function-statement-dax).
+ * This manager stays a thin metadata store (no TS evaluator — the single
+ * source of truth for "is this UDF valid" is the Rust parser, reached via
+ * the `validate_udf_definition` Tauri command and the regular model sync).
+ * `UserDefinedFunction.parameters` entries now accept the full DAX UDF
+ * parameter grammar (`"x: SCALAR VAL"`, `"t: TABLE"`, defaults, etc.), not
+ * just bare names — see `UdfLibraryModal.tsx`.
  */
 export class UdfManager {
   private static globalUdfs: Map<string, UserDefinedFunction> = new Map();
@@ -100,5 +100,19 @@ export class UdfManager {
       null,
       2
     );
+  }
+
+  /**
+   * v0.13 Frente B: shape sent as `DaxModelSyncPayload.functions` (Rust
+   * `dax::DaxUdfInput`) — one `{ name, params, body }` per UDF, `params`
+   * being the raw per-parameter texts joined back with `, ` (the exact
+   * grammar `dax::udf::parse_param_list` expects).
+   */
+  public static toSyncPayload(functions: UserDefinedFunction[]): { name: string; params: string; body: string }[] {
+    return functions.map(fn => ({
+      name: fn.name,
+      params: fn.parameters.join(', '),
+      body: fn.body,
+    }));
   }
 }

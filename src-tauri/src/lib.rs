@@ -230,6 +230,17 @@ fn open_pbip_project(
                     format_string: m.format_string.clone(),
                 })
                 .collect(),
+            // v0.13 Frente B: UDF library, read from `functions.tmdl` by
+            // `pbi::pbip::open_pbip_project` into `summary.functions`.
+            functions: summary
+                .functions
+                .iter()
+                .map(|f| dax::DaxUdfInput {
+                    name: f.name.clone(),
+                    params: f.params.clone(),
+                    body: f.body.clone(),
+                })
+                .collect(),
         };
         if let Ok(mut guard) = state.dax_model.lock() {
             guard.sync_from_payload(sync_payload);
@@ -780,7 +791,34 @@ pub fn run() {
             project_cache_info,
             project_cache_invalidate,
             dax::uniqueness::column_uniqueness,
+            validate_udf_definition,
         ])
         .run(tauri::generate_context!())
         .expect("Erro ao executar VetroBI");
+}
+
+/// v0.13 Frente B: validates a UDF library entry (name + raw params text +
+/// raw body text) against the real Rust parser
+/// (`dax::udf::parse_udf_definition`), WITHOUT touching `AppState` — called
+/// by `UdfLibraryModal.tsx` on save, so the UI can show "aceito pelo
+/// motor" / the exact parse error (recursion itself can only be detected
+/// at call time, not here; the signature/body syntax, parameter grammar
+/// and native-name collision are all caught here).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UdfValidationResult {
+    pub ok: bool,
+    pub error: Option<String>,
+    /// Rebuilt signature text (e.g. `(x: SCALAR VAL, t: TABLE)`), present
+    /// only when `ok`. Used by the UI/autocomplete as the canonical display
+    /// form once the engine has normalized defaults (bare `x` -> `ANYVAL VAL`).
+    pub signature: Option<String>,
+}
+
+#[tauri::command]
+fn validate_udf_definition(name: String, params: String, body: String) -> UdfValidationResult {
+    match dax::udf::parse_udf_definition(&name, &params, &body) {
+        Ok(def) => UdfValidationResult { ok: true, error: None, signature: Some(def.signature()) },
+        Err(e) => UdfValidationResult { ok: false, error: Some(e), signature: None },
+    }
 }

@@ -206,6 +206,13 @@ export interface PbiRoleMeta {
   tablePermissions: { table: string; filterExpression: string }[];
 }
 
+/** v0.13 Frente B: `definition/functions.tmdl` (UDF library), round-trip. */
+export interface PbiFunctionMeta {
+  name: string;
+  params: string;
+  body: string;
+}
+
 export interface PbiProjectSummary {
   sourceType: 'pbip' | 'pbix';
   projectName: string;
@@ -218,6 +225,8 @@ export interface PbiProjectSummary {
   warnings: string[];
   /** v0.12 Frente A2 (RLS): `definition/roles/*.tmdl` (standard TMDL). */
   roles?: PbiRoleMeta[];
+  /** v0.13 Frente B: `definition/functions.tmdl` (UDF library). */
+  functions?: PbiFunctionMeta[];
 }
 
 export interface ExportPbipFilter {
@@ -333,6 +342,8 @@ export interface ExportPbipPayload {
   bookmarks?: ExportPbipBookmark[];
   /** v0.12 Frente A2 (RLS): papéis, gravados em definition/roles/*.tmdl. */
   roles?: { name: string; modelPermission?: string; tablePermissions: { table: string; filterExpression: string }[] }[];
+  /** v0.13 Frente B: UDF library, gravada em definition/functions.tmdl. */
+  functions?: { name: string; params: string; body: string }[];
 }
 
 /** Achatado de `ConditionalFormat` (src/types/bi.ts) para o que o PBIR
@@ -432,6 +443,10 @@ export interface DaxModelSyncPayload {
      * format (see `dax::DaxMeasureInput::format_string`). */
     formatString?: string;
   }[];
+  /** v0.13 Frente B: UDF library, see `dax::DaxUdfInput` /
+   * `UdfManager.toSyncPayload`. `params` is the raw per-parameter text
+   * joined with `, `, parsed by `dax::udf::parse_param_list`. */
+  functions?: { name: string; params: string; body: string }[];
 }
 
 export function isTauriRuntime(): boolean {
@@ -1400,4 +1415,26 @@ export interface ColumnUniquenessResult {
  * ou sync ainda em andamento) — quem chama decide o fallback local. */
 export async function columnUniqueness(table: string, column: string): Promise<ColumnUniquenessResult> {
   return await invoke<ColumnUniquenessResult>('column_uniqueness', { table, column });
+}
+
+/** v0.13 Frente B: result of `validate_udf_definition` (Rust). `ok=false`
+ * -> `error` holds the exact Rust parse error (bad signature/body/name
+ * collision); `ok=true` -> `signature` holds the engine-normalized
+ * signature text. See `UdfLibraryModal.tsx`. */
+export interface NativeUdfValidationResult {
+  ok: boolean;
+  error?: string | null;
+  signature?: string | null;
+}
+
+/** Validates a UDF library entry (name + raw params text + raw body)
+ * against the real Rust parser, without touching the synced model —
+ * `UdfLibraryModal.tsx` calls this on save so the library can show
+ * whether the engine actually accepts the UDF before it goes to sync. */
+export async function validateUdfDefinition(
+  name: string,
+  params: string,
+  body: string
+): Promise<NativeUdfValidationResult> {
+  return await invoke<NativeUdfValidationResult>('validate_udf_definition', { name, params, body });
 }

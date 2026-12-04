@@ -157,7 +157,10 @@ export function getSignatureHelpAtOffset(
     return {
       functionName: udf.name,
       activeParameterIndex: activeParamIndex,
-      syntax: `${udf.name}(${udf.parameters.join(', ')})`,
+      // v0.13 Frente B: prefer the Rust-normalized signature (defaults
+      // filled in, e.g. bare `x` -> `x: ANYVAL VAL`) when the UDF has been
+      // validated against the engine; falls back to the raw typed text.
+      syntax: udf.engineSignature ? `${udf.name}${udf.engineSignature}` : `${udf.name}(${udf.parameters.join(', ')})`,
       description: udf.description || `Função definida pelo usuário (UDF)`,
     };
   }

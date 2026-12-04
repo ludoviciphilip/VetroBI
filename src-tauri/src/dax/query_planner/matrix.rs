@@ -329,7 +329,7 @@ mod tests {
             m
         };
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![DaxTableInput {
                 name: "fVendas".into(),
                 columns: vec!["Categoria".into(), "Regiao".into(), "Valor".into()],
@@ -398,7 +398,7 @@ mod tests {
         let mut cat_sort_by = HashMap::new();
         cat_sort_by.insert("Linha".to_string(), "Ordem".to_string());
 
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
                     name: "dCal".into(),

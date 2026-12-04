@@ -99,7 +99,7 @@ fn rhino_remove_steps_apply_then_refresh_all_returns() {
             column_types: applied.columns.iter().map(|c| Some(c.data_type.clone())).collect(),
             sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new() 
         });
-        let payload = DaxModelSyncPayload {
+        let payload = DaxModelSyncPayload { functions: vec![],
             tables,
             relationships: summary
                 .relationships

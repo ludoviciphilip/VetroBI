@@ -329,7 +329,7 @@ mod tests {
             m
         };
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![DaxTableInput { calculation_group: None, 
                 name: "fVendas".into(),
                 columns: vec!["Categoria".into(), "Regiao".into(), "Cliente".into(), "Valor".into()],
@@ -439,7 +439,7 @@ mod tests {
             m
         };
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![DaxTableInput { calculation_group: None, 
                 name: "fVendas".into(),
                 columns: vec!["Categoria".into(), "Regiao".into(), "Cidade".into(), "Cliente".into(), "Valor".into()],
@@ -496,7 +496,7 @@ mod tests {
             m
         };
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput {
                     name: "dCategoria".into(),
@@ -624,7 +624,7 @@ mod tests {
             m
         };
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput {
                     name: "dCategoria".into(),
