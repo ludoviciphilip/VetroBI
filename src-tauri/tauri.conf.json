@@ -35,16 +35,52 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
+    "fileAssociations": [
+      {
+        "ext": ["insight"],
+        "name": "Projeto VetroBI",
+        "description": "Projeto VetroBI",
+        "role": "Editor",
+        "mimeType": "application/x-vetrobi-insight"
+      },
+      {
+        "ext": ["pbip"],
+        "name": "Projeto Power BI",
+        "description": "Projeto Power BI (.pbip)",
+        "role": "Editor",
+        "mimeType": "application/x-vetrobi-pbip"
+      },
+      {
+        "ext": ["pbix"],
+        "name": "Relatório Power BI",
+        "description": "Relatório Power BI (.pbix)",
+        "role": "Editor",
+        "mimeType": "application/x-vetrobi-pbix"
+      }
+    ],
     "linux": {
       "deb": {
         "conflicts": ["prismbi"],
         "replaces": ["prismbi"],
-        "provides": ["prismbi"]
+        "provides": ["prismbi"],
+        "desktopTemplate": "../packaging/linux/dev.vetrobi.app.desktop.hbs",
+        "files": {
+          "/usr/share/mime/packages/dev.vetrobi.app.xml": "../packaging/linux/dev.vetrobi.app-mime.xml"
+        }
       },
       "rpm": {
         "conflicts": ["prismbi"],
         "obsoletes": ["prismbi"],
-        "provides": ["prismbi"]
+        "provides": ["prismbi"],
+        "desktopTemplate": "../packaging/linux/dev.vetrobi.app.desktop.hbs",
+        "files": {
+          "/usr/share/mime/packages/dev.vetrobi.app.xml": "../packaging/linux/dev.vetrobi.app-mime.xml"
+        }
+      },
+      "appimage": {
+        "files": {
+          "/usr/share/mime/packages/dev.vetrobi.app.xml": "../packaging/linux/dev.vetrobi.app-mime.xml"
+        }
       }
     },
     "windows": {

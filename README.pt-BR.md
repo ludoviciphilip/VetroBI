@@ -159,6 +159,22 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 pnpm tauri dev
 
 ---
 
+## 🖱️ Associação de Arquivos & CLI Headless (v0.13)
+
+Duplo clique em um arquivo `.pbip`, `.pbix` ou `.insight` abre o projeto no VetroBI (os pacotes de instalação já registram a associação; `vetrobi <arquivo>` também funciona de um terminal). Se o VetroBI já estiver aberto, o arquivo vai para essa janela em vez de abrir uma segunda, e o app pergunta antes de descartar alterações não salvas.
+
+O mesmo binário também roda subcomandos **headless** — sem janela, sem precisar de `DISPLAY`/`WAYLAND_DISPLAY`:
+
+```bash
+vetrobi refresh "Projeto.pbip"
+vetrobi export "Projeto.pbip" --table Vendas --format csv -o vendas.csv
+vetrobi query "Projeto.pbip" --dax "EVALUATE SUMMARIZECOLUMNS(dCalendario[Ano], \"Vendas\", [Total de Vendas])"
+vetrobi --version
+vetrobi --help
+```
+
+Veja [`docs/CLI.md`](docs/CLI.md) para todos os subcomandos, flags e códigos de saída.
+
 ## Lacunas Conhecidas
 
 - **Assinatura de código:** os binários Windows ainda não têm certificado EV/OV, então o SmartScreen avisa na primeira execução (ver acima). A segurança do updater em si (assinatura Ed25519 do `SHA256SUMS.txt`, verificação SHA-256, allowlist de URL) é independente disso e não é afetada.
