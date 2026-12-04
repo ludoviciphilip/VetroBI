@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 
 export interface NativeEngineInfo {
@@ -206,6 +207,13 @@ export interface PbiRoleMeta {
   tablePermissions: { table: string; filterExpression: string }[];
 }
 
+/** v0.13 Frente B: `definition/functions.tmdl` (UDF library), round-trip. */
+export interface PbiFunctionMeta {
+  name: string;
+  params: string;
+  body: string;
+}
+
 export interface PbiProjectSummary {
   sourceType: 'pbip' | 'pbix';
   projectName: string;
@@ -218,6 +226,8 @@ export interface PbiProjectSummary {
   warnings: string[];
   /** v0.12 Frente A2 (RLS): `definition/roles/*.tmdl` (standard TMDL). */
   roles?: PbiRoleMeta[];
+  /** v0.13 Frente B: `definition/functions.tmdl` (UDF library). */
+  functions?: PbiFunctionMeta[];
 }
 
 export interface ExportPbipFilter {
@@ -333,6 +343,8 @@ export interface ExportPbipPayload {
   bookmarks?: ExportPbipBookmark[];
   /** v0.12 Frente A2 (RLS): papéis, gravados em definition/roles/*.tmdl. */
   roles?: { name: string; modelPermission?: string; tablePermissions: { table: string; filterExpression: string }[] }[];
+  /** v0.13 Frente B: UDF library, gravada em definition/functions.tmdl. */
+  functions?: { name: string; params: string; body: string }[];
 }
 
 /** Achatado de `ConditionalFormat` (src/types/bi.ts) para o que o PBIR
@@ -432,6 +444,10 @@ export interface DaxModelSyncPayload {
      * format (see `dax::DaxMeasureInput::format_string`). */
     formatString?: string;
   }[];
+  /** v0.13 Frente B: UDF library, see `dax::DaxUdfInput` /
+   * `UdfManager.toSyncPayload`. `params` is the raw per-parameter text
+   * joined with `, `, parsed by `dax::udf::parse_param_list`. */
+  functions?: { name: string; params: string; body: string }[];
 }
 
 export function isTauriRuntime(): boolean {
@@ -805,6 +821,10 @@ export interface NativeVisualQueryRequest {
   matrixColumnExpandDepth?: number;
   matrixColumnExpanded?: unknown[][];
   matrixColumnCollapsed?: unknown[][];
+  /** v0.13 Rodada 2, Frente F: subtotal de coluna liga/desliga por nível
+   * (`matrixFormat.columnSubtotals`) e geral (`columnSubtotalsEnabled`). */
+  matrixColumnSubtotals?: boolean[];
+  matrixColumnSubtotalsEnabled?: boolean;
   /** v0.11 Rodada 2, Frente E: Cálculos Visuais avaliados no Rust sobre a
    * grade (categories/series) deste request — ver
    * `src-tauri/src/dax/visual_calcs/formula.rs`. Com isso, visuais com
@@ -829,6 +849,9 @@ export interface NativeMatrixColumnNodeDto {
   hasChildren: boolean;
   expanded: boolean;
   value: number | null;
+  /** v0.13 Rodada 2, Frente F: motor sinaliza quando este grupo expandido
+   * deve mostrar uma coluna extra "Total <grupo>" depois dos filhos. */
+  showSubtotal?: boolean;
   children: NativeMatrixColumnNodeDto[];
 }
 
@@ -1374,3 +1397,214 @@ export async function etlFromM(name: string, m: string): Promise<NativeEtlFromMR
 export async function etlStepM(query: NativeEtlQuery, index: number): Promise<string> {
   return await invoke<string>('etl_step_m', { query, index });
 }
+
+// ---------------------------------------------------------------------
+// v0.13 Frente A: editor de relacionamentos — unicidade vinda do motor.
+// ---------------------------------------------------------------------
+
+/** Resultado de `column_uniqueness` (ver
+ * `dax::uniqueness::ColumnUniquenessResult` no Rust) — a mesma unicidade
+ * normalizada (`ValueKey`) que o motor usa para propagar filtros, não o
+ * `Set` cru do frontend sobre o preview de 5.000 linhas. */
+export interface ColumnUniquenessResult {
+  total: number;
+  distinct: number;
+  blanks: number;
+  isUnique: boolean;
+  sampleDuplicates: string[];
+}
+
+/** Unicidade de `table[column]` vinda do motor Rust (tabela inteira, via
+ * DuckDB quando a tabela usa `duckdbTable`). Usada pelo editor de
+ * relacionamentos para sugerir e validar a cardinalidade — ver
+ * `src/lib/relationshipRules.ts` (`suggestCardinalityFromStats`,
+ * `checkRelationshipCardinalityFromStats`). Lança se a tabela/coluna não
+ * existir no modelo já sincronizado no Rust (ex.: fora do runtime Tauri,
+ * ou sync ainda em andamento) — quem chama decide o fallback local. */
+export async function columnUniqueness(table: string, column: string): Promise<ColumnUniquenessResult> {
+  return await invoke<ColumnUniquenessResult>('column_uniqueness', { table, column });
+}
+
+/** v0.13 Frente B: result of `validate_udf_definition` (Rust). `ok=false`
+ * -> `error` holds the exact Rust parse error (bad signature/body/name
+ * collision); `ok=true` -> `signature` holds the engine-normalized
+ * signature text. See `UdfLibraryModal.tsx`. */
+export interface NativeUdfValidationResult {
+  ok: boolean;
+  error?: string | null;
+  signature?: string | null;
+}
+
+/** Validates a UDF library entry (name + raw params text + raw body)
+ * against the real Rust parser, without touching the synced model —
+ * `UdfLibraryModal.tsx` calls this on save so the library can show
+ * whether the engine actually accepts the UDF before it goes to sync. */
+export async function validateUdfDefinition(
+  name: string,
+  params: string,
+  body: string
+): Promise<NativeUdfValidationResult> {
+  return await invoke<NativeUdfValidationResult>('validate_udf_definition', { name, params, body });
+}
+
+// ---------------------------------------------------------------------
+// v0.13 Frente C: associação de arquivos + CLI (ver docs/V013.md §C,
+// docs/CLI.md). Wrappers acrescentados aqui no FIM do arquivo, como
+// pedido pelas regras duras da rodada.
+// ---------------------------------------------------------------------
+
+/** Nome do evento Tauri emitido quando uma 2a instância recebe um arquivo
+ * (.pbip/.pbix/.insight) — ver `src-tauri/src/cli/startup.rs`. */
+export const OPEN_FILE_EVENT = 'vetrobi://open-file';
+
+/**
+ * Caminho do projeto passado como argumento no lançamento ATUAL do
+ * processo (duplo clique no Linux/Windows, ou `vetrobi arquivo.pbip`).
+ * `null` se o app foi aberto sem nenhum arquivo. Chame uma vez, ao montar
+ * `App.tsx`.
+ */
+export async function getStartupFile(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return await invoke<string | null>('get_startup_file');
+}
+
+/**
+ * Escuta o arquivo que uma 2a instância do app manda para esta (o plugin
+ * `single-instance` já trouxe a janela para frente antes de emitir).
+ * Devolve a função de `unlisten` (chame no cleanup do `useEffect`).
+ */
+export async function listenOpenFile(handler: (path: string) => void): Promise<UnlistenFn> {
+  return await listen<string>(OPEN_FILE_EVENT, event => handler(event.payload));
+}
+
+// ---------------------------------------------------------------------
+// v0.13 Rodada 2, Frente D (docs/V013.md §D): exportação de visual
+// (CSV/XLSX dos dados agregados, PNG) e PDF do relatório. Wrappers
+// acrescentados aqui no FIM do arquivo, como pedido pela rodada.
+// ---------------------------------------------------------------------
+
+/** Tipo/formato de uma coluna exportada — espelha `export::ExportColumn`
+ * no Rust (`src-tauri/src/export/mod.rs`). Decide a escrita no xlsx
+ * (número com formato, data, texto, booleano). */
+export interface ExportColumn {
+  name: string;
+  dataType: 'number' | 'date' | 'text' | 'bool';
+  numFormat?: string;
+}
+
+/** Diálogo nativo de "Salvar como" para os dados de um visual (CSV ou
+ * Excel). Retorna `null` se o usuário cancelar. */
+export async function pickSaveVisualDataDialog(
+  defaultFileName: string,
+  format: 'csv' | 'xlsx'
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await saveDialog({
+    title: format === 'csv' ? 'Exportar dados do visual (CSV)' : 'Exportar dados do visual (Excel)',
+    defaultPath: defaultFileName,
+    filters: [
+      format === 'csv'
+        ? { name: 'CSV', extensions: ['csv'] }
+        : { name: 'Excel', extensions: ['xlsx'] },
+    ],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+/** Diálogo nativo de "Salvar como" para o PNG de um visual. */
+export async function pickSaveVisualPngDialog(defaultFileName: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await saveDialog({
+    title: 'Salvar visual como PNG',
+    defaultPath: defaultFileName,
+    filters: [{ name: 'Imagem PNG', extensions: ['png'] }],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+/** Diálogo nativo de "Salvar como" para o PDF do relatório. */
+export async function pickSaveReportPdfDialog(defaultFileName: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await saveDialog({
+    title: 'Exportar relatório em PDF',
+    defaultPath: defaultFileName,
+    filters: [{ name: 'PDF', extensions: ['pdf'] }],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+/** CSV dos dados AGREGADOS que o visual mostra (`export_visual_csv`
+ * no Rust) — `columns`/`rows` já respeitam todos os filtros (página,
+ * relatório, segmentadores, filtro cruzado e drill), pois vêm da mesma
+ * consulta que desenha o visual. Devolve o número de linhas gravadas. */
+export async function exportVisualCsv(columns: ExportColumn[], rows: unknown[][], path: string): Promise<number> {
+  return await invoke<number>('export_visual_csv', { columns, rows, path });
+}
+
+/** Excel (.xlsx) dos dados AGREGADOS que o visual mostra
+ * (`export_visual_xlsx` no Rust), com os tipos certos e o formato de
+ * número da medida. Devolve o número de linhas gravadas. */
+export async function exportVisualXlsx(columns: ExportColumn[], rows: unknown[][], path: string): Promise<number> {
+  return await invoke<number>('export_visual_xlsx', { columns, rows, path });
+}
+
+/** Grava bytes arbitrários (PNG de um visual) no caminho escolhido pelo
+ * diálogo nativo — par binário de `saveTextFile` (ver regra dura: nada
+ * de `<a download>`/Blob URL dentro do webview do Tauri). `bytes` é um
+ * `Uint8Array` (ex.: de `canvas.toBlob`/`html-to-image` convertido). */
+export async function saveBinaryFile(path: string, bytes: Uint8Array): Promise<string> {
+  return await invoke<string>('save_binary_file', { path, bytes: Array.from(bytes) });
+}
+
+/** Tamanho de página do PDF do relatório — espelha `export::PdfPageSize`
+ * no Rust. */
+export type PdfPageSize = 'widescreen' | 'a4-landscape';
+
+/** Uma página do PDF do relatório: o PNG (2x) já renderizado no
+ * frontend para essa página. */
+export interface PdfPageInput {
+  pngBytes: number[];
+}
+
+/** Monta o PDF multipágina do relatório (uma página por folha) a partir
+ * dos PNGs já renderizados — `export_report_pdf` no Rust. Devolve o
+ * número de páginas gravadas. */
+export async function exportReportPdf(pages: PdfPageInput[], path: string, pageSize: PdfPageSize): Promise<number> {
+  return await invoke<number>('export_report_pdf', { pages, path, pageSize });
+}
+
+// ---------------------------------------------------------------------
+// v0.13 Rodada 2 (Frente E): Paleta de Comandos + Múltiplas Janelas.
+// Wrappers acrescentados aqui no FIM do arquivo, como pedido pelas regras
+// duras da rodada.
+// ---------------------------------------------------------------------
+
+let newWindowCounter = 0;
+
+/**
+ * Abre uma NOVA janela do app (label única, ex.: `project-3`), cada uma
+ * com seu próprio contexto JS e portanto seu próprio Zustand store — cada
+ * janela tem o seu projeto. ATENÇÃO (ver docs/V013.md §E "Múltiplas
+ * janelas — plano"): o motor Rust (`AppState.dax_model`/`db`) ainda é
+ * GLOBAL no processo, então duas janelas hoje leem/escrevem o MESMO
+ * modelo DAX/DuckDB no backend — o isolamento por janela é um plano
+ * documentado, não implementado nesta rodada (risco grande demais para
+ * fazer com segurança no tempo desta frente). No-op fora do Tauri.
+ */
+export async function openNewAppWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+  newWindowCounter += 1;
+  const label = `window-${Date.now().toString(36)}-${newWindowCounter}`;
+  const win = new WebviewWindow(label, {
+    url: '/',
+    title: 'VetroBI',
+    width: 1280,
+    height: 800,
+  });
+  await new Promise<void>((resolve, reject) => {
+    void win.once('tauri://created', () => resolve());
+    void win.once('tauri://error', (e) => reject(new Error(String(e.payload))));
+  });
+}
+

@@ -222,6 +222,98 @@ export function suggestCardinality(
   return { cardinality: 'N:1', fromIsUnique: false, toIsUnique: false, reason: '' };
 }
 
+// ---------------------------------------------------------------------
+// v0.13 Frente A: sugestão/validação a partir da unicidade do MOTOR
+// (`columnUniqueness` em tauriBridge.ts -> comando Rust `column_uniqueness`,
+// ver docs/V013.md item A "Unicidade vinda do motor"). Lógica pura, sem
+// depender de `Table.rows` (preview capado do frontend) nem do Tauri —
+// recebe os dois `ColumnUniquenessResult` já calculados e decide a mesma
+// forma que `suggestCardinality`/`checkRelationshipCardinality` (acima),
+// que seguem existindo como fallback quando o comando Rust não está
+// disponível (fora do runtime Tauri, erro de rede/lock, etc).
+// ---------------------------------------------------------------------
+
+/** Formato mínimo aceito (compatível com `ColumnUniquenessResult` do
+ * bridge, sem acoplar este módulo à importação do bridge). */
+export interface UniquenessStats {
+  total: number;
+  distinct: number;
+  isUnique: boolean;
+}
+
+/** Igual a `suggestCardinality`, mas a partir da unicidade do motor
+ * (`columnUniqueness`) em vez do `Set` local sobre `table.rows`. */
+export function suggestCardinalityFromStats(
+  fromLabel: string,
+  fromStats: UniquenessStats,
+  toLabel: string,
+  toStats: UniquenessStats
+): CardinalitySuggestion {
+  if (fromStats.total > 0 && toStats.total > 0) {
+    if (fromStats.isUnique && !toStats.isUnique) {
+      return {
+        cardinality: '1:N',
+        fromIsUnique: true,
+        toIsUnique: false,
+        reason: `${fromLabel} tem valores únicos (lado "1"); ${toLabel} repete valores (lado "N").`,
+      };
+    }
+    if (toStats.isUnique && !fromStats.isUnique) {
+      return {
+        cardinality: 'N:1',
+        fromIsUnique: false,
+        toIsUnique: true,
+        reason: `${toLabel} tem valores únicos (lado "1"); ${fromLabel} repete valores (lado "N").`,
+      };
+    }
+    if (fromStats.isUnique && toStats.isUnique) {
+      return {
+        cardinality: '1:1',
+        fromIsUnique: true,
+        toIsUnique: true,
+        reason: 'As duas colunas têm valores únicos: relacionamento um-para-um.',
+      };
+    }
+    return {
+      cardinality: 'N:N',
+      fromIsUnique: false,
+      toIsUnique: false,
+      reason: 'Nenhuma das duas colunas tem valores únicos: relacionamento muitos-para-muitos.',
+    };
+  }
+  return { cardinality: 'N:1', fromIsUnique: false, toIsUnique: false, reason: '' };
+}
+
+/** Igual a `checkRelationshipCardinality`, mas a partir da unicidade do
+ * motor. `fromLabel`/`toLabel` já vêm formatados como `Tabela[Coluna]`
+ * para a mensagem de erro. */
+export function checkRelationshipCardinalityFromStats(
+  fromLabel: string,
+  fromStats: UniquenessStats,
+  toLabel: string,
+  toStats: UniquenessStats,
+  cardinality: Relationship['cardinality']
+): RelationshipValidity {
+  if (fromStats.total === 0 || toStats.total === 0) {
+    return { valid: true };
+  }
+  const suggestion = suggestCardinalityFromStats(fromLabel, fromStats, toLabel, toStats);
+
+  const fail = (badLabel: string): RelationshipValidity => ({
+    valid: false,
+    message: `A cardinalidade selecionada não é válida: ${badLabel} tem valores repetidos.`,
+    suggested: suggestion.cardinality,
+  });
+
+  if (cardinality === '1:N' && !fromStats.isUnique) return fail(fromLabel);
+  if (cardinality === 'N:1' && !toStats.isUnique) return fail(toLabel);
+  if (cardinality === '1:1') {
+    if (!fromStats.isUnique) return fail(fromLabel);
+    if (!toStats.isUnique) return fail(toLabel);
+  }
+  return { valid: true };
+}
+
 /** v0.12.1 (fix do bug novo do Luis): qual lado é "1"/dimensão e qual é
  * "N"/fato DE VERDADE, honrando a cardinalidade declarada — espelha
  * `DaxModel::compute_relationship_cardinality_sides` no Rust (`dax/mod.rs`),
@@ -252,6 +344,39 @@ export function describeFilterDirection(
   const { oneTable, manyTable } = effectiveFilterSides(rel);
   const bothWays = rel.crossFilterDirection === 'both' || rel.cardinality === '1:1';
   return bothWays ? `filtra: ${oneTable} ↔ ${manyTable}` : `filtra: ${oneTable} → ${manyTable}`;
+}
+
+/** v0.13 Frente A: dica da lista de relacionamentos quando uma tabela
+ * marcada como calendário acaba no lado "N" (quem é filtrado, não quem
+ * filtra) — ex.: "dCalendario não filtra fAberturas" no caso Rhino do
+ * contrato (`fAberturas[Mês/Ano]` único, `dCalendario[Mês/Ano]` repetido,
+ * então a cardinalidade sugerida é 1:N com fAberturas no lado "1"). Não é
+ * um erro (a cardinalidade pode estar certa para os dados), só um aviso:
+ * normalmente é o calendário que filtra o fato, não o contrário. */
+export function calendarFilterWarning(
+  rel: Pick<Relationship, 'fromTable' | 'toTable' | 'cardinality'>,
+  tables: Table[]
+): string | undefined {
+  const { oneTable, manyTable } = effectiveFilterSides(rel);
+  const manyTableObj = tables.find(t => t.id === manyTable || t.name === manyTable);
+  if (!manyTableObj?.isCalendar) return undefined;
+  const oneTableObj = tables.find(t => t.id === oneTable || t.name === oneTable);
+  return `${manyTableObj.name} não filtra ${oneTableObj?.name ?? oneTable}`;
+}
+
+/** v0.13 Frente A: aviso de cardinalidade inválida para a lista de
+ * relacionamentos (mesma checagem usada no diálogo, `checkRelationshipCardinality`),
+ * resolvendo `fromTable`/`toTable` pelo id ou nome. `undefined` quando não
+ * há tabela suficiente para avaliar (nunca bloqueia nada aqui — é um
+ * aviso de leitura, a aplicação já está salva). */
+export function relationshipValidityWarning(
+  rel: Pick<Relationship, 'fromTable' | 'fromColumn' | 'toTable' | 'toColumn' | 'cardinality'>,
+  tables: Table[]
+): string | undefined {
+  const fromTbl = tables.find(t => t.id === rel.fromTable || t.name === rel.fromTable);
+  const toTbl = tables.find(t => t.id === rel.toTable || t.name === rel.toTable);
+  const result = checkRelationshipCardinality(fromTbl, rel.fromColumn, toTbl, rel.toColumn, rel.cardinality);
+  return result.valid ? undefined : result.message;
 }
 
 export interface RelationshipValidity {

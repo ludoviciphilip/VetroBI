@@ -1,6 +1,6 @@
 use crate::pbi::{
     map_tmsl_datatype, PbiCalculationGroupMeta, PbiCalculationItemMeta, PbiColumnMeta,
-    PbiMeasureMeta, PbiPartitionMeta, PbiRelationshipMeta, PbiRoleMeta,
+    PbiFunctionMeta, PbiMeasureMeta, PbiPartitionMeta, PbiRelationshipMeta, PbiRoleMeta,
     PbiRoleTablePermissionMeta, PbiTableMeta,
 };
 
@@ -512,6 +512,83 @@ pub fn parse_role_tmdl(content: &str) -> Option<PbiRoleMeta> {
         return None;
     }
     Some(PbiRoleMeta { name: role_name, model_permission, table_permissions })
+}
+
+/// v0.13 Frente B: parses `definition/functions.tmdl` (UDF library
+/// round-trip). File naming is a conservative choice: Microsoft's own docs
+/// for the DAX UDF TMDL grammar (`function 'Nome' = (...) => ...`) don't
+/// pin down a required file name, so this mirrors the one-file-per-concern
+/// convention already used for `relationships.tmdl` (see `docs/V013.md`
+/// Frente B report for the write-up).
+///
+/// Grammar, one function per top-level `function` line:
+/// ```text
+/// function 'Nome' = (x: SCALAR VAL, t: TABLE) =>
+///     <body, possibly spanning further indented lines>
+/// ```
+/// (an inline one-line body right after `=>` on the same line is also
+/// accepted). Each entry is handed as raw text to
+/// `dax::udf::parse_udf_definition`, which is the single source of truth
+/// for whether it is actually a valid UDF — this parser only locates the
+/// three raw strings (name/params/body).
+pub fn parse_functions_tmdl(content: &str) -> Vec<PbiFunctionMeta> {
+    let lines: Vec<&str> = content.lines().collect();
+    let mut functions = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("///") {
+            i += 1;
+            continue;
+        }
+        let indent = leading_indent(line);
+        if indent == 0 && trimmed.starts_with("function ") {
+            let f_indent = indent;
+            let after = trimmed.trim_start_matches("function ").trim();
+            let (raw_name, rhs) = split_tmdl_assignment(after);
+            let name = unquote_tmdl_name(raw_name);
+            let rhs = rhs.unwrap_or_default();
+            let (params, inline_body) = match rhs.find("=>") {
+                Some(idx) => (
+                    rhs[..idx].trim().to_string(),
+                    Some(rhs[idx + 2..].trim().to_string()),
+                ),
+                None => (rhs.trim().to_string(), None),
+            };
+
+            let mut body_lines: Vec<String> = Vec::new();
+            if let Some(b) = inline_body {
+                if !b.is_empty() {
+                    body_lines.push(b);
+                }
+            }
+
+            i += 1;
+            while i < lines.len() {
+                let sub = lines[i];
+                let sub_trim = sub.trim();
+                if sub_trim.is_empty() {
+                    i += 1;
+                    continue;
+                }
+                if leading_indent(sub) <= f_indent {
+                    break;
+                }
+                body_lines.push(sub_trim.to_string());
+                i += 1;
+            }
+
+            functions.push(PbiFunctionMeta {
+                name,
+                params,
+                body: body_lines.join("\n").trim().to_string(),
+            });
+            continue;
+        }
+        i += 1;
+    }
+    functions
 }
 
 fn leading_indent(line: &str) -> usize {

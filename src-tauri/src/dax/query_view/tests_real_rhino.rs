@@ -84,7 +84,7 @@ fn load_rhino() -> (DaxModel, DuckDbStore) {
         .collect();
 
     let mut model = DaxModel::new();
-    model.sync_from_payload_with_duckdb(DaxModelSyncPayload { tables, relationships, measures }, freshly);
+    model.sync_from_payload_with_duckdb(DaxModelSyncPayload { functions: vec![], tables, relationships, measures }, freshly);
     (model, db)
 }
 

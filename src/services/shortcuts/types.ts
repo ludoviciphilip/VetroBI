@@ -15,6 +15,7 @@ export type ShortcutCategory =
   | 'navigation'
   | 'view'
   | 'daxquery'
+  | 'palette'
   | 'help';
 
 /**

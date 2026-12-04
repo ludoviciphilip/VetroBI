@@ -53,6 +53,9 @@ export interface MatrixColumnNode {
   value: number | null;
   hasChildren: boolean;
   expanded: boolean;
+  /** v0.13 Rodada 2, Frente F: grupo expandido com subtotal de coluna ligado
+   * para este nível — ver `HierarchicalMatrix`'s `flattenVisibleColumns`. */
+  showSubtotal?: boolean;
   children: MatrixColumnNode[];
 }
 
@@ -148,6 +151,7 @@ export function matrixFromNativeWithColumns(res: NativeVisualQueryResult, rowLev
     value: n.value,
     hasChildren: n.hasChildren,
     expanded: n.expanded,
+    showSubtotal: n.showSubtotal,
     children: (n.children || []).map(c => convCol(c, depth + 1)),
   });
   return { ...base, columnHeader: header.map(n => convCol(n, 0)), seriesNames: [] };

@@ -1,3 +1,4 @@
+pub mod cli;
 pub mod connectors;
 pub mod dax;
 pub mod engine;
@@ -6,6 +7,9 @@ pub mod migrate_legacy;
 pub mod pbi;
 pub mod project_store;
 pub mod updater;
+// v0.13 Rodada 2, Frente D (docs/V013.md §D): exportação de dados de
+// visual (CSV/XLSX), PNG de visual e PDF do relatório.
+pub mod export;
 
 // Coverage-only test modules for v0.10 round 1 (see docs/TEST_COVERAGE.md).
 // These live outside src/dax/**, src/pbi/** and updater.rs (other fronts'
@@ -228,6 +232,17 @@ fn open_pbip_project(
                     // above, so a DEFINE MEASURE referencing this measure in
                     // the DAX Query View can inherit its format.
                     format_string: m.format_string.clone(),
+                })
+                .collect(),
+            // v0.13 Frente B: UDF library, read from `functions.tmdl` by
+            // `pbi::pbip::open_pbip_project` into `summary.functions`.
+            functions: summary
+                .functions
+                .iter()
+                .map(|f| dax::DaxUdfInput {
+                    name: f.name.clone(),
+                    params: f.params.clone(),
+                    body: f.body.clone(),
                 })
                 .collect(),
         };
@@ -720,6 +735,13 @@ pub fn run() {
     let db = DuckDbStore::new_in_memory().expect("Falha ao inicializar DuckDB nativo");
 
     tauri::Builder::default()
+        // Frente C (v0.13): precisa ser o PRIMEIRO plugin registrado (doc do
+        // plugin). Segunda instância manda o arquivo (.pbip/.pbix/.insight)
+        // para esta via o evento `vetrobi://open-file` — ver `get_startup_file`
+        // (fim deste arquivo) e `src/App.tsx`.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            cli::notify_second_instance(app, &argv);
+        }))
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             db,
@@ -779,7 +801,90 @@ pub fn run() {
             project_cache_load,
             project_cache_info,
             project_cache_invalidate,
+            dax::uniqueness::column_uniqueness,
+            validate_udf_definition,
+            cli::startup::get_startup_file,
+            export_visual_csv,
+            export_visual_xlsx,
+            save_binary_file,
+            export_report_pdf,
         ])
         .run(tauri::generate_context!())
         .expect("Erro ao executar VetroBI");
+}
+
+/// v0.13 Frente B: validates a UDF library entry (name + raw params text +
+/// raw body text) against the real Rust parser
+/// (`dax::udf::parse_udf_definition`), WITHOUT touching `AppState` — called
+/// by `UdfLibraryModal.tsx` on save, so the UI can show "aceito pelo
+/// motor" / the exact parse error (recursion itself can only be detected
+/// at call time, not here; the signature/body syntax, parameter grammar
+/// and native-name collision are all caught here).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UdfValidationResult {
+    pub ok: bool,
+    pub error: Option<String>,
+    /// Rebuilt signature text (e.g. `(x: SCALAR VAL, t: TABLE)`), present
+    /// only when `ok`. Used by the UI/autocomplete as the canonical display
+    /// form once the engine has normalized defaults (bare `x` -> `ANYVAL VAL`).
+    pub signature: Option<String>,
+}
+
+#[tauri::command]
+fn validate_udf_definition(name: String, params: String, body: String) -> UdfValidationResult {
+    match dax::udf::parse_udf_definition(&name, &params, &body) {
+        Ok(def) => UdfValidationResult { ok: true, error: None, signature: Some(def.signature()) },
+        Err(e) => UdfValidationResult { ok: false, error: Some(e), signature: None },
+    }
+}
+
+// ---------------------------------------------------------------------
+// v0.13 Rodada 2, Frente D (docs/V013.md §D): exportação de visual
+// (CSV/XLSX dos dados agregados e filtrados, já computados no frontend —
+// ver `export/mod.rs`) e PDF do relatório. Wrappers finos sobre
+// `export::*`, acrescentados aqui no FIM do arquivo (regra da rodada).
+// ---------------------------------------------------------------------
+
+/// CSV dos dados AGREGADOS que o visual mostra (menu "..." -> "Exportar
+/// dados"), respeitando todos os filtros já aplicados pelo frontend na
+/// consulta que gerou `rows`/`columns`.
+#[tauri::command]
+fn export_visual_csv(
+    columns: Vec<export::ExportColumn>,
+    rows: Vec<Vec<JsonValue>>,
+    path: String,
+) -> Result<usize, String> {
+    export::export_visual_csv(&columns, &rows, &PathBuf::from(path))
+}
+
+/// Excel (.xlsx) dos dados AGREGADOS que o visual mostra, com os tipos
+/// certos (número/data/texto) e o formato de número da medida.
+#[tauri::command]
+fn export_visual_xlsx(
+    columns: Vec<export::ExportColumn>,
+    rows: Vec<Vec<JsonValue>>,
+    path: String,
+) -> Result<usize, String> {
+    export::export_visual_xlsx(&columns, &rows, &PathBuf::from(path))
+}
+
+/// Grava bytes arbitrários (PNG de um visual) no caminho escolhido pelo
+/// diálogo nativo de salvar — par binário de `save_text_file`.
+#[tauri::command]
+fn save_binary_file(path: String, bytes: Vec<u8>) -> Result<String, String> {
+    export::save_binary(&PathBuf::from(&path), &bytes)?;
+    Ok(path)
+}
+
+/// PDF multipágina do relatório (uma página do relatório por folha), a
+/// partir de PNGs já renderizados em 2x pelo frontend — ver
+/// `export::export_report_pdf` para a justificativa da abordagem.
+#[tauri::command]
+fn export_report_pdf(
+    pages: Vec<export::PdfPageInput>,
+    path: String,
+    page_size: export::PdfPageSize,
+) -> Result<usize, String> {
+    export::export_report_pdf(&pages, &PathBuf::from(path), page_size)
 }

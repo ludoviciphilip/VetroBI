@@ -90,7 +90,7 @@ fn model() -> DaxModel {
             table_name: "fFato".into(),
             formula: "CALCULATE([ResultadoDRE], dCategorias[Grupo] = \"Receita\")".into(), format_string: None },
     ];
-    m.sync_from_payload(DaxModelSyncPayload {
+    m.sync_from_payload(DaxModelSyncPayload { functions: vec![],
         tables: vec![d_calendario, d_categorias, f_fato],
         relationships: vec![rel_data, rel_cat],
         measures,
@@ -210,7 +210,7 @@ fn model_with_format_strings() -> DaxModel {
             format_string: Some("#,##0.00".to_string()),
         },
     ];
-    m.sync_from_payload(DaxModelSyncPayload {
+    m.sync_from_payload(DaxModelSyncPayload { functions: vec![],
         tables: vec![d_calendario, d_categorias, f_fato],
         relationships: vec![rel_data, rel_cat],
         measures,

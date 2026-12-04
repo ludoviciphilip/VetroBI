@@ -6,6 +6,7 @@ import { createPowerQuerySlice } from './slices/powerQuerySlice';
 import { createUiSlice, PRESET_THEMES } from './slices/uiSlice';
 import { createHistorySlice } from './slices/historySlice';
 import { createProjectSlice } from './slices/projectSlice';
+import { createPaletteSlice } from './slices/paletteSlice';
 import { initSystemThemeListener, applyThemeToDocument } from '../services/themeService';
 
 export type { BiState };
@@ -30,6 +31,7 @@ export const useBiStore = create<BiState>()((...a) => ({
   ...createUiSlice(...a),
   ...createHistorySlice(...a),
   ...createProjectSlice(...a),
+  ...createPaletteSlice(...a),
 }));
 
 if (typeof window !== 'undefined') {

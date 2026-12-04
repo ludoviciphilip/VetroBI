@@ -55,7 +55,7 @@ fn base_model() -> DaxModel {
         cross_filter_direction: "single".into(),
         is_active: true, cardinality: "N:1".into(), };
     let measure = DaxMeasureInput { name: "Total Vendas".into(), table_name: "Vendas".into(), formula: "SUM(Vendas[Valor])".into(), format_string: None };
-    model.sync_from_payload(DaxModelSyncPayload { tables: vec![produto, vendas], relationships: vec![rel], measures: vec![measure] });
+    model.sync_from_payload(DaxModelSyncPayload { functions: vec![], tables: vec![produto, vendas], relationships: vec![rel], measures: vec![measure] });
     model
 }
 
@@ -277,4 +277,71 @@ fn validate_calculated_column_with_row_context() {
     let v = validate_expression(&model, "LEN(Produto[Categoria])", ValidateContext::CalculatedColumn, Some("Produto"));
     assert!(v.ok, "{:?}", v.diagnostics);
     assert_eq!(v.sample_value, Some(json!(9)));
+}
+
+// v0.13 Frente B: query-scoped `DEFINE FUNCTION` (DAX Query View UDF
+// syntax). Values derived by hand, same rule as the rest of this file.
+
+#[test]
+fn define_function_scalar_val() {
+    let model = base_model();
+    // Margem(100, 60) = DIVIDE(100-60, 100) = 40/100 = 0.4, pure arithmetic.
+    let r = run(
+        &model,
+        "DEFINE FUNCTION Margem = (receita: SCALAR VAL, custo: SCALAR VAL) => DIVIDE(receita - custo, receita) \
+         EVALUATE ROW(\"X\", Margem(100, 60))",
+    );
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(r.result_sets[0].rows[0][0], json!(0.4));
+}
+
+#[test]
+fn define_function_val_vs_expr_with_calculate() {
+    let model = base_model();
+    // VAL: [Total Vendas] (135, unrestricted) is resolved to a literal
+    // BEFORE CALCULATE runs inside the body, so the body's own filter has
+    // nothing left to affect: result stays 135.
+    let r_val = run(
+        &model,
+        "DEFINE FUNCTION TotalVAL = (m: SCALAR VAL) => CALCULATE(m, Produto[Categoria] = \"Eletrônicos\") \
+         EVALUATE ROW(\"X\", TotalVAL([Total Vendas]))",
+    );
+    assert!(r_val.error.is_none(), "{:?}", r_val.error);
+    assert_eq!(r_val.result_sets[0].rows[0][0], json!(135));
+
+    // EXPR: `[Total Vendas]` is substituted unevaluated (macro), so the
+    // body's CALCULATE filters the real measure: only Mouse (Eletrônicos,
+    // ProdutoID 3) sales = 100.
+    let r_expr = run(
+        &model,
+        "DEFINE FUNCTION TotalEXPR = (m: SCALAR EXPR) => CALCULATE(m, Produto[Categoria] = \"Eletrônicos\") \
+         EVALUATE ROW(\"X\", TotalEXPR([Total Vendas]))",
+    );
+    assert!(r_expr.error.is_none(), "{:?}", r_expr.error);
+    assert_eq!(r_expr.result_sets[0].rows[0][0], json!(100));
+}
+
+#[test]
+fn define_function_nested_composition_is_not_recursion() {
+    let model = base_model();
+    // Dobro(Dobro(3)) = Dobro(6) = 12, arithmetic.
+    let r = run(
+        &model,
+        "DEFINE FUNCTION Dobro = (x: SCALAR VAL) => x * 2 \
+         FUNCTION Quadruplo = (x: SCALAR VAL) => Dobro(Dobro(x)) \
+         EVALUATE ROW(\"X\", Quadruplo(3))",
+    );
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(r.result_sets[0].rows[0][0], json!(12));
+}
+
+#[test]
+fn define_function_direct_recursion_errors() {
+    let model = base_model();
+    let r = run(
+        &model,
+        "DEFINE FUNCTION Loop = (x: SCALAR VAL) => Loop(x) + 1 \
+         EVALUATE ROW(\"X\", Loop(1))",
+    );
+    assert!(r.error.is_some(), "expected a recursion error, got {:?}", r.result_sets);
 }

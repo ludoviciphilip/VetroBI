@@ -1,5 +1,6 @@
 import { Table, Relationship, Measure } from '../types/bi';
 import { isTauriRuntime, syncModelToRust } from '../bridge/tauriBridge';
+import { UdfManager } from '../lib/model/udfManager';
 
 /** v0.11 Rodada 2 Frente F (bugfix): fallback TMDL-style pattern derived
  * from `Measure.format` (the generic currency/number/percentage/integer
@@ -75,6 +76,14 @@ export async function pushModelToRustAsync(
         // inherit `Faturamento`'s format if it actually reaches Rust.
         formatString: m.formatString || measureFormatToTmdlPattern(m.format),
       })),
+      // v0.13 Frente B: UDF library, read from the global `UdfManager`
+      // store (not a function parameter) so every one of this function's
+      // ~30 call sites gets UDFs on sync without needing to be touched —
+      // `UdfManager` is already the single global source of truth the UI
+      // reads for autocomplete (`intellisense.ts`). A UDF add/edit/delete
+      // in `UdfLibraryModal`/`modelSlice` also calls this function
+      // directly (see `modelSlice.ts`) so a new UDF reaches Rust right away.
+      functions: UdfManager.toSyncPayload(UdfManager.getFunctions()),
     });
     onSynced?.();
   } catch {

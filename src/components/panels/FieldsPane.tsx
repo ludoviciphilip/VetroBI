@@ -25,6 +25,12 @@ import { useTranslation } from '../../i18n';
 import { useUiPrefs } from '../../store/useUiPrefs';
 import { CollapsedPaneStrip, PaneCollapseButton } from './PaneCollapseShell';
 
+// v0.13 Rodada 2 (Frente E): normalizeSearch mudou de dono para
+// `src/lib/search.ts` (reaproveitado pela Paleta de Comandos). Reexportado
+// aqui para não quebrar nenhum import existente (ver fieldsSearch.test.tsx).
+import { normalizeSearch } from '../../lib/search';
+export { normalizeSearch };
+
 export const FieldsPane: React.FC = React.memo(() => {
   const { t } = useTranslation();
   const paneState = useUiPrefs(s => s.panes.fields);
@@ -232,15 +238,24 @@ export const FieldsPane: React.FC = React.memo(() => {
       {/* Tables & Columns List */}
       <div className="flex-1 overflow-y-auto p-1.5 space-y-1">
         {tables.map(table => {
-          const isExpanded = expandedTables[table.id] ?? false;
-          const filteredCols = table.columns.filter(c =>
-            c.name.toLowerCase().includes(searchTerm.toLowerCase())
-          );
-          const tableMeasures = measures.filter(m => m.tableName === table.id || m.tableName === table.name);
+          // Busca como no Power BI: ignora maiúsculas e acentos, procura em
+          // colunas E medidas, e uma tabela cujo NOME bate mostra tudo dela.
+          // Durante a busca, as tabelas com resultado ficam expandidas.
+          const query = normalizeSearch(searchTerm);
+          const searching = query.length > 0;
+          const tableMatches = searching && normalizeSearch(table.name).includes(query);
+          const allTableMeasures = measures.filter(m => m.tableName === table.id || m.tableName === table.name);
+          const filteredCols = !searching || tableMatches
+            ? table.columns
+            : table.columns.filter(c => normalizeSearch(c.name).includes(query));
+          const tableMeasures = !searching || tableMatches
+            ? allTableMeasures
+            : allTableMeasures.filter(m => normalizeSearch(m.name).includes(query) || normalizeSearch(m.displayFolder || '').includes(query));
 
-          if (searchTerm && filteredCols.length === 0 && tableMeasures.length === 0) {
+          if (searching && !tableMatches && filteredCols.length === 0 && tableMeasures.length === 0) {
             return null;
           }
+          const isExpanded = searching ? true : (expandedTables[table.id] ?? false);
 
           const canRefreshTable = Boolean(
             table.sourceConfig?.filePath || table.sourceConfig?.url || sourcePbipPath
@@ -410,7 +425,7 @@ export const FieldsPane: React.FC = React.memo(() => {
                       <>
                         {Object.entries(folderMap).map(([folderName, folderMeasures]) => {
                           const folderKey = `${table.id}_${folderName}`;
-                          const isFolderOpen = expandedFolders[folderKey] ?? true;
+                          const isFolderOpen = searchTerm.trim() ? true : (expandedFolders[folderKey] ?? true);
 
                           return (
                             <div key={folderName} className="rounded mb-1">

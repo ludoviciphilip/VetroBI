@@ -9,7 +9,7 @@ use vetrobi_lib::dax::functions::{civil_to_days, days_to_civil};
 use vetrobi_lib::dax::{
     build_filter_context, DaxCalcGroupInput, DaxCalcItemInput, DaxMeasureInput, DaxModel,
     DaxModelSyncPayload, DaxRelationshipInput, DaxRoleInput, DaxRoleTablePermission,
-    DaxTableInput, DaxValue, NativeFilterInput,
+    DaxTableInput, DaxUdfInput, DaxValue, NativeFilterInput,
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -106,6 +106,16 @@ struct CorpusRole {
     table_permissions: Vec<CorpusRoleTablePermission>,
 }
 
+/// v0.13 Frente B: UDF library entries on a corpus model (raw text, parsed
+/// the same way the real sync payload is — `dax::DaxUdfInput` /
+/// `dax::udf::parse_udf_definition`).
+#[derive(Deserialize)]
+struct CorpusFunction {
+    name: String,
+    params: String,
+    body: String,
+}
+
 #[derive(Deserialize)]
 struct CorpusModel {
     tables: Vec<CorpusTable>,
@@ -118,6 +128,9 @@ struct CorpusModel {
     /// v0.12 Frente A2 (RLS): see `CorpusRole` above.
     #[serde(default)]
     roles: Vec<CorpusRole>,
+    /// v0.13 Frente B: see `CorpusFunction` above.
+    #[serde(default)]
+    functions: Vec<CorpusFunction>,
 }
 
 #[derive(Deserialize)]
@@ -270,7 +283,16 @@ fn build_model(m: &CorpusModel) -> DaxModel {
         })
         .collect();
     let mut model = DaxModel::new();
-    model.sync_from_payload(DaxModelSyncPayload { tables, relationships, measures });
+    model.sync_from_payload(DaxModelSyncPayload {
+        tables,
+        relationships,
+        measures,
+        functions: m
+            .functions
+            .iter()
+            .map(|f| DaxUdfInput { name: f.name.clone(), params: f.params.clone(), body: f.body.clone() })
+            .collect(),
+    });
     // Corpus tables marked `"calculated": true` carry literal hand-derived
     // `rows` (never run through the real DAX calculated-table pipeline, per
     // the corpus rule against deriving expected values from any engine) but

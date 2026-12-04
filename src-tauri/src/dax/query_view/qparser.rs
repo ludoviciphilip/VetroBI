@@ -26,9 +26,162 @@ use crate::dax::lexer::{tokenize, Token, TokenKind};
 use crate::dax::parser::parse_dax;
 use super::qast::{Define, EvaluateStmt, OrderDir, OrderItem, Pos, QError, QueryProgram, TableExprSrc};
 
-pub fn parse_query(text: &str) -> Result<QueryProgram, QError> {
+/// Case-insensitive whole-word match of `word` at char index `i` in
+/// `chars` (identifier-boundary on both sides, so `FUNCTION` doesn't match
+/// inside e.g. `MyFUNCTION`).
+fn match_word(chars: &[char], i: usize, word: &str) -> bool {
+    let wl = word.len();
+    if i + wl > chars.len() {
+        return false;
+    }
+    let slice: String = chars[i..i + wl].iter().collect();
+    if !slice.eq_ignore_ascii_case(word) {
+        return false;
+    }
+    let prev_ok = i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+    let next_ok = i + wl >= chars.len() || !(chars[i + wl].is_alphanumeric() || chars[i + wl] == '_');
+    prev_ok && next_ok
+}
+
+fn skip_ws(chars: &[char], mut j: usize) -> usize {
+    while j < chars.len() && chars[j].is_whitespace() {
+        j += 1;
+    }
+    j
+}
+
+/// v0.13 Frente B: pre-extracts every top-level `FUNCTION Name =
+/// (params) => body` block (DAX Query View query-scoped UDF, see
+/// `qast::Define::Function`) from the raw query text, BEFORE tokenizing
+/// the rest of the query. Needed because the `name: TYPE MODE` parameter
+/// grammar uses a `:`, which `dax::lexer` has no token for (an
+/// "unexpected character" error) — so these blocks can never go through
+/// the normal token-level `parse_define_block` scanner the way
+/// `MEASURE`/`VAR`/`TABLE`/`COLUMN` do.
+///
+/// Returns the original text with every extracted block replaced
+/// in-place by whitespace (newlines kept as `\n`, every other character
+/// as a plain space) — same length, same line/column for everything
+/// that is NOT part of an extracted block — plus the list of extracted
+/// `(name, raw_params, raw_body, char_offset_of_FUNCTION_keyword)` tuples.
+pub(super) fn extract_function_defines(text: &str) -> (String, Vec<(String, String, String, usize)>) {
     let chars: Vec<char> = text.chars().collect();
-    let tokens = tokenize(text).map_err(|e| QError::new(e, Pos { line: 1, col: 1 }))?;
+    let n = chars.len();
+    let mut out: Vec<char> = chars.clone();
+    let mut functions = Vec::new();
+    let mut i = 0usize;
+
+    const BODY_BOUNDARY: [&str; 6] = ["MEASURE", "VAR", "TABLE", "COLUMN", "FUNCTION", "EVALUATE"];
+
+    while i < n {
+        if !match_word(&chars, i, "FUNCTION") {
+            i += 1;
+            continue;
+        }
+        let kw_start = i;
+        let mut j = skip_ws(&chars, i + 8);
+        let name_start = j;
+        while j < n && (chars[j].is_alphanumeric() || chars[j] == '_' || chars[j] == '.') {
+            j += 1;
+        }
+        if j == name_start {
+            i = kw_start + 1;
+            continue;
+        }
+        let name: String = chars[name_start..j].iter().collect();
+        j = skip_ws(&chars, j);
+        if chars.get(j) != Some(&'=') {
+            i = kw_start + 1;
+            continue;
+        }
+        j = skip_ws(&chars, j + 1);
+        if chars.get(j) != Some(&'(') {
+            i = kw_start + 1;
+            continue;
+        }
+        let paren_start = j;
+        let mut depth = 0i32;
+        loop {
+            if j >= n {
+                break;
+            }
+            match chars[j] {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        j += 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        let paren_end = j; // exclusive, just past the matching ')'
+        if paren_end <= paren_start + 1 {
+            i = kw_start + 1;
+            continue;
+        }
+        let params_src: String = chars[paren_start + 1..paren_end - 1].iter().collect();
+        j = skip_ws(&chars, paren_end);
+        if !(chars.get(j) == Some(&'=') && chars.get(j + 1) == Some(&'>')) {
+            i = kw_start + 1;
+            continue;
+        }
+        j += 2;
+        let body_start = j;
+
+        let mut depth2 = 0i32;
+        let mut in_str: Option<char> = None;
+        let mut body_end = n;
+        while j < n {
+            let c = chars[j];
+            if let Some(q) = in_str {
+                if c == q {
+                    in_str = None;
+                }
+                j += 1;
+                continue;
+            }
+            match c {
+                '"' | '\'' => {
+                    in_str = Some(c);
+                    j += 1;
+                    continue;
+                }
+                '(' | '[' | '{' => depth2 += 1,
+                ')' | ']' | '}' => depth2 -= 1,
+                _ => {}
+            }
+            if depth2 <= 0 {
+                let hit = BODY_BOUNDARY.iter().any(|kw| match_word(&chars, j, kw));
+                if hit {
+                    body_end = j;
+                    break;
+                }
+            }
+            j += 1;
+        }
+
+        let body_src: String = chars[body_start..body_end].iter().collect();
+        functions.push((name, params_src, body_src.trim().to_string(), kw_start));
+
+        for item in out.iter_mut().take(body_end).skip(kw_start) {
+            if *item != '\n' {
+                *item = ' ';
+            }
+        }
+        i = body_end;
+    }
+
+    (out.into_iter().collect(), functions)
+}
+
+pub fn parse_query(text: &str) -> Result<QueryProgram, QError> {
+    let (blanked, raw_functions) = extract_function_defines(text);
+    let chars: Vec<char> = text.chars().collect();
+    let tokens = tokenize(&blanked).map_err(|e| QError::new(e, Pos { line: 1, col: 1 }))?;
     let mut i = 0usize;
     let mut prog = QueryProgram::default();
 
@@ -53,6 +206,10 @@ pub fn parse_query(text: &str) -> Result<QueryProgram, QError> {
                 ));
             }
         }
+    }
+
+    for (name, params, body_src, offset) in raw_functions {
+        prog.defines.push(Define::Function { name, params, body_src, pos: pos_of(&chars, offset) });
     }
 
     if prog.evaluates.is_empty() {

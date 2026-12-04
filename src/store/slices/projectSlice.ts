@@ -10,6 +10,7 @@ import { loadRecentProjects, saveRecentProjects } from '../helpers/recentProject
 import { initialVisuals } from '../helpers/sampleVisuals';
 import { defaultPageId } from '../helpers/constants';
 import { pushModelToRustAsync } from '../rustSync';
+import { UdfManager } from '../../lib/model/udfManager';
 import { PRESET_THEMES } from './uiSlice';
 import { BiState, ProjectSlice } from '../types';
 
@@ -47,6 +48,10 @@ export const createProjectSlice: StateCreator<BiState, [], [], ProjectSlice> = (
   setProjectName: (name) => set({ projectName: name }),
   lastSavedAt: null,
   dataVersion: 0,
+  lastSavedDataVersion: 0,
+  hasUnsavedChanges: () => get().dataVersion !== get().lastSavedDataVersion,
+  pendingExternalOpenPath: null,
+  setPendingExternalOpenPath: (path) => set({ pendingExternalOpenPath: path }),
   sourcePbipPath: null,
   isRefreshingData: false,
   refreshStatus: null,
@@ -197,7 +202,7 @@ export const createProjectSlice: StateCreator<BiState, [], [], ProjectSlice> = (
     const state = get().getProjectState();
     const res = await saveProjectToStorage(state);
     if (res.success) {
-      set({ lastSavedAt: `Salvo às ${res.timestamp}` });
+      set(s => ({ lastSavedAt: `Salvo às ${res.timestamp}`, lastSavedDataVersion: s.dataVersion }));
       // Cache colunar nativo (melhor esforço, não bloqueia o save da
       // sessão): grava as tabelas do DuckDB nativo ao lado dos
       // metadados, para a próxima abertura não precisar reler as
@@ -238,6 +243,10 @@ export const createProjectSlice: StateCreator<BiState, [], [], ProjectSlice> = (
     }
 
     const udfs = state.userDefinedFunctions || [];
+    // v0.13 Frente B: keeps the global `UdfManager` store (read by
+    // `pushModelToRustAsync`/autocomplete) in sync with whatever project
+    // just loaded, so its UDFs reach the Rust engine on the next sync.
+    UdfManager.setFunctions(udfs);
 
     const daxQueries = (state.daxQueries && state.daxQueries.length > 0) ? state.daxQueries : get().daxQueries;
 
@@ -264,6 +273,7 @@ export const createProjectSlice: StateCreator<BiState, [], [], ProjectSlice> = (
           }
         : null,
       dataVersion: s.dataVersion + 1,
+      lastSavedDataVersion: s.dataVersion + 1,
       tables: state.tables || [],
       relationships: fixedRelationships,
       measures: state.measures || [],
@@ -299,7 +309,7 @@ export const createProjectSlice: StateCreator<BiState, [], [], ProjectSlice> = (
     }));
     get().recalculateRelativeDateFilters();
     pushModelToRustAsync(state.tables || [], state.relationships || [], state.measures || [], () =>
-      set(s => ({ dataVersion: s.dataVersion + 1 }))
+      set(s => ({ dataVersion: s.dataVersion + 1, lastSavedDataVersion: s.dataVersion + 1 }))
     );
     // DuckDB é em memória: ao reabrir, tabelas maiores que a amostra
     // (5.000 linhas) só existem como prévia. Se houver um cache colunar
@@ -324,6 +334,7 @@ export const createProjectSlice: StateCreator<BiState, [], [], ProjectSlice> = (
               return { ...t, rowsTruncated: false, totalRows: cached.totalRows };
             }),
             dataVersion: s.dataVersion + 1,
+            lastSavedDataVersion: s.dataVersion + 1,
             refreshStatus: {
               type: 'success',
               message: `Dados carregados do cache local (${outcome.totalRows.toLocaleString('pt-BR')} linhas).`,

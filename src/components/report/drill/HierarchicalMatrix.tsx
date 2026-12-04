@@ -65,13 +65,24 @@ function sortSiblings(nodes: MatrixNode[], seriesNames: string[], spec: VisualSo
   return sorted.categories.map(c => byLabel.get(c)!).filter(Boolean);
 }
 
-/** Achata (DFS) as colunas VISÍVEIS (folha ou subtotal recolhido) — mesma ordem usada pelo motor para alinhar `values`. */
-function flattenVisibleColumns(nodes: MatrixColumnNode[], path: unknown[] = []): ColumnLeaf[] {
+/** Achata (DFS) as colunas VISÍVEIS (folha ou subtotal recolhido), e — v0.13 Rodada 2
+ * (Frente F) — a coluna de SUBTOTAL de um grupo expandido, DEPOIS dos filhos, quando
+ * `node.showSubtotal` (ligado pelo motor: subtotal de coluna ligado para aquele nível).
+ * O valor dessa coluna extra já está alinhado em `rows[].values`/`columnTotals` pelo
+ * motor (mesma ordem desta função) — nunca somado aqui, para contagem distinta e média
+ * saírem certas (ver `matrix_columns.rs`). */
+function flattenVisibleColumns(nodes: MatrixColumnNode[], subtotalLabel: (n: MatrixColumnNode) => string, path: unknown[] = []): ColumnLeaf[] {
   const out: ColumnLeaf[] = [];
   for (const n of nodes) {
     const p = [...path, n.key];
-    if (n.expanded) out.push(...flattenVisibleColumns(n.children, p));
-    else out.push({ node: n, path: p });
+    if (n.expanded) {
+      out.push(...flattenVisibleColumns(n.children, subtotalLabel, p));
+      if (n.showSubtotal) {
+        out.push({ node: { ...n, label: subtotalLabel(n), hasChildren: false, expanded: false, children: [] }, path: p });
+      }
+    } else {
+      out.push({ node: n, path: p });
+    }
   }
   return out;
 }
@@ -86,16 +97,39 @@ interface HeaderCell {
 
 function countVisibleLeaves(node: MatrixColumnNode): number {
   if (!node.expanded || node.children.length === 0) return 1;
-  return node.children.reduce((s, c) => s + countVisibleLeaves(c), 0) || 1;
+  const childCount = node.children.reduce((s, c) => s + countVisibleLeaves(c), 0);
+  // v0.13 Rodada 2 (Frente F): +1 pela coluna de subtotal do grupo, quando ligada.
+  return (childCount + (node.showSubtotal ? 1 : 0)) || 1;
 }
 
 /** Monta, por profundidade, as células de cabeçalho (com colSpan/rowSpan) — mesma técnica de célula mesclada do Power BI Desktop. */
-function buildHeaderRows(nodes: MatrixColumnNode[], depth: number, maxDepth: number, path: unknown[], rows: HeaderCell[][]): void {
+function buildHeaderRows(
+  nodes: MatrixColumnNode[],
+  depth: number,
+  maxDepth: number,
+  path: unknown[],
+  rows: HeaderCell[][],
+  subtotalLabel: (n: MatrixColumnNode) => string
+): void {
   rows[depth] = rows[depth] || [];
   for (const n of nodes) {
     const p = [...path, n.key];
     rows[depth].push({ node: n, path: p, colSpan: countVisibleLeaves(n), rowSpan: n.expanded ? 1 : maxDepth - depth });
-    if (n.expanded) buildHeaderRows(n.children, depth + 1, maxDepth, p, rows);
+    if (n.expanded) {
+      buildHeaderRows(n.children, depth + 1, maxDepth, p, rows, subtotalLabel);
+      // v0.13 Rodada 2 (Frente F): cabeçalho "Total <grupo>" ao lado dos
+      // filhos, na linha seguinte (mesma posição vertical de uma folha),
+      // com rowSpan até o fundo — igual a um nível recolhido.
+      if (n.showSubtotal) {
+        rows[depth + 1] = rows[depth + 1] || [];
+        rows[depth + 1].push({
+          node: { ...n, label: subtotalLabel(n), hasChildren: false, expanded: false, children: [] },
+          path: p,
+          colSpan: 1,
+          rowSpan: maxDepth - (depth + 1),
+        });
+      }
+    }
   }
 }
 
@@ -147,14 +181,22 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
   const useCurr = isCurrencyField(primaryY);
   const hasLegend = Boolean(dc.legendField) && !hasPivotColumns;
   const formats = activeFormats(visual);
+  // v0.13 Rodada 2 (Frente F): rótulo "Total <grupo>" da coluna de subtotal —
+  // mesmo prefixo configurável do subtotal de linha (`matrixFormat.subtotalLabel`,
+  // padrão "Total"), igual ao Power BI Desktop.
+  const totalColLabelEarly = dc.matrixFormat?.subtotalLabel?.trim() || mt.total;
+  const subtotalColumnLabel = (n: MatrixColumnNode) => `${totalColLabelEarly} ${localizeNodeLabel(n)}`;
 
-  const columnLeaves = useMemo<ColumnLeaf[]>(() => (hasPivotColumns ? flattenVisibleColumns(data!.columnHeader!) : []), [hasPivotColumns, data]);
+  const columnLeaves = useMemo<ColumnLeaf[]>(
+    () => (hasPivotColumns ? flattenVisibleColumns(data!.columnHeader!, subtotalColumnLabel) : []),
+    [hasPivotColumns, data, totalColLabelEarly, mt.blank]
+  );
   const headerRows = useMemo<HeaderCell[][]>(() => {
     if (!hasPivotColumns) return [];
     const rows: HeaderCell[][] = [];
-    buildHeaderRows(data!.columnHeader!, 0, columnLevels.length, [], rows);
+    buildHeaderRows(data!.columnHeader!, 0, columnLevels.length, [], rows, subtotalColumnLabel);
     return rows;
-  }, [hasPivotColumns, data, columnLevels.length]);
+  }, [hasPivotColumns, data, columnLevels.length, totalColLabelEarly, mt.blank]);
   // Colunas efetivamente iteradas no corpo/rodapé: folhas/subtotais recolhidos (modo N
   // níveis) ou as séries/legenda de hoje (modo antigo, sem mudança de comportamento).
   const columns: { label: string; idx: number; path: unknown[] }[] = hasPivotColumns
@@ -265,7 +307,7 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
   // de cada COLUNA). Nenhum dos dois muda valor de folha nem de subtotal.
   const rowTotalsOn = mf?.rowTotals !== false;
   const columnTotalsOn = mf?.columnTotals !== false;
-  const totalColLabel = mf?.subtotalLabel?.trim() || mt.total;
+  const totalColLabel = totalColLabelEarly;
   const showTotalCol = rowTotalsOn && (hasPivotColumns ? true : seriesNames.length > 1);
   // Com legenda (ou N níveis nas colunas) o total da linha vem do motor (medida sem o
   // filtro da coluna). Sem legenda e com várias medidas, mantém o comportamento antigo.

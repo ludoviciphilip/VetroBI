@@ -28,6 +28,7 @@ import { withTimeout, REFRESH_ALL_CEILING_MS } from '../helpers/async';
 import { rewriteTableRefsInDax } from '../helpers/daxRefs';
 import { mergeRefreshedColumns, nativePayloadToColumns, inferColumnsFromJsonRows } from '../helpers/tableData';
 import { pushModelToRustAsync } from '../rustSync';
+import { UdfManager } from '../../lib/model/udfManager';
 import { BiState, ModelSlice } from '../types';
 
 const initialWhatIf: WhatIfParameter[] = [
@@ -968,18 +969,26 @@ export const createModelSlice: StateCreator<BiState, [], [], ModelSlice> = (set,
   ],
   setUserDefinedFunctions: (udfs) => {
     set({ userDefinedFunctions: udfs });
+    UdfManager.setFunctions(udfs);
+    pushModelToRustAsync(get().tables, get().relationships, get().measures);
   },
   addUserDefinedFunction: (udf) => {
     const updated = [...get().userDefinedFunctions.filter(u => u.name.toLowerCase() !== udf.name.toLowerCase()), udf];
     set({ userDefinedFunctions: updated });
+    UdfManager.setFunctions(updated);
+    pushModelToRustAsync(get().tables, get().relationships, get().measures);
   },
   updateUserDefinedFunction: (id, partial) => {
     const updated = get().userDefinedFunctions.map(u => (u.id === id ? { ...u, ...partial } : u));
     set({ userDefinedFunctions: updated });
+    UdfManager.setFunctions(updated);
+    pushModelToRustAsync(get().tables, get().relationships, get().measures);
   },
   deleteUserDefinedFunction: (id) => {
     const updated = get().userDefinedFunctions.filter(u => u.id !== id);
     set({ userDefinedFunctions: updated });
+    UdfManager.setFunctions(updated);
+    pushModelToRustAsync(get().tables, get().relationships, get().measures);
   },
   };
 };

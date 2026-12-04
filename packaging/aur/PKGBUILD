@@ -5,7 +5,7 @@
 # é antigo e deixa o canvas visivelmente mais lento em distros atuais.
 # Atualize pkgver/sha256sums com scripts/update-aur-pkgbuild.sh <versão>.
 pkgname=vetrobi-bin
-pkgver=0.11.1
+pkgver=0.12.1
 pkgrel=1
 pkgdesc="Open-source Power BI alternative: native BI desktop app that opens .pbip/.pbix, with a Rust DAX engine, Power Query editor and DuckDB"
 arch=('x86_64')
@@ -16,10 +16,16 @@ provides=('vetrobi')
 conflicts=('vetrobi' 'prismbi' 'prismbi-bin')
 replaces=('prismbi-bin')
 options=('!strip' '!debug')
+# v0.13 Frente C: o .desktop com MimeType= e o MIME XML do VetroBI já vêm
+# dentro do .deb (gerados pelo tauri-bundler a partir de
+# `tauri.conf.json`'s `bundle.fileAssociations`/`packaging/linux/**`),
+# mas o pacman (ao contrário do dpkg) não roda update-desktop-database/
+# update-mime-database por trigger — o .install faz isso.
+install=vetrobi-bin.install
 _deb="VetroBI_${pkgver}_amd64.deb"
 source=("${_deb}::${url}/releases/download/v${pkgver}/${_deb}"
         "LICENSE.md::https://raw.githubusercontent.com/ludoviciphilip/VetroBI/v${pkgver}/LICENSE.md")
-sha256sums=('2e1370b90eb5ca1564f00eea0c05b5c85e2f7cc9c858e366aa4b4656b4733390'
+sha256sums=('64c215be1b14fa05d86e82e6837afd6fad500576c6d5730210f833bf44b5547e'
             '82c96d8e5199361f90098229b3374d96666c3edb17fcc74e9a6e81859dd428ef')
 noextract=("${_deb}")
 

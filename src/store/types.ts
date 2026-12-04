@@ -349,6 +349,19 @@ export interface ProjectSlice {
   projectId?: string;
   lastSavedAt: string | null;
   dataVersion: number;
+  /** v0.13 Frente C: `dataVersion` no último save/carregamento bem-sucedido
+   * — comparar com `dataVersion` dá "há alterações não salvas?" sem
+   * precisar de um flag `isDirty` espalhado por toda ação de edição (ver
+   * `hasUnsavedChanges`). */
+  lastSavedDataVersion: number;
+  hasUnsavedChanges: () => boolean;
+  /** v0.13 Frente C: caminho de um .pbip/.pbix/.insight pedido fora da UI
+   * (duplo clique, 2a instância do app via single-instance, ou
+   * `get_startup_file`) — `App.tsx` abre `PowerBiImportModal` com este
+   * `initialPath` quando não for `null`, perguntando antes se houver
+   * alterações não salvas (nunca descarta em silêncio). */
+  pendingExternalOpenPath: string | null;
+  setPendingExternalOpenPath: (path: string | null) => void;
   sourcePbipPath: string | null;
   isRefreshingData: boolean;
   refreshStatus: { type: 'success' | 'warning' | 'error'; message: string; timestamp: string } | null;
@@ -381,7 +394,29 @@ export interface ProjectSlice {
   loadStateFromProject: (state: ProjectState) => void;
 }
 
+/**
+ * v0.13 Rodada 2 (Frente E): estado da Paleta de Comandos (Ctrl+K /
+ * Ctrl+Shift+P) — ver `src/store/slices/paletteSlice.ts` e
+ * `src/lib/commandPalette.ts`.
+ */
+export interface PaletteSlice {
+  commandPaletteOpen: boolean;
+  setCommandPaletteOpen: (open: boolean) => void;
+  /** Ids de `CommandItem.id` executados recentemente (persistido em localStorage), mais recente primeiro. */
+  recentCommandIds: string[];
+  addRecentCommandId: (id: string) => void;
+  /** Id de tabela pedido pela paleta para abrir na Visão de Dados — `DataView.tsx` consome e limpa. */
+  pendingDataViewTableId: string | null;
+  setPendingDataViewTableId: (id: string | null) => void;
+  /** Id de tabela (consulta Power Query) pedido pela paleta — `PowerQueryView.tsx` consome e limpa. */
+  pendingQueryEditorTableId: string | null;
+  setPendingQueryEditorTableId: (id: string | null) => void;
+  /** Id de visual pedido pela paleta para selecionar e rolar até ele — `ReportView.tsx` consome e limpa. */
+  pendingScrollToVisualId: string | null;
+  setPendingScrollToVisualId: (id: string | null) => void;
+}
+
 /** Estado completo da store, composto pelos slices em `src/store/slices/**`.
  * `useBiStore` (src/store/useBiStore.ts) continua expondo este MESMO tipo —
  * a divisão em slices é só de organização interna (v0.12 Rodada 3, Frente E). */
-export type BiState = ModelSlice & ReportSlice & PowerQuerySlice & UiSlice & HistorySlice & ProjectSlice;
+export type BiState = ModelSlice & ReportSlice & PowerQuerySlice & UiSlice & HistorySlice & ProjectSlice & PaletteSlice;

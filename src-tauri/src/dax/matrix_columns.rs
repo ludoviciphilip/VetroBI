@@ -72,6 +72,13 @@ pub struct NativeMatrixColumnNode {
     pub has_children: bool,
     pub expanded: bool,
     pub value: Option<f64>,
+    /// v0.13 Rodada 2, Frente F: `true` quando este grupo está expandido E o
+    /// subtotal de coluna deste nível está ligado (`column_subtotal_on`) —
+    /// o front-end desenha uma coluna extra "Total <grupo>" depois dos
+    /// filhos, alinhada com o valor extra que `build_tree`/`flatten_values`
+    /// já colocam em `rows[].values`/`columnTotals` (ver `leaves_out`).
+    #[serde(default)]
+    pub show_subtotal: bool,
     pub children: Vec<NativeMatrixColumnNode>,
 }
 
@@ -92,6 +99,15 @@ fn is_column_expanded(req: &NativeVisualQueryRequest, path: &[JsonValue]) -> boo
         return true;
     }
     path.len().saturating_sub(1) < req.matrix_column_expand_depth
+}
+
+/// v0.13 Rodada 2, Frente F: subtotal de coluna ligado para este NÍVEL —
+/// combina o liga/desliga geral (`matrixFormat.columnSubtotalsEnabled`) com
+/// o liga/desliga por nível (`matrixFormat.columnSubtotals[depth]`, padrão
+/// ligado quando o nível não tem entrada no vetor), mesmo princípio de
+/// `rowSubtotalsOn` no front-end (`HierarchicalMatrix.tsx`).
+fn column_subtotal_on(req: &NativeVisualQueryRequest, depth: usize) -> bool {
+    req.matrix_column_subtotals_enabled && req.matrix_column_subtotals.get(depth).copied().unwrap_or(true)
 }
 
 /// Constrói a árvore de colunas a partir do contexto base, achatando (DFS) as
@@ -126,8 +142,18 @@ fn build_tree(
         };
         let has_children = depth + 1 < levels.len();
         let expanded = has_children && is_column_expanded(req, path);
+        let show_subtotal = expanded && column_subtotal_on(req, depth);
         let children = if expanded {
-            build_tree(model, req, &vctx, agg, primary_field, depth + 1, path, steps, leaves_out)
+            let kids = build_tree(model, req, &vctx, agg, primary_field, depth + 1, path, steps, leaves_out);
+            // v0.13 Rodada 2, Frente F: subtotal de coluna DEPOIS dos filhos
+            // (como no Power BI Desktop) — reusa os mesmos `steps` (chave
+            // deste grupo, sem o nível filho) já usados para `value` acima,
+            // então a interseção linha×grupo sai do motor, nunca da soma dos
+            // filhos no front-end (correto para DISTINCTCOUNT/AVERAGE).
+            if show_subtotal {
+                leaves_out.push(ColumnLeafPath { steps: steps.clone() });
+            }
+            kids
         } else {
             leaves_out.push(ColumnLeafPath { steps: steps.clone() });
             Vec::new()
@@ -140,6 +166,7 @@ fn build_tree(
             has_children,
             expanded,
             value,
+            show_subtotal,
             children,
         });
     }
@@ -212,6 +239,12 @@ fn flatten_values(nodes: &[NativeMatrixColumnNode], out: &mut Vec<Option<f64>>) 
     for n in nodes {
         if n.expanded {
             flatten_values(&n.children, out);
+            // v0.13 Rodada 2, Frente F: mesma ordem (filhos, depois o
+            // subtotal do grupo) usada por `build_tree` para `leaves_out` —
+            // `n.value` já é o subtotal do grupo (avaliado no motor).
+            if n.show_subtotal {
+                out.push(n.value);
+            }
         } else {
             out.push(n.value);
         }
@@ -329,7 +362,7 @@ mod tests {
             m
         };
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![DaxTableInput { calculation_group: None, 
                 name: "fVendas".into(),
                 columns: vec!["Categoria".into(), "Regiao".into(), "Cliente".into(), "Valor".into()],
@@ -439,7 +472,7 @@ mod tests {
             m
         };
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![DaxTableInput { calculation_group: None, 
                 name: "fVendas".into(),
                 columns: vec!["Categoria".into(), "Regiao".into(), "Cidade".into(), "Cliente".into(), "Valor".into()],
@@ -471,6 +504,113 @@ mod tests {
         assert!(sul.children.is_empty());
     }
 
+    /// v0.13 Rodada 2 (Frente F): modelo com overlap de clientes entre as
+    /// DUAS cidades do grupo Norte (c1 está em Belem E em Manaus, para A) —
+    /// prova que o subtotal de coluna "Total Norte" é DISTINCTCOUNT do
+    /// motor (1), nunca a soma ingênua dos filhos (1+1=2).
+    fn column_subtotal_model() -> DaxModel {
+        let row = |cat: &str, reg: &str, cid: &str, cli: &str, val: f64| {
+            let mut m = serde_json::Map::new();
+            m.insert("Categoria".into(), serde_json::json!(cat));
+            m.insert("Regiao".into(), serde_json::json!(reg));
+            m.insert("Cidade".into(), serde_json::json!(cid));
+            m.insert("Cliente".into(), serde_json::json!(cli));
+            m.insert("Valor".into(), serde_json::json!(val));
+            m
+        };
+        let mut model = DaxModel::new();
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
+            tables: vec![DaxTableInput { calculation_group: None,
+                name: "fVendas".into(),
+                columns: vec!["Categoria".into(), "Regiao".into(), "Cidade".into(), "Cliente".into(), "Valor".into()],
+                rows: vec![
+                    row("A", "Norte", "Belem", "c1", 1.0),
+                    row("A", "Norte", "Manaus", "c1", 2.0),
+                    row("A", "Sul", "POA", "c2", 3.0),
+                    row("B", "Norte", "Belem", "c3", 4.0),
+                ],
+                ..Default::default()
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        });
+        model
+    }
+
+    fn column_subtotal_req() -> NativeVisualQueryRequest {
+        let mut r = req("Cliente", "DISTINCTCOUNT");
+        r.matrix_columns = vec![
+            NativeGroupLevel { field: "Regiao".into(), date_part: None },
+            NativeGroupLevel { field: "Cidade".into(), date_part: None },
+        ];
+        r.matrix_column_expanded = vec![vec![serde_json::json!("Norte")]];
+        // v0.13 Rodada 2 (Frente F): `..Default::default()` zera bool (false),
+        // diferente do `#[serde(default = "default_true")]` que a requisição
+        // real (JSON do front-end) usa — explicita aqui o padrão de produção.
+        r.matrix_column_subtotals_enabled = true;
+        r
+    }
+
+    /// Item 1 do contrato (Frente F): coluna de subtotal ao lado dos filhos
+    /// expandidos, valor vindo do motor (interseção linha×grupo), nunca da
+    /// soma dos filhos no front-end — crítico para DISTINCTCOUNT/AVERAGE.
+    #[test]
+    fn expanded_column_group_gets_a_subtotal_column_from_the_engine_not_summed() {
+        let model = column_subtotal_model();
+        let res = execute_visual_query(&model, &column_subtotal_req()).unwrap();
+        let mx = res.matrix.unwrap();
+        let header = mx.column_header.clone().unwrap();
+        let norte = header.iter().find(|n| n.label == "Norte").unwrap();
+        assert!(norte.expanded);
+        // Subtotal ligado por padrão (sem `matrix_column_subtotals`/master desligados).
+        assert!(norte.show_subtotal, "Norte expandido deveria mostrar subtotal por padrão");
+        let sul = header.iter().find(|n| n.label == "Sul").unwrap();
+        assert!(!sul.expanded && !sul.show_subtotal, "Sul não expandido não tem subtotal próprio");
+
+        // Ordem das colunas visíveis: Belem, Manaus (filhos de Norte), subtotal de
+        // Norte, Sul (folha, nível 0 recolhido) — 4 colunas, não 3.
+        let row_a = mx.rows.iter().find(|r| r.label == "A").unwrap();
+        assert_eq!(row_a.values.len(), 4);
+        assert_eq!(row_a.values[0], Some(1.0)); // A×Belem: {c1}
+        assert_eq!(row_a.values[1], Some(1.0)); // A×Manaus: {c1}
+        // Subtotal "Total Norte" (A): DISTINCTCOUNT({c1}) = 1, NUNCA 1+1=2
+        // (a soma ingênua dos filhos) — c1 está nas duas cidades.
+        assert_eq!(row_a.values[2], Some(1.0));
+        assert_eq!(row_a.values[3], Some(1.0)); // A×Sul (folha): {c2}
+    }
+
+    /// Item 1 do contrato: liga/desliga POR NÍVEL (`matrixFormat.columnSubtotals[depth]`).
+    #[test]
+    fn column_subtotal_disabled_for_level_removes_the_extra_column() {
+        let model = column_subtotal_model();
+        let mut r = column_subtotal_req();
+        r.matrix_column_subtotals = vec![false]; // nível 0 (Regiao) desligado
+        let res = execute_visual_query(&model, &r).unwrap();
+        let mx = res.matrix.unwrap();
+        let header = mx.column_header.clone().unwrap();
+        let norte = header.iter().find(|n| n.label == "Norte").unwrap();
+        assert!(norte.expanded && !norte.show_subtotal);
+        // Só 3 colunas agora: Belem, Manaus, Sul — sem o subtotal "Total Norte".
+        let row_a = mx.rows.iter().find(|r| r.label == "A").unwrap();
+        assert_eq!(row_a.values.len(), 3);
+        assert_eq!(row_a.values, vec![Some(1.0), Some(1.0), Some(1.0)]);
+    }
+
+    /// Item 1 do contrato: liga/desliga GERAL (`matrixFormat.columnSubtotalsEnabled`)
+    /// vence mesmo sem nenhuma entrada por nível.
+    #[test]
+    fn column_subtotal_master_switch_off_removes_subtotal_regardless_of_level_array() {
+        let model = column_subtotal_model();
+        let mut r = column_subtotal_req();
+        r.matrix_column_subtotals_enabled = false;
+        let res = execute_visual_query(&model, &r).unwrap();
+        let mx = res.matrix.unwrap();
+        let header = mx.column_header.unwrap();
+        assert!(header.iter().all(|n| !n.show_subtotal));
+        let row_a = mx.rows.iter().find(|r| r.label == "A").unwrap();
+        assert_eq!(row_a.values.len(), 3);
+    }
+
     /// v0.12 (membro em branco): DUAS dimensões (`dCategoria` nas linhas,
     /// `dRegiao` nas colunas), NENHUMA com linha literalmente em branco —
     /// só órfãos do fato de cada lado (e um órfão dos dois lados ao mesmo
@@ -496,7 +636,7 @@ mod tests {
             m
         };
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput {
                     name: "dCategoria".into(),
@@ -624,7 +764,7 @@ mod tests {
             m
         };
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput {
                     name: "dCategoria".into(),

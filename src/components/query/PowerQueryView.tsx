@@ -73,6 +73,17 @@ export const PowerQueryView: React.FC = () => {
   } = useBiStore();
 
   const [selectedTableId, setSelectedTableId] = useState<string>(tables[0]?.id || '');
+
+  // v0.13 Rodada 2 (Frente E): a Paleta de Comandos pede uma tabela/consulta
+  // via `pendingQueryEditorTableId` (ver src/lib/commandPalette.ts).
+  const pendingQueryEditorTableId = useBiStore(s => s.pendingQueryEditorTableId);
+  const setPendingQueryEditorTableId = useBiStore(s => s.setPendingQueryEditorTableId);
+  useEffect(() => {
+    if (!pendingQueryEditorTableId) return;
+    setSelectedTableId(pendingQueryEditorTableId);
+    setPendingQueryEditorTableId(null);
+  }, [pendingQueryEditorTableId, setPendingQueryEditorTableId]);
+
   const [activeColumn, setActiveColumn] = useState<string>('');
   const [openMenu, setOpenMenu] = useState<{ type: 'filter' | 'context'; column: string } | null>(null);
   const [dialog, setDialog] = useState<DialogKind>(null);

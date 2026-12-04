@@ -597,6 +597,11 @@ export type ActiveView = 'report' | 'data' | 'model' | 'query' | 'metabase' | 'd
 export interface UserDefinedFunction {
   id: string;
   name: string;
+  /** Raw per-parameter DAX UDF text, e.g. `"x: SCALAR VAL"`, `"t: TABLE"`,
+   * or a bare name (`"receita"`, legacy form = `ANYVAL VAL`). Joined with
+   * `, ` and sent to the Rust engine (`dax::udf::parse_param_list`) as the
+   * single source of truth for what is actually accepted — see
+   * `docs/V013.md` Frente B. */
   parameters: string[];
   body: string;
   description?: string;
@@ -604,6 +609,17 @@ export interface UserDefinedFunction {
   returnType?: string;
   createdAt?: string;
   updatedAt?: string;
+  /** v0.13 Frente B: last `validate_udf_definition` (Rust) result for this
+   * UDF, set by `UdfLibraryModal` on save. `undefined` = never checked
+   * against the engine (e.g. just imported from JSON). */
+  engineAccepted?: boolean;
+  /** Parse error returned by the Rust engine when `engineAccepted` is
+   * `false` (bad signature grammar, body syntax error, or name colliding
+   * with a native DAX function). */
+  engineError?: string;
+  /** Rust-normalized signature text (e.g. `(x: SCALAR VAL, t: TABLE)`),
+   * present once `engineAccepted` is `true`. */
+  engineSignature?: string;
 }
 
 export interface DaxQueryExecutionStage {

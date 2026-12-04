@@ -41,6 +41,10 @@ use std::time::Instant;
 /// v0.10 Frente G: um nível de agrupamento (eixo de drill ou linha de matriz).
 /// `date_part` ("year" | "quarter" | "month" | "day") agrupa uma coluna de
 /// data pela parte (hierarquia automática de datas).
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeGroupLevel {
@@ -110,6 +114,16 @@ pub struct NativeVisualQueryRequest {
     /// Caminhos de coluna recolhidos individualmente (−).
     #[serde(default)]
     pub matrix_column_collapsed: Vec<Vec<JsonValue>>,
+    /// v0.13 Rodada 2, Frente F: subtotal de coluna ligado/desligado por
+    /// NÍVEL de `matrix_columns` (índice = profundidade), paridade com
+    /// `matrixFormat.columnSubtotals` (v0.12). Nível sem entrada (índice
+    /// fora do vetor) é tratado como ligado — ver `column_subtotal_on`.
+    #[serde(default)]
+    pub matrix_column_subtotals: Vec<bool>,
+    /// Liga/desliga GERAL dos subtotais de coluna (`matrixFormat.columnSubtotalsEnabled`);
+    /// combina com `matrix_column_subtotals` (os dois precisam estar ligados).
+    #[serde(default = "default_true")]
+    pub matrix_column_subtotals_enabled: bool,
     /// v0.11 Rodada 2, Frente E: Cálculos Visuais avaliados no Rust sobre a
     /// grade (`categories`/`series`) já computada por este request — ver
     /// `dax::visual_calcs::formula`. Fica fora de `supportsNativeRustQuery`
@@ -568,7 +582,7 @@ pub(crate) fn sample_model() -> DaxModel {
         m.insert("Valor".into(), serde_json::json!(val));
         m
     };
-    model.sync_from_payload(DaxModelSyncPayload {
+    model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
         tables: vec![DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None,
             name: "fVendas".into(),
             columns: vec!["Categoria".into(), "Valor".into()],

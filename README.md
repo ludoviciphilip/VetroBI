@@ -8,7 +8,7 @@
 
 🇺🇸 **English** • 🇧🇷 [Ler em Português](./README.pt-BR.md)
 
-[![Version](https://img.shields.io/badge/version-0.12.1-f59e0b?style=flat-square)](./package.json)
+[![Version](https://img.shields.io/badge/version-0.13.0-f59e0b?style=flat-square)](./package.json)
 [![CI](https://github.com/ludoviciphilip/VetroBI/actions/workflows/ci.yml/badge.svg)](https://github.com/ludoviciphilip/VetroBI/actions/workflows/ci.yml)
 [![Release](https://github.com/ludoviciphilip/VetroBI/actions/workflows/release.yml/badge.svg)](https://github.com/ludoviciphilip/VetroBI/actions/workflows/release.yml)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
@@ -63,7 +63,8 @@ Powered by **Tauri v2 + Rust + DuckDB** on the backend and **React + TypeScript 
 - **Real Data Refresh & Table Management:** **Refresh Data** reloads linked files/sources without losing visuals, measures, or relationships — including mapping differently named Excel sheets (e.g., sheet `Fato` → table `fLançamentos`), replacing table data from another workbook, and full table renaming.
 - **Visual Power Query (`v0.9.0`):** a Power BI-style editor (Queries pane, Home/Transform/Add Column/View tabs, ~80 operations, editable Applied Steps, per-step formula bar, Advanced Editor, column quality/distribution/profile). Every query re-runs on DuckDB from the raw source (40 step types, non-destructive), and **M is genuinely parsed and generated** (round-trip on `.pbip` import and export), with automatic Windows → Linux path resolution.
 - **Full-size model (`v0.9.0`):** the Rust engine reads tables straight from DuckDB (1M rows in ~0.13 s); the 5,000-row preview is only used by grids.
-- **Measured DAX conformance: 440/440 (100%) in the native Rust engine** on an [independently verified corpus](./docs/DAX_CONFORMANCE.md) of 440 cases (expected values computed by Python oracles or hand-derived, run on every CI build). **Native Rust engine (the only engine — see [Compatibility Matrix](./docs/COMPATIBILITY.md)):** `CALCULATE`, `SWITCH`, `RANKX`, `TREATAS`, `CONTAINSROW`, `GENERATESERIES`, `COALESCE`, `CONVERT`, `IS*` family, bit-shifts, math/trigonometry, text (`FORMAT`, `MID`, `FIND`, `SEARCH`, `SUBSTITUTE`, `CONTAINSSTRING`), statistics & iterators (`MEDIAN`, `PERCENTILE.*`, `STDEV.*`, `VAR.*`, `CONCATENATEX`), relationships (`VALUES`, `DISTINCT`, `TOPN`, `LOOKUPVALUE`, `USERELATIONSHIP`, `CROSSFILTER`), financial functions (`PMT`, `PV`, `FV`, `NPER`, `NPV`, `IPMT`, `PPMT`, `SLN`, `SYD`, `DB`, `DDB`, `EFFECT`, `NOMINAL`, `RATE`), `PATH*`, full Time Intelligence (`TOTALYTD`, `TOTALQTD`, `TOTALMTD`, `PARALLELPERIOD`, `DATESBETWEEN`, `DATESINPERIOD`, `FIRSTNONBLANK`/`LASTNONBLANK`, `OPENINGBALANCE*`/`CLOSINGBALANCE*`), calculation groups (`SELECTEDMEASURE`), row-level security (role-based "view as") and field parameters (`NAMEOF`).
+- **Measured DAX conformance: 446/446 (100%) in the native Rust engine** on an [independently verified corpus](./docs/DAX_CONFORMANCE.md) of 446 cases (expected values computed by Python oracles or hand-derived, run on every CI build). **Native Rust engine (the only engine — see [Compatibility Matrix](./docs/COMPATIBILITY.md)):** `CALCULATE`, `SWITCH`, `RANKX`, `TREATAS`, `CONTAINSROW`, `GENERATESERIES`, `COALESCE`, `CONVERT`, `IS*` family, bit-shifts, math/trigonometry, text (`FORMAT`, `MID`, `FIND`, `SEARCH`, `SUBSTITUTE`, `CONTAINSSTRING`), statistics & iterators (`MEDIAN`, `PERCENTILE.*`, `STDEV.*`, `VAR.*`, `CONCATENATEX`), relationships (`VALUES`, `DISTINCT`, `TOPN`, `LOOKUPVALUE`, `USERELATIONSHIP`, `CROSSFILTER`), financial functions (`PMT`, `PV`, `FV`, `NPER`, `NPV`, `IPMT`, `PPMT`, `SLN`, `SYD`, `DB`, `DDB`, `EFFECT`, `NOMINAL`, `RATE`), `PATH*`, full Time Intelligence (`TOTALYTD`, `TOTALQTD`, `TOTALMTD`, `PARALLELPERIOD`, `DATESBETWEEN`, `DATESINPERIOD`, `FIRSTNONBLANK`/`LASTNONBLANK`, `OPENINGBALANCE*`/`CLOSINGBALANCE*`), user-defined functions (`DEFINE FUNCTION`, v0.13), calculation groups (`SELECTEDMEASURE`), row-level security (role-based "view as") and field parameters (`NAMEOF`).
+- **Desktop productivity (`v0.13.0`):** Power BI-style relationship editor (diagram with cardinality ends and real filter direction, drag a column onto another to relate, side-by-side preview, suggestions shown with their reason and applied only on confirmation), command palette (`Ctrl+K`), export of any visual's data to CSV/Excel with the current filters, PNG per visual and multi-page PDF of the report, and matrix column subtotals next to expanded children.
 - **Interactive Analysis:** bidirectional cross-filtering on click, N-level expandable Matrix hierarchies (rows and columns), cross-page Drill-Through, Visual Calculations, and live telemetry in the Performance Analyzer.
 
 ### 🗄️ Native Database Connectors (`v0.8.0`)
@@ -158,6 +159,22 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 pnpm tauri dev
 **AppImage and system WebKitGTK:** the AppImage automatically uses the system `webkit2gtk-4.1` when it is compatible (much smoother canvas than the older bundled one). Force the bundled engine with `VETROBI_USE_BUNDLED_WEBKIT=1 ./VetroBI.AppImage`. On Arch, prefer the AUR package `vetrobi-bin`, which always uses the system WebKitGTK.
 
 ---
+
+## 🖱️ File Associations & Headless CLI (v0.13)
+
+Double-clicking a `.pbip`, `.pbix` or `.insight` file opens it in VetroBI (desktop packages register the file association; `vetrobi <file>` also works from a terminal). If VetroBI is already running, the file is sent to that window instead of opening a second one, and you're asked before discarding unsaved changes.
+
+The same binary also runs **headless** subcommands — no window, no `DISPLAY`/`WAYLAND_DISPLAY` needed:
+
+```bash
+vetrobi refresh "Project.pbip"
+vetrobi export "Project.pbip" --table Sales --format csv -o sales.csv
+vetrobi query "Project.pbip" --dax "EVALUATE SUMMARIZECOLUMNS(dCalendar[Year], \"Sales\", [Total Sales])"
+vetrobi --version
+vetrobi --help
+```
+
+See [`docs/CLI.md`](docs/CLI.md) for every subcommand, flags and exit codes.
 
 ## Known Gaps
 

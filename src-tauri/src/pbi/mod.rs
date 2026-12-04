@@ -99,6 +99,18 @@ pub struct PbiRoleMeta {
     pub table_permissions: Vec<PbiRoleTablePermissionMeta>,
 }
 
+/// v0.13 Frente B: one `function 'Nome' = (...) => ...` entry from
+/// `definition/functions.tmdl` (see `tmdl::parse_functions_tmdl` for the
+/// grammar and the file-naming note). `params`/`body` are raw text, parsed
+/// by `dax::udf::parse_udf_definition` — this struct is pure transport.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PbiFunctionMeta {
+    pub name: String,
+    pub params: String,
+    pub body: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PbiRelationshipMeta {
@@ -296,6 +308,9 @@ pub struct PbiProjectSummary {
     /// v0.12 Frente A2: parsed `definition/roles/*.tmdl` (RLS roles).
     #[serde(default)]
     pub roles: Vec<PbiRoleMeta>,
+    /// v0.13 Frente B: parsed `definition/functions.tmdl` (UDF library).
+    #[serde(default)]
+    pub functions: Vec<PbiFunctionMeta>,
 }
 
 /// Decodes UTF-8 or UTF-16LE/BE (with or without BOM, common in .pbix Report/Layout).

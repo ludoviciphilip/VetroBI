@@ -8,7 +8,7 @@
 
 🇺🇸 [Read in English](./README.md) • 🇧🇷 **Português (Brasil)**
 
-[![Versão](https://img.shields.io/badge/vers%C3%A3o-0.12.1-f59e0b?style=flat-square)](./package.json)
+[![Versão](https://img.shields.io/badge/vers%C3%A3o-0.13.0-f59e0b?style=flat-square)](./package.json)
 [![CI](https://github.com/ludoviciphilip/VetroBI/actions/workflows/ci.yml/badge.svg)](https://github.com/ludoviciphilip/VetroBI/actions/workflows/ci.yml)
 [![Release](https://github.com/ludoviciphilip/VetroBI/actions/workflows/release.yml/badge.svg)](https://github.com/ludoviciphilip/VetroBI/actions/workflows/release.yml)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
@@ -63,7 +63,8 @@ Construído com **Tauri v2 + Rust + DuckDB** no backend e **React + TypeScript +
 - **Atualização Real & Gestão de Tabelas:** botão **Atualizar Dados** que recarrega arquivos/fontes vinculados sem perder visuais, medidas ou relacionamentos — incluindo mapeamento de abas com nomes diferentes (ex.: aba `Fato` → `fLançamentos`), substituição de dados por outra planilha e renomeação completa de tabelas.
 - **Power Query visual (`v0.9.0`):** editor no estilo do Power BI (Consultas, abas Página Inicial/Transformar/Adicionar Coluna/Exibir, ~80 operações, Etapas Aplicadas editáveis, barra de fórmulas por etapa, Editor Avançado, qualidade/distribuição/perfil de colunas). Cada consulta é reexecutada no DuckDB a partir da fonte bruta (40 tipos de etapa, não destrutivo), e o **M é lido e gerado de verdade** (round-trip na importação e exportação de `.pbip`), com resolução automática de caminhos Windows → Linux.
 - **Modelo com todas as linhas (`v0.9.0`):** o motor Rust lê as tabelas direto do DuckDB (1 milhão de linhas em ~0,13 s); a prévia de 5.000 linhas fica só para as grades.
-- **Conformidade DAX medida: 440/440 (100%) no motor Rust nativo,** num [corpus verificado de forma independente](./docs/DAX_CONFORMANCE.md) de 440 casos (valores esperados calculados por oráculos em Python ou derivados à mão, executado em todo build do CI). **Motor Rust nativo (o único motor — ver [Matriz de Compatibilidade](./docs/COMPATIBILITY.md)):** `CALCULATE`, `SWITCH`, `RANKX`, `TREATAS`, `CONTAINSROW`, `GENERATESERIES`, `COALESCE`, `CONVERT`, família `IS*`, bit-shifts, matemática/trigonometria, texto (`FORMAT`, `MID`, `FIND`, `SEARCH`, `SUBSTITUTE`, `CONTAINSSTRING`), estatísticas/iteradores (`MEDIAN`, `PERCENTILE.*`, `STDEV.*`, `VAR.*`, `CONCATENATEX`), relacionamentos (`VALUES`, `DISTINCT`, `TOPN`, `LOOKUPVALUE`, `USERELATIONSHIP`, `CROSSFILTER`), financeiro (`PMT`, `PV`, `FV`, `NPER`, `NPV`, `IPMT`, `PPMT`, `SLN`, `SYD`, `DB`, `DDB`, `EFFECT`, `NOMINAL`, `RATE`), `PATH*`, Time Intelligence completo (`TOTALYTD`, `TOTALQTD`, `TOTALMTD`, `PARALLELPERIOD`, `DATESBETWEEN`, `DATESINPERIOD`, `FIRSTNONBLANK`/`LASTNONBLANK`, `OPENINGBALANCE*`/`CLOSINGBALANCE*`), grupos de cálculo (`SELECTEDMEASURE`), segurança em nível de linha (papéis, "visualizar como") e parâmetros de campo (`NAMEOF`).
+- **Conformidade DAX medida: 446/446 (100%) no motor Rust nativo,** num [corpus verificado de forma independente](./docs/DAX_CONFORMANCE.md) de 446 casos (valores esperados calculados por oráculos em Python ou derivados à mão, executado em todo build do CI). **Motor Rust nativo (o único motor — ver [Matriz de Compatibilidade](./docs/COMPATIBILITY.md)):** `CALCULATE`, `SWITCH`, `RANKX`, `TREATAS`, `CONTAINSROW`, `GENERATESERIES`, `COALESCE`, `CONVERT`, família `IS*`, bit-shifts, matemática/trigonometria, texto (`FORMAT`, `MID`, `FIND`, `SEARCH`, `SUBSTITUTE`, `CONTAINSSTRING`), estatísticas/iteradores (`MEDIAN`, `PERCENTILE.*`, `STDEV.*`, `VAR.*`, `CONCATENATEX`), relacionamentos (`VALUES`, `DISTINCT`, `TOPN`, `LOOKUPVALUE`, `USERELATIONSHIP`, `CROSSFILTER`), financeiro (`PMT`, `PV`, `FV`, `NPER`, `NPV`, `IPMT`, `PPMT`, `SLN`, `SYD`, `DB`, `DDB`, `EFFECT`, `NOMINAL`, `RATE`), `PATH*`, Time Intelligence completo (`TOTALYTD`, `TOTALQTD`, `TOTALMTD`, `PARALLELPERIOD`, `DATESBETWEEN`, `DATESINPERIOD`, `FIRSTNONBLANK`/`LASTNONBLANK`, `OPENINGBALANCE*`/`CLOSINGBALANCE*`), funções definidas pelo usuário (`DEFINE FUNCTION`, v0.13), grupos de cálculo (`SELECTEDMEASURE`), segurança em nível de linha (papéis, "visualizar como") e parâmetros de campo (`NAMEOF`).
+- **Produtividade no desktop (`v0.13.0`):** editor de relacionamentos no padrão do Power BI (diagrama com as pontas de cardinalidade e o sentido real do filtro, arrastar uma coluna até outra para relacionar, prévia lado a lado, sugestões com o motivo aplicadas só com confirmação), paleta de comandos (`Ctrl+K`), exportação dos dados de qualquer visual para CSV/Excel com os filtros atuais, PNG por visual e PDF multipágina do relatório, e subtotal de coluna na matriz ao lado dos filhos expandidos.
 - **Análise Interativa:** Cross-filtering bidirecional ao clicar em qualquer visual, Matriz com hierarquia expansível em **N níveis** (linhas e colunas), Drill-Through entre páginas, Cálculos Visuais e telemetria real no Performance Analyzer.
 
 ### 🗄️ Conectores Nativos de Banco de Dados (`v0.8.0`)
@@ -158,6 +159,22 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 pnpm tauri dev
 **AppImage e WebKitGTK do sistema:** o AppImage usa automaticamente o `webkit2gtk-4.1` do sistema quando ele é compatível (canvas bem mais fluido que o embutido, mais antigo). Para forçar o embutido: `VETROBI_USE_BUNDLED_WEBKIT=1 ./VetroBI.AppImage`. No Arch, prefira o pacote AUR `vetrobi-bin`, que sempre usa o WebKitGTK do sistema.
 
 ---
+
+## 🖱️ Associação de Arquivos & CLI Headless (v0.13)
+
+Duplo clique em um arquivo `.pbip`, `.pbix` ou `.insight` abre o projeto no VetroBI (os pacotes de instalação já registram a associação; `vetrobi <arquivo>` também funciona de um terminal). Se o VetroBI já estiver aberto, o arquivo vai para essa janela em vez de abrir uma segunda, e o app pergunta antes de descartar alterações não salvas.
+
+O mesmo binário também roda subcomandos **headless** — sem janela, sem precisar de `DISPLAY`/`WAYLAND_DISPLAY`:
+
+```bash
+vetrobi refresh "Projeto.pbip"
+vetrobi export "Projeto.pbip" --table Vendas --format csv -o vendas.csv
+vetrobi query "Projeto.pbip" --dax "EVALUATE SUMMARIZECOLUMNS(dCalendario[Ano], \"Vendas\", [Total de Vendas])"
+vetrobi --version
+vetrobi --help
+```
+
+Veja [`docs/CLI.md`](docs/CLI.md) para todos os subcomandos, flags e códigos de saída.
 
 ## Lacunas Conhecidas
 
