@@ -91,8 +91,25 @@ Exit code `0`, print to stdout, no project needed.
 
 ## PDF export
 
-Not in this round — PDF report export is Rodada 2 (Frente D), per
-`docs/V013.md`. `vetrobi export --pdf` is reserved for when that lands.
+`vetrobi export --pdf` is **not available in the CLI**, by design, even
+though Rodada 2 (Frente D) landed the GUI's PDF export
+(`export_report_pdf`, Rust, via `printpdf`). The PDF is built from PNGs
+**rendered by the real report page** (the ECharts instances and the
+actual DOM of `#vetrobi-report-canvas`, captured with `getDataURL`/
+`html-to-image`) — that rendering only exists once a window with a real
+WebKitGTK webview has drawn the page, with the live Zustand store,
+filters, theme and DuckDB-backed queries all wired up. There is no
+headless/offscreen WebKitGTK render path in this stack (unlike
+Chromium's `--headless`, which `wkhtmltopdf`/Puppeteer-style tools rely
+on): spinning up a second embedded webview just for CLI PDF export would
+mean re-implementing the whole report pipeline (store, filters, the
+Rust↔JS bridge) outside Tauri, which is out of scope and fragile. The
+CSV/XLSX/Parquet table export above has no such requirement (it reads
+straight from DuckDB), which is why only `--pdf` is excluded.
+
+If this changes (e.g. a future headless Tauri render mode), `export
+--pdf` should call the same `export::export_report_pdf` Rust function the
+GUI uses — only the PNG rendering step would need a non-GUI source.
 
 ## Testing
 
@@ -205,9 +222,27 @@ Código de saída `0`, imprime no stdout, não precisa de projeto.
 
 ### Exportação em PDF
 
-Não entra nesta rodada — exportação de relatório em PDF é da Rodada 2
-(Frente D), conforme `docs/V013.md`. `vetrobi export --pdf` está
-reservado para quando isso chegar.
+`vetrobi export --pdf` **não está disponível na CLI**, de propósito,
+mesmo com a Rodada 2 (Frente D) tendo entregado a exportação de PDF na
+GUI (`export_report_pdf`, Rust, via `printpdf`). O PDF é montado a
+partir de PNGs **renderizados pela página real do relatório** (as
+instâncias do ECharts e o DOM real de `#vetrobi-report-canvas`,
+capturados com `getDataURL`/`html-to-image`) — essa renderização só
+existe depois que uma janela com webview WebKitGTK real desenhou a
+página, com a store Zustand viva, filtros, tema e as consultas via
+DuckDB já resolvidas. Não existe um caminho de render headless/sem
+janela no WebKitGTK nesta pilha (diferente do `--headless` do Chromium,
+que ferramentas como `wkhtmltopdf`/Puppeteer usam): abrir uma segunda
+webview embutida só para a CLI significaria reimplementar todo o
+pipeline do relatório (store, filtros, ponte Rust↔JS) fora do Tauri, o
+que está fora do escopo e é frágil. A exportação de tabela em CSV/XLSX/
+Parquet acima não tem essa exigência (lê direto do DuckDB), por isso só
+o `--pdf` fica de fora.
+
+Se isso mudar (por exemplo, um modo de render headless do Tauri no
+futuro), `export --pdf` deveria chamar a mesma função Rust
+`export::export_report_pdf` que a GUI usa — só a etapa de renderizar o
+PNG precisaria de uma fonte sem GUI.
 
 ### Testes
 
