@@ -139,11 +139,11 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
 
 ---
 
-## `v0.13.0` — Produtividade no Desktop & CLI
+## `v0.13.0` — Produtividade no Desktop & CLI (Concluído)
 
 > **Prioridade 1, a partir do uso real:** a tela de relacionamentos é bem mais confusa que a do Power BI, e o que ela faz automaticamente às vezes atrapalha mais do que ajuda. Regra da nova tela: **nada muda em silêncio**. O app pode sugerir, mas quem decide é o usuário.
 
-- [ ] **Editor de relacionamentos no padrão do Power BI:**
+- [x] **Editor de relacionamentos no padrão do Power BI:**
   - **Diálogo de criar e editar:** as duas tabelas lado a lado, com prévia das primeiras linhas e a coluna escolhida por clique; cardinalidade (N:1, 1:1, 1:N, N:N), direção do filtro cruzado (Única ou Ambas) e a opção "Tornar este relacionamento ativo".
   - **Cardinalidade validada contra os dados:** uma escolha que os dados contradizem (o lado "1" com valores repetidos) é recusada com uma explicação, em vez de o motor inverter sem avisar. A sugestão automática aparece como sugestão, com o motivo ("valores únicos em X").
   - **Diagrama com linhas entre as tabelas:** "1" e "*" nas pontas, uma seta no **sentido real do filtro** (dupla quando for Ambas) e linha tracejada para o inativo. Arrastar uma coluna até outra cria o relacionamento, e um duplo clique na linha abre a edição.
@@ -151,16 +151,19 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
   - **"Auto Detectar Relações"** mostra uma prévia do que vai criar, com cardinalidade e direção, e só aplica o que o usuário confirmar.
   - **Ativar ou desativar** pede confirmação e mostra qual relacionamento vai ficar inativo no lugar.
   - O que entra já na `v0.12.1`: validação da cardinalidade, aviso de relacionamento inválido, sentido do filtro na lista, 1:1 filtrando nos dois sentidos e a correção do Atualizar infinito depois de editar um relacionamento.
-- [ ] **Associação de arquivos:** abrir `.pbip`, `.pbix` e `.insight` com duplo clique (Linux e Windows).
-- [ ] **Paleta de comandos (`Ctrl+K`)** para páginas, medidas, tabelas, visuais e ações; **múltiplas janelas**.
-- [ ] **Exportação:** PDF multipágina em alta resolução, PNG por visual, CSV/Excel dos dados (filtrados) de qualquer visual.
-- [ ] **CLI headless:** `vetrobi refresh` e `vetrobi export` para automação via cron/servidor.
-- [ ] **Matriz:** coluna de subtotal ao lado dos filhos expandidos nos níveis de coluna.
-- [ ] **UDFs (funções DAX definidas pelo usuário, `DEFINE FUNCTION`) no motor Rust:** hoje a biblioteca de UDFs só cria, importa e exporta a definição — chamar uma UDF dentro de uma medida dá erro.
+- [x] **Associação de arquivos:** abrir `.pbip`, `.pbix` e `.insight` com duplo clique (Linux e Windows).
+- [x] **Paleta de comandos (`Ctrl+K`)** para páginas, medidas, tabelas, visuais e ações. **Múltiplas janelas** foi para a `v0.14.0`: o estado do motor Rust é global no processo e precisa ser separado por janela antes (plano em `docs/V013.md`).
+- [x] **Exportação:** PDF multipágina em alta resolução, PNG por visual, CSV/Excel dos dados (filtrados) de qualquer visual. O PDF exige a interface (a CLI não renderiza páginas sem janela).
+- [x] **CLI headless:** `vetrobi refresh`, `vetrobi export` (CSV/XLSX de tabela) e `vetrobi query` para automação via cron/servidor.
+- [x] **Matriz:** coluna de subtotal ao lado dos filhos expandidos nos níveis de coluna.
+- [x] **Qualidade:** busca do `VisualCard` extraída para `useVisualData` (1.317 → 986 linhas) e `dax/mod.rs` dividido em módulos (2.294 → 753).
+- [x] **UDFs (funções DAX definidas pelo usuário, `DEFINE FUNCTION`) no motor Rust:** chamadas em medidas, colunas e na DAX Query View, parâmetros `VAL`/`EXPR`, recursão recusada com erro claro, leitura e gravação de `functions.tmdl`.
 
 ---
 
 ## `v0.14.0` — Escala 2
+- [ ] **Múltiplas janelas** com o estado do motor (modelo DAX e DuckDB) separado por janela, para abrir dois projetos ao mesmo tempo. Plano em `docs/V013.md`.
+- [ ] **Exportar dados da matriz com todos os níveis** (hoje sai como tabela plana).
 - [ ] **Pushdown** também em matriz, múltiplos eixos, partes de data (Ano/Trimestre/Mês) e medidas compostas, sempre com teste diferencial contra o motor DAX.
 - [ ] **Caminho rápido do motor** para modelos estrela com vários relacionamentos (hoje só um).
 - [ ] **Carga em lotes Arrow** com memória limitada (a carga Arrow inteira gastou +38% de pico de RAM) e orçamento de memória para 10M+ linhas no motor DAX (hoje ~1,6 GB).
