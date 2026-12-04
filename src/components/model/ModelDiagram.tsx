@@ -13,7 +13,7 @@
  * (`onEditRelationship`).
  */
 import React, { useState } from 'react';
-import { Calendar, Database, Key } from 'lucide-react';
+import { Calendar, Database, GripVertical, Key, Link2 } from 'lucide-react';
 import { Relationship, Table } from '../../types/bi';
 import { classifyTableRole, effectiveFilterSides } from '../../lib/relationshipRules';
 import { cardConnectorPoints, defaultTablePosition, diagramCanvasSize, midpoint, DEFAULT_CARD_WIDTH, DEFAULT_CARD_HEIGHT } from '../../lib/model/diagramLayout';
@@ -71,22 +71,63 @@ export const ModelDiagram: React.FC<ModelDiagramProps> = ({ tables, relationship
     window.addEventListener('mouseup', onUp);
   };
 
-  const handleColumnDragStart = (tableId: string, column: string) => {
-    setDragColumnSource({ tableId, column });
+  // Arrastar coluna -> coluna com eventos de ponteiro, e não com o
+  // drag-and-drop do HTML5: no Tauri (Linux e Windows) o webview intercepta
+  // o drop do HTML5 para o drop de arquivos (`dragDropEnabled`), então o
+  // `onDrop` nunca disparava e a coluna "arrastava" mas não conectava.
+  const [dropTarget, setDropTarget] = useState<{ tableId: string; column: string | null } | null>(null);
+  const [ghost, setGhost] = useState<{ x: number; y: number } | null>(null);
+
+  const targetFromPoint = (ev: PointerEvent): { tableId: string; column: string | null } | null => {
+    const hit = (typeof document.elementFromPoint === 'function'
+      ? document.elementFromPoint(ev.clientX, ev.clientY)
+      : (ev.target as Element | null)) as HTMLElement | null;
+    const colEl = hit?.closest?.('[data-column-row]') as HTMLElement | null;
+    if (colEl?.dataset.tableId) return { tableId: colEl.dataset.tableId, column: colEl.dataset.columnName ?? null };
+    const cardEl = hit?.closest?.('[data-table-card]') as HTMLElement | null;
+    if (cardEl) return { tableId: cardEl.getAttribute('data-table-card') || '', column: null };
+    return null;
   };
-  const handleColumnDrop = (tableId: string, column: string) => {
-    if (dragColumnSource && dragColumnSource.tableId !== tableId) {
-      onCreateFromDrag(dragColumnSource.tableId, dragColumnSource.column, tableId, column);
-    }
-    setDragColumnSource(null);
-  };
-  const handleCardDrop = (tableId: string) => {
-    if (dragColumnSource && dragColumnSource.tableId !== tableId) {
-      const targetTable = tables.find(t => t.id === tableId);
-      const targetColumn = targetTable?.columns[0]?.name;
-      if (targetColumn) onCreateFromDrag(dragColumnSource.tableId, dragColumnSource.column, tableId, targetColumn);
-    }
-    setDragColumnSource(null);
+
+  const handleColumnPointerDown = (e: React.PointerEvent, tableId: string, column: string) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const start = { x: e.clientX, y: e.clientY };
+    let dragging = false;
+    let current: { tableId: string; column: string | null } | null = null;
+
+    const onMove = (ev: PointerEvent) => {
+      if (!dragging) {
+        if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 4) return; // clique, não arrasto
+        dragging = true;
+        setDragColumnSource({ tableId, column });
+      }
+      setGhost({ x: ev.clientX, y: ev.clientY });
+      const t = targetFromPoint(ev);
+      current = t && t.tableId !== tableId ? t : null;
+      setDropTarget(current);
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (dragging) {
+        const t = targetFromPoint(ev) ?? current;
+        if (t && t.tableId && t.tableId !== tableId) {
+          const targetTable = tables.find(tb => tb.id === t.tableId);
+          // Soltou no cartão (fora de uma coluna): usa a coluna de mesmo nome, se houver.
+          const targetColumn = t.column
+            ?? targetTable?.columns.find(c => c.name.toLowerCase() === column.toLowerCase())?.name
+            ?? targetTable?.columns[0]?.name;
+          if (targetColumn) onCreateFromDrag(tableId, column, t.tableId, targetColumn);
+        }
+      }
+      setDragColumnSource(null);
+      setDropTarget(null);
+      setGhost(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
   };
 
   return (
@@ -168,11 +209,11 @@ export const ModelDiagram: React.FC<ModelDiagramProps> = ({ tables, relationship
               data-testid={`model-diagram-table-${table.id}`}
               className={`absolute w-60 bg-white dark:bg-slate-900 rounded-xl shadow-md border select-none ${
                 roleBadge === 'FATO' ? 'border-amber-400 ring-2 ring-amber-400/30' : 'border-slate-300 dark:border-slate-800'
-              } ${dragTableId === table.id ? 'opacity-80 shadow-2xl z-10' : ''}`}
+              } ${dragTableId === table.id ? 'opacity-80 shadow-2xl z-10' : ''} ${
+                dropTarget?.tableId === table.id ? 'ring-2 ring-emerald-500/60' : ''
+              }`}
               style={{ left: pos.x, top: pos.y }}
               onMouseDown={e => handleCardMouseDown(e, table)}
-              onDragOver={e => e.preventDefault()}
-              onDrop={() => handleCardDrop(table.id)}
             >
               <div className={`p-2 flex items-center justify-between text-xs font-bold border-b cursor-grab ${roleBadge === 'FATO' ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 dark:bg-slate-950 text-white border-slate-700'}`}>
                 <div className="flex items-center gap-1.5 truncate">
@@ -185,26 +226,36 @@ export const ModelDiagram: React.FC<ModelDiagramProps> = ({ tables, relationship
                 {table.columns.map(col => {
                   const isKey = col.name.startsWith('ID_') || col.name.toLowerCase() === 'data' || col.dataType === 'date';
                   const isConnected = relatedRels.some(r => r.fromColumn === col.name || r.toColumn === col.name);
+                  const isDragSource = dragColumnSource?.tableId === table.id && dragColumnSource.column === col.name;
+                  const isDropTarget = dropTarget?.tableId === table.id && dropTarget.column === col.name;
                   return (
                     <div
                       key={col.id || col.name}
                       data-column-row
-                      draggable
-                      onDragStart={() => handleColumnDragStart(table.id, col.name)}
-                      onDragOver={e => e.preventDefault()}
-                      onDrop={() => handleColumnDrop(table.id, col.name)}
+                      data-table-id={table.id}
+                      data-column-name={col.name}
+                      onPointerDown={e => handleColumnPointerDown(e, table.id, col.name)}
                       data-testid={`model-diagram-column-${table.id}-${col.name}`}
-                      title="Arraste até outra coluna (ou solte no cartão) para criar um relacionamento"
-                      className={`flex items-center justify-between px-1.5 py-1 rounded cursor-grab ${
-                        isConnected
-                          ? 'bg-amber-50/90 dark:bg-amber-950/40 font-semibold text-amber-900 dark:text-amber-400'
-                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      data-drop-target={isDropTarget ? 'true' : undefined}
+                      title="Arraste até uma coluna de outra tabela para criar um relacionamento"
+                      className={`group/col flex items-center justify-between px-1.5 py-1 rounded transition-colors ${
+                        dragColumnSource ? 'cursor-grabbing' : 'cursor-grab'
+                      } ${
+                        isDragSource
+                          ? 'bg-blue-100 dark:bg-blue-900/50 ring-2 ring-blue-500 text-blue-900 dark:text-blue-200 font-semibold'
+                          : isDropTarget
+                            ? 'bg-emerald-100 dark:bg-emerald-900/50 ring-2 ring-emerald-500 text-emerald-900 dark:text-emerald-200 font-semibold'
+                            : isConnected
+                              ? 'bg-amber-50/90 dark:bg-amber-950/40 font-semibold text-amber-900 dark:text-amber-400 hover:ring-1 hover:ring-blue-400'
+                              : 'text-slate-600 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-slate-800 hover:ring-1 hover:ring-blue-400'
                       }`}
                     >
                       <div className="flex items-center gap-1 truncate">
+                        <GripVertical className="w-3 h-3 shrink-0 text-slate-400 opacity-0 group-hover/col:opacity-100 transition-opacity" />
                         {isKey ? <Key className="w-3 h-3 text-amber-500 shrink-0" /> : null}
                         <span className="truncate">{col.name}</span>
                       </div>
+                      {isDropTarget && <Link2 className="w-3 h-3 text-emerald-600 shrink-0" />}
                     </div>
                   );
                 })}
@@ -217,6 +268,19 @@ export const ModelDiagram: React.FC<ModelDiagramProps> = ({ tables, relationship
           );
         })}
       </div>
+      {ghost && dragColumnSource && (
+        <div
+          data-testid="model-diagram-drag-ghost"
+          className={`fixed pointer-events-none z-50 px-2 py-1 rounded-md text-[11px] font-semibold shadow-lg ${
+            dropTarget ? 'bg-emerald-600 text-white' : 'bg-blue-600 text-white'
+          }`}
+          style={{ left: ghost.x + 12, top: ghost.y + 12 }}
+        >
+          {dropTarget
+            ? `${dragColumnSource.column} → ${tables.find(t => t.id === dropTarget.tableId)?.name ?? dropTarget.tableId}[${dropTarget.column ?? '…'}]`
+            : `${dragColumnSource.column}: solte numa coluna de outra tabela`}
+        </div>
+      )}
     </div>
   );
 };

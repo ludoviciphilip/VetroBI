@@ -52,8 +52,10 @@ describe('ModelView (v0.13 — orquestração dos componentes do editor de relac
     render(<ModelView />);
     const source = screen.getByTestId('model-diagram-column-fAberturas-Mês/Ano');
     const target = screen.getByTestId('model-diagram-column-dCalendario-Mês/Ano');
-    fireEvent.dragStart(source);
-    fireEvent.drop(target);
+    // Eventos de ponteiro: o drop do HTML5 é interceptado pelo webview do Tauri.
+    fireEvent.pointerDown(source, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(target, { clientX: 200, clientY: 200 });
+    fireEvent.pointerUp(target, { clientX: 200, clientY: 200 });
     const dialog = screen.getByTestId('relationship-dialog');
     expect(dialog).toBeTruthy();
     expect((screen.getByTestId('relationship-dialog-from-table') as HTMLSelectElement).value).toBe('fAberturas');
