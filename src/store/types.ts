@@ -394,7 +394,29 @@ export interface ProjectSlice {
   loadStateFromProject: (state: ProjectState) => void;
 }
 
+/**
+ * v0.13 Rodada 2 (Frente E): estado da Paleta de Comandos (Ctrl+K /
+ * Ctrl+Shift+P) — ver `src/store/slices/paletteSlice.ts` e
+ * `src/lib/commandPalette.ts`.
+ */
+export interface PaletteSlice {
+  commandPaletteOpen: boolean;
+  setCommandPaletteOpen: (open: boolean) => void;
+  /** Ids de `CommandItem.id` executados recentemente (persistido em localStorage), mais recente primeiro. */
+  recentCommandIds: string[];
+  addRecentCommandId: (id: string) => void;
+  /** Id de tabela pedido pela paleta para abrir na Visão de Dados — `DataView.tsx` consome e limpa. */
+  pendingDataViewTableId: string | null;
+  setPendingDataViewTableId: (id: string | null) => void;
+  /** Id de tabela (consulta Power Query) pedido pela paleta — `PowerQueryView.tsx` consome e limpa. */
+  pendingQueryEditorTableId: string | null;
+  setPendingQueryEditorTableId: (id: string | null) => void;
+  /** Id de visual pedido pela paleta para selecionar e rolar até ele — `ReportView.tsx` consome e limpa. */
+  pendingScrollToVisualId: string | null;
+  setPendingScrollToVisualId: (id: string | null) => void;
+}
+
 /** Estado completo da store, composto pelos slices em `src/store/slices/**`.
  * `useBiStore` (src/store/useBiStore.ts) continua expondo este MESMO tipo —
  * a divisão em slices é só de organização interna (v0.12 Rodada 3, Frente E). */
-export type BiState = ModelSlice & ReportSlice & PowerQuerySlice & UiSlice & HistorySlice & ProjectSlice;
+export type BiState = ModelSlice & ReportSlice & PowerQuerySlice & UiSlice & HistorySlice & ProjectSlice & PaletteSlice;

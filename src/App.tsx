@@ -36,6 +36,7 @@ import { ErrorBoundary } from './components/shared/ErrorBoundary';
 import { ShortcutToast } from './components/shared/ShortcutToast';
 import { KeyboardShortcutsModal } from './components/modals/KeyboardShortcutsModal';
 import { PowerBiImportModal } from './components/modals/PowerBiImportModal';
+import { CommandPalette } from './components/palette/CommandPalette';
 import { useGlobalShortcuts } from './services/shortcuts/useGlobalShortcuts';
 import { isTauriRuntime, checkForUpdatesNative, getStartupFile, listenOpenFile } from './bridge/tauriBridge';
 import { APP_VERSION } from './version';
@@ -157,6 +158,7 @@ export default function App() {
         <UpdateModal />
         <KeyboardShortcutsModal />
         <ShortcutToast />
+        <CommandPalette />
         <PowerBiImportModal
           isOpen={!!pendingExternalOpenPath}
           initialPath={pendingExternalOpenPath}
@@ -252,6 +254,7 @@ export default function App() {
       <UpdateModal />
       <KeyboardShortcutsModal />
       <ShortcutToast />
+      <CommandPalette />
       <PowerBiImportModal
         isOpen={!!pendingExternalOpenPath}
         initialPath={pendingExternalOpenPath}
