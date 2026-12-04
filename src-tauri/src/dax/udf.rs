@@ -44,7 +44,6 @@
 //!   parameter's name) is not specially protected against; substitution is
 //!   a straightforward recursive AST walk. Not hit by the corpus.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::dax::ast::Expr;
@@ -454,55 +453,85 @@ fn substitute_ident(expr: &Expr, name: &str, repl: &Expr) -> Expr {
     }
 }
 
-thread_local! {
-    /// Names (uppercased) of UDFs currently being evaluated on this thread,
-    /// innermost last. Used to reject recursion (direct or indirect) with a
-    /// clear error instead of a stack overflow — DAX UDFs have no `LOOP`/
-    /// fixed-point construct, so any self-reference is a user mistake.
-    static UDF_CALL_STACK: RefCell<Vec<String>> = RefCell::new(Vec::new());
-}
-
-struct UdfStackGuard;
-impl Drop for UdfStackGuard {
-    fn drop(&mut self) {
-        UDF_CALL_STACK.with(|s| {
-            s.borrow_mut().pop();
-        });
+/// Collects the (as-written, not uppercased) names of every `Expr::Call`
+/// node in `expr`, for the static self-reference check below. Includes
+/// native-function calls too (harmless: `model.udfs`/the recursion check
+/// only cares about names that ARE in the UDF map).
+fn collect_call_names(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Call { name, args } => {
+            out.push(name.clone());
+            for a in args {
+                collect_call_names(a, out);
+            }
+        }
+        Expr::Unary { expr: inner, .. } => collect_call_names(inner, out),
+        Expr::Binary { left, right, .. } => {
+            collect_call_names(left, out);
+            collect_call_names(right, out);
+        }
+        Expr::InList { expr: inner, list } => {
+            collect_call_names(inner, out);
+            for l in list {
+                collect_call_names(l, out);
+            }
+        }
+        Expr::VarBlock { bindings, body } => {
+            for (_, e) in bindings {
+                collect_call_names(e, out);
+            }
+            collect_call_names(body, out);
+        }
+        Expr::Blank | Expr::Number(_) | Expr::Text(_) | Expr::Boolean(_) | Expr::TableColRef { .. } | Expr::Ident(_) | Expr::BracketRef(_) => {}
     }
 }
 
-/// Evaluates a call to the user-defined function `def` with raw (unevaluated)
-/// argument expressions `args`, in the caller's current context
-/// (`ctx`/`row_stack`/`vars`).
-///
-/// Binding strategy (see module docs for the VAL/EXPR semantics and the
-/// `source` cited above):
-/// - `EXPR`-mode params (and, conservatively, `TABLE`-mode params
-///   regardless of VAL/EXPR): the raw caller-supplied AST is substituted
-///   directly into every occurrence of the parameter name in the body —
-///   a macro expansion, so it is evaluated lazily, wherever and whenever
-///   the body actually uses it (sees context changes made inside the body).
-/// - `VAL`-mode scalar params: wrapped as a `VAR <param> = <arg> RETURN
-///   <body-with-EXPR-substitutions>`, which the existing `VarBlock`
-///   evaluator evaluates *before* entering the body, in the exact
-///   ctx/row_stack/vars the call site had — i.e. eagerly, in the caller's
-///   context, exactly like a real `VAR`.
-pub fn call_udf(
-    def: &UdfDef,
-    args: &[Expr],
-    model: &DaxModel,
-    ctx: &FilterContext,
-    row_stack: &[RowContext<'_>],
-    vars: &HashMap<String, DaxValue>,
-) -> Result<DaxValue, String> {
-    let key = def.name.to_uppercase();
-    let recursing = UDF_CALL_STACK.with(|s| s.borrow().iter().any(|n| *n == key));
-    if recursing {
-        return Err(format!(
-            "Recursão não suportada em UDFs: '{}' chama a si mesma (direta ou indiretamente).",
-            def.name
-        ));
+/// Static (textual) self-reference check: can evaluating `start`'s own
+/// body ever reach a call back to `start`, directly or through any chain
+/// of other UDFs it calls (whose own bodies are in turn inspected)? This
+/// is a pure AST-graph walk over *definitions*, not a dynamic call stack
+/// — which matters because a legitimate non-recursive composition like
+/// `Quadruplo(x) => Dobro(Dobro(x))` calls the SAME name (`Dobro`) twice,
+/// nested, which a naive "is this name already on the active call stack"
+/// dynamic check would misflag as recursion the moment the outer `Dobro`
+/// call's (lazily-bound) argument evaluates the inner `Dobro` call while
+/// the outer one is still active (see `udf.call_chain.udf_calling_udf` in
+/// the corpus, and the module's git history for the dynamic-stack version
+/// of this check that failed exactly that case). What actually makes
+/// `Loop(x) => Loop(x) + 1` recursive and `Dobro(Dobro(x))` not is that
+/// `Loop`'s OWN DEFINITION textually contains a call back to `Loop`
+/// (directly) — `Dobro`'s definition (`x * 2`) contains no call to
+/// anything, so no amount of nesting calls *to* `Dobro` from elsewhere is
+/// recursion.
+fn has_cycle(start_key: &str, body: &Expr, udfs: &HashMap<String, UdfDef>, visited: &mut std::collections::HashSet<String>) -> bool {
+    let mut called = Vec::new();
+    collect_call_names(body, &mut called);
+    for name in called {
+        let key = name.to_uppercase();
+        if key == start_key {
+            return true;
+        }
+        if !visited.insert(key.clone()) {
+            continue;
+        }
+        if let Some(def) = udfs.get(&key) {
+            if has_cycle(start_key, &def.body, udfs, visited) {
+                return true;
+            }
+        }
     }
+    false
+}
+
+/// Binds `def`'s parameters to `args` (per-param VAL/EXPR substitution
+/// rules — see module docs) and returns the resulting substituted body
+/// `Expr`, WITHOUT evaluating it. Split out from `call_udf` so the DAX
+/// Query View's query-scoped `DEFINE FUNCTION` (`qexec::substitute`, which
+/// has no `DaxModel` to call into and instead inlines the expanded body
+/// into the surrounding AST, relying on `qexec`'s own recursion-depth
+/// guard) can reuse the exact same binding logic as a real model-level
+/// UDF call.
+pub fn expand_call(def: &UdfDef, args: &[Expr]) -> Result<Expr, String> {
     if args.len() > def.params.len() {
         return Err(format!(
             "UDF '{}' espera no máximo {} argumento(s), recebeu {}.",
@@ -511,9 +540,6 @@ pub fn call_udf(
             args.len()
         ));
     }
-
-    UDF_CALL_STACK.with(|s| s.borrow_mut().push(key));
-    let _guard = UdfStackGuard;
 
     let mut body = def.body.clone();
     let mut val_bindings: Vec<(String, Expr)> = Vec::new();
@@ -550,6 +576,42 @@ pub fn call_udf(
         body = Expr::VarBlock { bindings: val_bindings, body: Box::new(body) };
     }
 
+    Ok(body)
+}
+
+/// Evaluates a call to the user-defined function `def` with raw (unevaluated)
+/// argument expressions `args`, in the caller's current context
+/// (`ctx`/`row_stack`/`vars`).
+///
+/// Binding strategy (see module docs for the VAL/EXPR semantics and the
+/// `source` cited above):
+/// - `EXPR`-mode params (and, conservatively, `TABLE`-mode params
+///   regardless of VAL/EXPR): the raw caller-supplied AST is substituted
+///   directly into every occurrence of the parameter name in the body —
+///   a macro expansion, so it is evaluated lazily, wherever and whenever
+///   the body actually uses it (sees context changes made inside the body).
+/// - `VAL`-mode scalar params: wrapped as a `VAR <param> = <arg> RETURN
+///   <body-with-EXPR-substitutions>`, which the existing `VarBlock`
+///   evaluator evaluates *before* entering the body, in the exact
+///   ctx/row_stack/vars the call site had — i.e. eagerly, in the caller's
+///   context, exactly like a real `VAR`.
+pub fn call_udf(
+    def: &UdfDef,
+    args: &[Expr],
+    model: &DaxModel,
+    ctx: &FilterContext,
+    row_stack: &[RowContext<'_>],
+    vars: &HashMap<String, DaxValue>,
+) -> Result<DaxValue, String> {
+    let key = def.name.to_uppercase();
+    if has_cycle(&key, &def.body, &model.udfs, &mut std::collections::HashSet::new()) {
+        return Err(format!(
+            "Recursão não suportada em UDFs: '{}' chama a si mesma (direta ou indiretamente).",
+            def.name
+        ));
+    }
+
+    let body = expand_call(def, args)?;
     evaluate_ast(&body, model, ctx, row_stack, vars)
 }
 
@@ -606,5 +668,40 @@ mod tests {
     fn signature_round_trips_text() {
         let def = parse_udf_definition("F", "x: SCALAR VAL, t: TABLE", "1").unwrap();
         assert_eq!(def.signature(), "(x: SCALAR VAL, t: TABLE VAL)");
+    }
+
+    #[test]
+    fn direct_self_call_is_a_cycle() {
+        let loop_def = parse_udf_definition("Loop", "x: SCALAR VAL", "Loop(x) + 1").unwrap();
+        let mut udfs = HashMap::new();
+        udfs.insert("LOOP".to_string(), loop_def.clone());
+        assert!(has_cycle("LOOP", &loop_def.body, &udfs, &mut std::collections::HashSet::new()));
+    }
+
+    #[test]
+    fn indirect_self_call_is_a_cycle() {
+        // A(x) => B(x); B(x) => A(x) -- each calls the other, never itself
+        // directly, but the chain A -> B -> A is still unbounded recursion.
+        let a = parse_udf_definition("A", "x: SCALAR VAL", "B(x)").unwrap();
+        let b = parse_udf_definition("B", "x: SCALAR VAL", "A(x)").unwrap();
+        let mut udfs = HashMap::new();
+        udfs.insert("A".to_string(), a.clone());
+        udfs.insert("B".to_string(), b);
+        assert!(has_cycle("A", &a.body, &udfs, &mut std::collections::HashSet::new()));
+    }
+
+    #[test]
+    fn nested_non_recursive_composition_is_not_a_cycle() {
+        // Quadruplo(x) => Dobro(Dobro(x)) -- calls the SAME name (Dobro)
+        // twice, nested, but neither Dobro's nor Quadruplo's own
+        // definition ever calls itself: not recursion (see
+        // `udf.call_chain.udf_calling_udf` in the corpus).
+        let dobro = parse_udf_definition("Dobro", "x: SCALAR VAL", "x * 2").unwrap();
+        let quadruplo = parse_udf_definition("Quadruplo", "x: SCALAR VAL", "Dobro(Dobro(x))").unwrap();
+        let mut udfs = HashMap::new();
+        udfs.insert("DOBRO".to_string(), dobro);
+        udfs.insert("QUADRUPLO".to_string(), quadruplo.clone());
+        assert!(!has_cycle("QUADRUPLO", &quadruplo.body, &udfs, &mut std::collections::HashSet::new()));
+        assert!(!has_cycle("DOBRO", &udfs["DOBRO"].body, &udfs, &mut std::collections::HashSet::new()));
     }
 }
