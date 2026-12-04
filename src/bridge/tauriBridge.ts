@@ -821,6 +821,10 @@ export interface NativeVisualQueryRequest {
   matrixColumnExpandDepth?: number;
   matrixColumnExpanded?: unknown[][];
   matrixColumnCollapsed?: unknown[][];
+  /** v0.13 Rodada 2, Frente F: subtotal de coluna liga/desliga por nível
+   * (`matrixFormat.columnSubtotals`) e geral (`columnSubtotalsEnabled`). */
+  matrixColumnSubtotals?: boolean[];
+  matrixColumnSubtotalsEnabled?: boolean;
   /** v0.11 Rodada 2, Frente E: Cálculos Visuais avaliados no Rust sobre a
    * grade (categories/series) deste request — ver
    * `src-tauri/src/dax/visual_calcs/formula.rs`. Com isso, visuais com
@@ -845,6 +849,9 @@ export interface NativeMatrixColumnNodeDto {
   hasChildren: boolean;
   expanded: boolean;
   value: number | null;
+  /** v0.13 Rodada 2, Frente F: motor sinaliza quando este grupo expandido
+   * deve mostrar uma coluna extra "Total <grupo>" depois dos filhos. */
+  showSubtotal?: boolean;
   children: NativeMatrixColumnNodeDto[];
 }
 
