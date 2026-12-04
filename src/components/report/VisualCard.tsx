@@ -1,8 +1,8 @@
 import React, { useMemo, useState, useRef, useCallback, useEffect } from 'react';
 import ReactECharts from 'echarts-for-react';
+import { toPng } from 'html-to-image';
 import {
   Pin,
-  Download,
   Trash2,
   Maximize2,
   Minimize2,
@@ -25,13 +25,14 @@ import {
 import { Visual, Filter as BiFilter } from '../../types/bi';
 import { useBiStore } from '../../store/useBiStore';
 import { formatValue, formatCurrency, formatNumber, formatPercent, getCurrencySymbol } from '../../lib/formatter';
-import { isTauriRuntime, queryVisualNative, queryTableNative, queryScatterNative, NativeVisualQueryResult, NativeTableQueryResult, NativeScatterQueryResult } from '../../bridge/tauriBridge';
+import { isTauriRuntime, queryVisualNative, queryTableNative, queryScatterNative, NativeVisualQueryResult, NativeTableQueryResult, NativeScatterQueryResult, pickSaveVisualDataDialog, pickSaveVisualPngDialog, exportVisualCsv, exportVisualXlsx, saveBinaryFile } from '../../bridge/tauriBridge';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
 import { VisualCalculationModal } from '../modals/VisualCalculationModal';
 import { useTranslation } from '../../i18n';
 import { getEffectiveCanvasSize } from '../../lib/canvasPresets';
 import { applyVisualSort, buildVisualSortSpec, fieldMatches, sortCategoryLabelsWithKeys, CategorySeriesData } from '../../lib/visualSort';
 import { VisualSortMenu } from './VisualSortMenu';
+import { buildExportFromCategorySeries, buildExportFromRawRows, exportFileName } from '../../lib/visualExport';
 import { SlicerBody } from './slicer';
 import {
   sortMenuKind,
@@ -625,27 +626,6 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
     return rawTableResult.rows.map(r => Object.fromEntries(cols.map((c, i) => [c, r.values[i]])));
   }, [rawTableResult]);
 
-  /** Busca linhas brutas na hora (export CSV) — mesma consulta de `rawRows`, sob demanda. */
-  const fetchRawRowsForExport = useCallback(async (): Promise<Record<string, any>[]> => {
-    const srcTable = tables.find(t => t.id === visual.dataConfig.tableId);
-    const rawFields = (srcTable?.columns || []).slice(0, 7).map(c => c.name);
-    if (rawFields.length === 0) return [];
-    try {
-      const res = await queryTableNative({
-        tableId: visual.dataConfig.tableId,
-        rawFields,
-        filters: toNativeFilters(filters),
-        sortOrder: 'asc',
-        topN: 0,
-        offset: 0,
-        limit: 5000,
-      });
-      return res.rows.map(r => Object.fromEntries(res.columns.map((c, i) => [c, r.values[i]])));
-    } catch {
-      return [];
-    }
-  }, [tables, visual.dataConfig.tableId, filters]);
-
   // v0.12 Rodada 2 Frente D2: a matriz "antiga" (1 nível de linha com
   // `drillFields` legado, sem `matrixFields` N-níveis — ver `drill.renderMatrix`
   // acima, que cobre o caso com hierarquia real) expande uma linha mostrando as
@@ -901,21 +881,142 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
   );
 
 
-  const handleExportCSV = async () => {
-    const rows = await fetchRawRowsForExport();
-    if (!rows.length) return;
-    const keys = Object.keys(rows[0]);
-    const csvContent =
-      'data:text/csv;charset=utf-8,' +
-      [keys.join(';'), ...rows.map(r => keys.map(k => `"${r[k] ?? ''}"`).join(';'))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `${visual.title.replace(/\s+/g, '_')}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+  // ===========================================================================
+  // v0.13 Rodada 2, Frente D (docs/V013.md §D): exportação de dados do
+  // visual (CSV/XLSX), PNG e PDF do relatório (este último em Ribbon.tsx).
+  // `buildVisualExportTable` monta os dados AGREGADOS que o visual mostra
+  // (categorias+séries já filtradas/ordenadas, ou a tabela/matriz como
+  // aparece) — NUNCA refaz o cálculo, só reaproveita o que já foi
+  // calculado para desenhar o visual (ver doc de `export/mod.rs`, Rust,
+  // que recusa a repetir essa lógica também).
+  // ===========================================================================
+  const echartsRef = useRef<any>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const isHtmlVisual =
+    visual.type === 'table' ||
+    visual.type === 'matrix' ||
+    visual.type === 'card' ||
+    visual.type === 'kpi' ||
+    visual.type === 'multi-card' ||
+    visual.type === 'slicer';
+  const isExportableVisual = visual.type !== 'textbox' && visual.type !== 'action-button';
+
+  const buildVisualExportTable = useCallback(async () => {
+    if (visual.type === 'table') {
+      const srcTable = tables.find(t => t.id === visual.dataConfig.tableId);
+      const fields = (srcTable?.columns || []).slice(0, 6).map(c => c.name);
+      if (fields.length === 0) return null;
+      const sortMeta = srcTable?.columns.find(c => fieldMatches(c.name, visual.dataConfig.sortField));
+      try {
+        const res = await queryTableNative({
+          tableId: visual.dataConfig.tableId,
+          rawFields: fields,
+          filters: toNativeFilters(filters),
+          sortField: visual.dataConfig.sortField,
+          sortByColumn: sortMeta?.sortByColumn,
+          sortOrder: visual.dataConfig.sortOrder === 'desc' ? 'desc' : 'asc',
+          topN: visual.dataConfig.limit || 0,
+          offset: 0,
+          // Exporta a tabela inteira, não só a página atual na tela.
+          limit: 200000,
+        });
+        const rows = res.rows.map(r => Object.fromEntries(res.columns.map((c, i) => [c, r.values[i]])));
+        return buildExportFromRawRows(fields, rows, tables, measures);
+      } catch {
+        return null;
+      }
+    }
+    if (visual.type === 'card' || visual.type === 'kpi') {
+      const label = visual.dataConfig.yAxisFields?.[0] || t.common.value;
+      return buildExportFromCategorySeries(
+        t.common.total,
+        [visual.title || t.common.total],
+        [{ name: label, data: [queryResult.summaryValue ?? null] }],
+        tables,
+        measures
+      );
+    }
+    if (!isExportableVisual) return null;
+    return buildExportFromCategorySeries(
+      visual.dataConfig.xAxisField || t.common.uncategorized,
+      queryResult.categories,
+      queryResult.series,
+      tables,
+      measures
+    );
+  }, [visual, tables, measures, filters, queryResult, isExportableVisual, t]);
+
+  const dataUrlToBytes = (dataUrl: string): Uint8Array => {
+    const base64 = dataUrl.split(',')[1] || '';
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
   };
+
+  /** Renderiza o visual em PNG a 2x: ECharts via `getDataURL` (pede isso
+   * nativamente, sem reamostrar um canvas); visuais HTML (tabela, cartão,
+   * matriz) via `html-to-image` (funciona sobre DOM comum no WebKitGTK,
+   * diferente de abordagens baseadas em `<canvas>`/`drawWindow`). */
+  const captureVisualPng = useCallback(async (): Promise<Uint8Array> => {
+    if (!isHtmlVisual && echartsRef.current) {
+      const inst = echartsRef.current.getEchartsInstance();
+      const dataUrl = inst.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: isDarkMode ? '#1e293b' : '#ffffff' });
+      return dataUrlToBytes(dataUrl);
+    }
+    if (!contentRef.current) throw new Error('Visual sem conteúdo para capturar.');
+    const dataUrl = await toPng(contentRef.current, {
+      pixelRatio: 2,
+      backgroundColor: isDarkMode ? '#1e293b' : '#ffffff',
+      cacheBust: true,
+    });
+    return dataUrlToBytes(dataUrl);
+  }, [isHtmlVisual, isDarkMode]);
+
+  const handleExportCsv = useCallback(async () => {
+    const table = await buildVisualExportTable();
+    if (!table || !table.rows.length) return;
+    const path = await pickSaveVisualDataDialog(exportFileName(visual.title, 'csv'), 'csv');
+    if (!path) return;
+    await exportVisualCsv(table.columns, table.rows, path);
+  }, [buildVisualExportTable, visual.title]);
+
+  const handleExportXlsx = useCallback(async () => {
+    const table = await buildVisualExportTable();
+    if (!table || !table.rows.length) return;
+    const path = await pickSaveVisualDataDialog(exportFileName(visual.title, 'xlsx'), 'xlsx');
+    if (!path) return;
+    await exportVisualXlsx(table.columns, table.rows, path);
+  }, [buildVisualExportTable, visual.title]);
+
+  const handleCopyImage = useCallback(async () => {
+    try {
+      const bytes = await captureVisualPng();
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard &&
+        'write' in navigator.clipboard &&
+        typeof ClipboardItem !== 'undefined'
+      ) {
+        const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'image/png' });
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      }
+    } catch {
+      // A API de área de transferência de imagem pode não existir no
+      // WebKitGTK (Linux) — silencioso de propósito para não travar a UI.
+    }
+  }, [captureVisualPng]);
+
+  const handleSavePng = useCallback(async () => {
+    try {
+      const bytes = await captureVisualPng();
+      const path = await pickSaveVisualPngDialog(exportFileName(visual.title, 'png'));
+      if (!path) return;
+      await saveBinaryFile(path, bytes);
+    } catch {
+      // Falha de captura (ex.: ECharts ainda não montado) — não trava a UI.
+    }
+  }, [captureVisualPng, visual.title]);
 
   return (
     <div
@@ -1013,16 +1114,6 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
           <button
             onClick={(e) => {
               e.stopPropagation();
-              handleExportCSV();
-            }}
-            title={t.visualCard.exportCsv}
-            className="p-1 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-700/60 rounded"
-          >
-            <Download className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
               const primaryField = visual.dataConfig.xAxisField || 'Categoria';
               const primaryVal = queryResult.categories[0] || 'Geral';
               setDrillPop(prev => (prev ? null : { field: primaryField, value: primaryVal }));
@@ -1068,13 +1159,24 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
-          {sortKind !== 'none' && (
+          {(sortKind !== 'none' || isExportableVisual) && (
             <VisualSortMenu
               fields={sortKind === 'fields' ? sortableFields : []}
               activeField={effectiveSort.field}
               activeOrder={effectiveSort.order}
               onSelectField={f => applySortPatch(patchForField(visual, f))}
               onSelectOrder={o => applySortPatch(patchForOrder(visual, effectiveSort, o))}
+              showSortDirection={sortKind !== 'none'}
+              exportActions={
+                isExportableVisual
+                  ? {
+                      onExportCsv: handleExportCsv,
+                      onExportXlsx: handleExportXlsx,
+                      onCopyImage: handleCopyImage,
+                      onSavePng: handleSavePng,
+                    }
+                  : undefined
+              }
             />
           )}
         </div>
@@ -1082,6 +1184,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
 
       {/* Visual Content Body */}
       <div
+        ref={contentRef}
         className={`flex-1 min-h-0 w-full p-2 overflow-hidden flex flex-col ${
           visual.type === 'matrix' || visual.type === 'table' || showRawTable ? '' : 'justify-center'
         }`}
@@ -1195,6 +1298,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
         ) : (
           <ErrorBoundary fallbackTitle="Falha na renderização deste gráfico">
             <ReactECharts
+              ref={echartsRef}
               key={`${visual.id}_${visual.type}`}
               option={resolvedTooltipPage ? { ...echartsOption, tooltip: { show: false } } : echartsOption}
               notMerge={true}
