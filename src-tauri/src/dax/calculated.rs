@@ -309,7 +309,7 @@ mod tests {
             to_column: "Id".into(),
             cross_filter_direction: "single".into(),
             is_active: true, cardinality: "N:1".into(), };
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![sales, categories],
             relationships: vec![rel],
             measures: vec![],

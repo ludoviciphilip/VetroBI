@@ -52,7 +52,7 @@ fn seed_big_table(conn: &Connection, n: i64) {
 }
 
 fn sync_payload() -> DaxModelSyncPayload {
-    DaxModelSyncPayload {
+    DaxModelSyncPayload { functions: vec![],
         tables: vec![DaxTableInput { calculation_group: None, 
             name: "big".into(),
             columns: vec!["Categoria".into(), "Valor".into()],

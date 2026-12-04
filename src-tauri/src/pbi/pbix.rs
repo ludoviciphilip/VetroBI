@@ -84,6 +84,7 @@ pub fn open_pbix_file(path: &Path) -> Result<PbiProjectSummary, String> {
         loaded_tables: Vec::new(),
         warnings,
         roles: Vec::new(),
+        functions: Vec::new(),
     })
 }
 

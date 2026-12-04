@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 
 export interface NativeEngineInfo {
@@ -206,6 +207,13 @@ export interface PbiRoleMeta {
   tablePermissions: { table: string; filterExpression: string }[];
 }
 
+/** v0.13 Frente B: `definition/functions.tmdl` (UDF library), round-trip. */
+export interface PbiFunctionMeta {
+  name: string;
+  params: string;
+  body: string;
+}
+
 export interface PbiProjectSummary {
   sourceType: 'pbip' | 'pbix';
   projectName: string;
@@ -218,6 +226,8 @@ export interface PbiProjectSummary {
   warnings: string[];
   /** v0.12 Frente A2 (RLS): `definition/roles/*.tmdl` (standard TMDL). */
   roles?: PbiRoleMeta[];
+  /** v0.13 Frente B: `definition/functions.tmdl` (UDF library). */
+  functions?: PbiFunctionMeta[];
 }
 
 export interface ExportPbipFilter {
@@ -333,6 +343,8 @@ export interface ExportPbipPayload {
   bookmarks?: ExportPbipBookmark[];
   /** v0.12 Frente A2 (RLS): papéis, gravados em definition/roles/*.tmdl. */
   roles?: { name: string; modelPermission?: string; tablePermissions: { table: string; filterExpression: string }[] }[];
+  /** v0.13 Frente B: UDF library, gravada em definition/functions.tmdl. */
+  functions?: { name: string; params: string; body: string }[];
 }
 
 /** Achatado de `ConditionalFormat` (src/types/bi.ts) para o que o PBIR
@@ -432,6 +444,10 @@ export interface DaxModelSyncPayload {
      * format (see `dax::DaxMeasureInput::format_string`). */
     formatString?: string;
   }[];
+  /** v0.13 Frente B: UDF library, see `dax::DaxUdfInput` /
+   * `UdfManager.toSyncPayload`. `params` is the raw per-parameter text
+   * joined with `, `, parsed by `dax::udf::parse_param_list`. */
+  functions?: { name: string; params: string; body: string }[];
 }
 
 export function isTauriRuntime(): boolean {
@@ -1373,4 +1389,83 @@ export async function etlFromM(name: string, m: string): Promise<NativeEtlFromMR
 /** Expressão da barra de fórmulas de uma única etapa (`"= Table.AddColumn(...)"`). */
 export async function etlStepM(query: NativeEtlQuery, index: number): Promise<string> {
   return await invoke<string>('etl_step_m', { query, index });
+}
+
+// ---------------------------------------------------------------------
+// v0.13 Frente A: editor de relacionamentos — unicidade vinda do motor.
+// ---------------------------------------------------------------------
+
+/** Resultado de `column_uniqueness` (ver
+ * `dax::uniqueness::ColumnUniquenessResult` no Rust) — a mesma unicidade
+ * normalizada (`ValueKey`) que o motor usa para propagar filtros, não o
+ * `Set` cru do frontend sobre o preview de 5.000 linhas. */
+export interface ColumnUniquenessResult {
+  total: number;
+  distinct: number;
+  blanks: number;
+  isUnique: boolean;
+  sampleDuplicates: string[];
+}
+
+/** Unicidade de `table[column]` vinda do motor Rust (tabela inteira, via
+ * DuckDB quando a tabela usa `duckdbTable`). Usada pelo editor de
+ * relacionamentos para sugerir e validar a cardinalidade — ver
+ * `src/lib/relationshipRules.ts` (`suggestCardinalityFromStats`,
+ * `checkRelationshipCardinalityFromStats`). Lança se a tabela/coluna não
+ * existir no modelo já sincronizado no Rust (ex.: fora do runtime Tauri,
+ * ou sync ainda em andamento) — quem chama decide o fallback local. */
+export async function columnUniqueness(table: string, column: string): Promise<ColumnUniquenessResult> {
+  return await invoke<ColumnUniquenessResult>('column_uniqueness', { table, column });
+}
+
+/** v0.13 Frente B: result of `validate_udf_definition` (Rust). `ok=false`
+ * -> `error` holds the exact Rust parse error (bad signature/body/name
+ * collision); `ok=true` -> `signature` holds the engine-normalized
+ * signature text. See `UdfLibraryModal.tsx`. */
+export interface NativeUdfValidationResult {
+  ok: boolean;
+  error?: string | null;
+  signature?: string | null;
+}
+
+/** Validates a UDF library entry (name + raw params text + raw body)
+ * against the real Rust parser, without touching the synced model —
+ * `UdfLibraryModal.tsx` calls this on save so the library can show
+ * whether the engine actually accepts the UDF before it goes to sync. */
+export async function validateUdfDefinition(
+  name: string,
+  params: string,
+  body: string
+): Promise<NativeUdfValidationResult> {
+  return await invoke<NativeUdfValidationResult>('validate_udf_definition', { name, params, body });
+}
+
+// ---------------------------------------------------------------------
+// v0.13 Frente C: associação de arquivos + CLI (ver docs/V013.md §C,
+// docs/CLI.md). Wrappers acrescentados aqui no FIM do arquivo, como
+// pedido pelas regras duras da rodada.
+// ---------------------------------------------------------------------
+
+/** Nome do evento Tauri emitido quando uma 2a instância recebe um arquivo
+ * (.pbip/.pbix/.insight) — ver `src-tauri/src/cli/startup.rs`. */
+export const OPEN_FILE_EVENT = 'vetrobi://open-file';
+
+/**
+ * Caminho do projeto passado como argumento no lançamento ATUAL do
+ * processo (duplo clique no Linux/Windows, ou `vetrobi arquivo.pbip`).
+ * `null` se o app foi aberto sem nenhum arquivo. Chame uma vez, ao montar
+ * `App.tsx`.
+ */
+export async function getStartupFile(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return await invoke<string | null>('get_startup_file');
+}
+
+/**
+ * Escuta o arquivo que uma 2a instância do app manda para esta (o plugin
+ * `single-instance` já trouxe a janela para frente antes de emitir).
+ * Devolve a função de `unlisten` (chame no cleanup do `useEffect`).
+ */
+export async function listenOpenFile(handler: (path: string) => void): Promise<UnlistenFn> {
+  return await listen<string>(OPEN_FILE_EVENT, event => handler(event.payload));
 }

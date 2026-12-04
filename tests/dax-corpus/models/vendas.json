@@ -117,5 +117,14 @@
     { "name": "Curitiba", "tablePermissions": [{ "table": "d_Cliente", "filterExpression": "'d_Cliente'[Cidade] = \"Curitiba\"" }] },
     { "name": "Londrina", "tablePermissions": [{ "table": "d_Cliente", "filterExpression": "'d_Cliente'[Cidade] = \"Londrina\"" }] },
     { "name": "RegiaoPorUsuario", "tablePermissions": [{ "table": "d_Cliente", "filterExpression": "'d_Cliente'[Cidade] = USERPRINCIPALNAME()" }] }
+  ],
+  "functions": [
+    { "name": "Margem", "params": "receita: SCALAR VAL, custo: SCALAR VAL", "body": "DIVIDE(receita - custo, receita)" },
+    { "name": "TotalFiltradoVAL", "params": "m: SCALAR VAL", "body": "CALCULATE(m, d_Produto[Categoria] = \"Informatica\")" },
+    { "name": "TotalFiltradoEXPR", "params": "m: SCALAR EXPR", "body": "CALCULATE(m, d_Produto[Categoria] = \"Informatica\")" },
+    { "name": "ContarLinhas", "params": "t: TABLE", "body": "COUNTROWS(t)" },
+    { "name": "Dobro", "params": "x: SCALAR VAL", "body": "x * 2" },
+    { "name": "Quadruplo", "params": "x: SCALAR VAL", "body": "Dobro(Dobro(x))" },
+    { "name": "Loop", "params": "x: SCALAR VAL", "body": "Loop(x) + 1" }
   ]
 }

@@ -32,6 +32,7 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
     let mut power_query_scripts = Vec::new();
     let mut warnings = Vec::new();
     let mut roles = Vec::new();
+    let mut functions = Vec::new();
 
     if let Some(sem_dir) = &semantic_dir {
         let def_dir = sem_dir.join("definition");
@@ -98,6 +99,13 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
                     }
                 }
             }
+            // v0.13 Frente B: UDF library TMDL round-trip.
+            let functions_file = def_dir.join("functions.tmdl");
+            if functions_file.is_file() {
+                if let Ok(content) = fs::read_to_string(&functions_file) {
+                    functions = tmdl::parse_functions_tmdl(&content);
+                }
+            }
         } else {
             let model_bim = sem_dir.join("model.bim");
             if model_bim.is_file() {
@@ -149,6 +157,7 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
         loaded_tables,
         warnings,
         roles,
+        functions,
     })
 }
 

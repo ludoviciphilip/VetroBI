@@ -35,8 +35,9 @@ import { DesktopOnlyScreen } from './components/welcome/DesktopOnlyScreen';
 import { ErrorBoundary } from './components/shared/ErrorBoundary';
 import { ShortcutToast } from './components/shared/ShortcutToast';
 import { KeyboardShortcutsModal } from './components/modals/KeyboardShortcutsModal';
+import { PowerBiImportModal } from './components/modals/PowerBiImportModal';
 import { useGlobalShortcuts } from './services/shortcuts/useGlobalShortcuts';
-import { isTauriRuntime, checkForUpdatesNative } from './bridge/tauriBridge';
+import { isTauriRuntime, checkForUpdatesNative, getStartupFile, listenOpenFile } from './bridge/tauriBridge';
 import { APP_VERSION } from './version';
 import { useUiPrefs } from './store/useUiPrefs';
 
@@ -47,9 +48,13 @@ export default function App() {
 
   const activeView = useBiStore(s => s.activeView);
   const showWelcomeScreen = useBiStore(s => s.showWelcomeScreen);
+  const setShowWelcomeScreen = useBiStore(s => s.setShowWelcomeScreen);
   const isPresentationMode = useBiStore(s => s.isPresentationMode);
   const setIsPresentationMode = useBiStore(s => s.setIsPresentationMode);
   const setAvailableUpdate = useBiStore(s => s.setAvailableUpdate);
+  const pendingExternalOpenPath = useBiStore(s => s.pendingExternalOpenPath);
+  const setPendingExternalOpenPath = useBiStore(s => s.setPendingExternalOpenPath);
+  const hasUnsavedChanges = useBiStore(s => s.hasUnsavedChanges);
 
   const panes = useUiPrefs(s => s.panes);
   const setPaneHidden = useUiPrefs(s => s.setPaneHidden);
@@ -114,6 +119,37 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [toggleAllPanesCollapsed]);
 
+  // v0.13 Frente C: duplo clique em .pbip/.pbix/.insight (ou `vetrobi
+  // arquivo.pbip`) abre o projeto; com o app já aberto, a 2a instância
+  // manda o arquivo para esta via o evento `vetrobi://open-file` (o
+  // plugin single-instance já trouxe a janela para frente). Nunca
+  // descarta alterações não salvas em silêncio — pergunta antes.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const requestOpenExternalFile = (path: string) => {
+      if (
+        hasUnsavedChanges() &&
+        !window.confirm(
+          'Há alterações não salvas no projeto atual. Abrir este arquivo e descartar as alterações?'
+        )
+      ) {
+        return;
+      }
+      setPendingExternalOpenPath(path);
+    };
+
+    void getStartupFile().then(path => {
+      if (path) requestOpenExternalFile(path);
+    });
+
+    let unlisten: (() => void) | undefined;
+    void listenOpenFile(requestOpenExternalFile).then(fn => {
+      unlisten = fn;
+    });
+    return () => unlisten?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   if (showWelcomeScreen) {
     return (
       <>
@@ -121,6 +157,15 @@ export default function App() {
         <UpdateModal />
         <KeyboardShortcutsModal />
         <ShortcutToast />
+        <PowerBiImportModal
+          isOpen={!!pendingExternalOpenPath}
+          initialPath={pendingExternalOpenPath}
+          onClose={() => setPendingExternalOpenPath(null)}
+          onLoaded={() => {
+            setPendingExternalOpenPath(null);
+            setShowWelcomeScreen(false);
+          }}
+        />
       </>
     );
   }
@@ -207,6 +252,12 @@ export default function App() {
       <UpdateModal />
       <KeyboardShortcutsModal />
       <ShortcutToast />
+      <PowerBiImportModal
+        isOpen={!!pendingExternalOpenPath}
+        initialPath={pendingExternalOpenPath}
+        onClose={() => setPendingExternalOpenPath(null)}
+        onLoaded={() => setPendingExternalOpenPath(null)}
+      />
     </div>
   );
 }

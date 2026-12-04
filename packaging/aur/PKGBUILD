@@ -16,6 +16,12 @@ provides=('vetrobi')
 conflicts=('vetrobi' 'prismbi' 'prismbi-bin')
 replaces=('prismbi-bin')
 options=('!strip' '!debug')
+# v0.13 Frente C: o .desktop com MimeType= e o MIME XML do VetroBI já vêm
+# dentro do .deb (gerados pelo tauri-bundler a partir de
+# `tauri.conf.json`'s `bundle.fileAssociations`/`packaging/linux/**`),
+# mas o pacman (ao contrário do dpkg) não roda update-desktop-database/
+# update-mime-database por trigger — o .install faz isso.
+install=vetrobi-bin.install
 _deb="VetroBI_${pkgver}_amd64.deb"
 source=("${_deb}::${url}/releases/download/v${pkgver}/${_deb}"
         "LICENSE.md::https://raw.githubusercontent.com/ludoviciphilip/VetroBI/v${pkgver}/LICENSE.md")
