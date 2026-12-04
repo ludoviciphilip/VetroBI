@@ -95,6 +95,8 @@ export const Ribbon: React.FC<{
         fileInputRef.current?.click();
       } else if (action === 'new-project-modal') {
         setShowNewProjectModal(true);
+      } else if (action === 'export-pdf') {
+        setShowPdfExportModal(true);
       }
     });
   }, []);

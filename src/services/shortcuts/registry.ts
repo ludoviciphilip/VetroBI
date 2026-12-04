@@ -188,7 +188,9 @@ export const SHORTCUTS: ShortcutDef[] = [
     combos: [{ key: 'p', mod: true }, { key: 'e', mod: true }],
     label: { 'pt-BR': 'Exportar PDF', 'en-US': 'Export to PDF', 'es-ES': 'Exportar a PDF' },
     allowInEditable: true,
-    action: () => window.print(),
+    // Abre o modal de PDF (multipágina, diálogo nativo); window.print() não
+    // faz nada útil no webview do Tauri.
+    action: () => emitShortcutAction('export-pdf'),
   },
   {
     id: 'data.refresh',

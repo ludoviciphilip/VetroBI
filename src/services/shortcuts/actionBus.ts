@@ -11,7 +11,7 @@
  * atalho de teclado.
  */
 
-export type ShortcutActionName = 'open-project-file' | 'new-project-modal' | 'export-pbip';
+export type ShortcutActionName = 'open-project-file' | 'new-project-modal' | 'export-pbip' | 'export-pdf';
 
 type Listener = (action: ShortcutActionName) => void;
 

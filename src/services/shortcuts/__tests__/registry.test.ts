@@ -1,9 +1,10 @@
+// @vitest-environment jsdom
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   SHORTCUTS,
   findShortcutConflicts,
@@ -12,6 +13,7 @@ import {
   formatCombos,
   comboKey,
   getShortcutHint,
+  subscribeShortcutAction,
 } from '../registry';
 
 describe('Keyboard shortcuts registry (v0.11)', () => {
@@ -88,6 +90,18 @@ describe('Keyboard shortcuts registry (v0.11)', () => {
   it('formatCombos joins alternative combos (ex.: Ctrl+P ou Ctrl+E)', () => {
     const def = SHORTCUTS.find(s => s.id === 'file.exportPdf')!;
     expect(formatCombos(def.combos, false)).toBe('Ctrl+P ou Ctrl+E');
+  });
+
+  it('Ctrl+P abre o modal de PDF pelo actionBus (não chama window.print)', () => {
+    const def = SHORTCUTS.find(s => s.id === 'file.exportPdf')!;
+    const seen: string[] = [];
+    const unsub = subscribeShortcutAction(a => seen.push(a));
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
+    def.action!(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true }));
+    unsub();
+    expect(seen).toEqual(['export-pdf']);
+    expect(printSpy).not.toHaveBeenCalled();
+    printSpy.mockRestore();
   });
 
   it('getShortcutHint returns the primary combo label for a known id', () => {
