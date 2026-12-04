@@ -55,7 +55,7 @@ fn base_model() -> DaxModel {
         cross_filter_direction: "single".into(),
         is_active: true, cardinality: "N:1".into(), };
     let measure = DaxMeasureInput { name: "Total Vendas".into(), table_name: "Vendas".into(), formula: "SUM(Vendas[Valor])".into(), format_string: None };
-    model.sync_from_payload(DaxModelSyncPayload { tables: vec![produto, vendas], relationships: vec![rel], measures: vec![measure] });
+    model.sync_from_payload(DaxModelSyncPayload { functions: vec![], tables: vec![produto, vendas], relationships: vec![rel], measures: vec![measure] });
     model
 }
 

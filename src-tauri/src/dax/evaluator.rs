@@ -424,6 +424,14 @@ fn eval_call(
     vars: &HashMap<String, DaxValue>,
 ) -> Result<DaxValue, String> {
     let fname = name.trim().to_uppercase();
+    // v0.13 Frente B: user-defined functions (`udf::call_udf`) are checked
+    // before the native dispatch below. Safe to do unconditionally: a UDF
+    // name colliding with a native one is already rejected at parse time
+    // (`udf::is_native_function_name`), so `model.udfs` never shadows a
+    // real native function here.
+    if let Some(def) = model.udfs.get(&fname) {
+        return crate::dax::udf::call_udf(def, args, model, ctx, row_stack, vars);
+    }
     match fname.as_str() {
         "BLANK" => Ok(DaxValue::Blank),
         "TRUE" => Ok(DaxValue::Boolean(true)),
@@ -601,7 +609,7 @@ mod tests {
             serde_json::from_value(json!({"Data": "2026-05-05", "Mês": 5})).unwrap(),
         ];
 
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(), name: "fLançamentos".into(), columns: vec!["Data".into(), "Valor".into(), "Categoria".into(), "Tipo".into()], rows: f_rows, is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
                 DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(), name: "dCategorias".into(), columns: vec!["Categoria".into(), "Grupo DRE".into(), "DRE".into()], rows: cat_rows, is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
@@ -668,7 +676,7 @@ mod tests {
             m
         };
 
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "dCal".into(),
@@ -790,7 +798,7 @@ mod tests {
                 formula: m.expression.clone(), format_string: None })
             .collect();
 
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: tables_input,
             relationships: rels_input,
             measures: measures_input,
@@ -908,7 +916,7 @@ mod tests {
             serde_json::from_value(json!({"Data": "2026-11-15", "Valor": 5000.0})).unwrap(),
         ];
 
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "dCalendario".into(),
@@ -981,7 +989,7 @@ mod tests {
             m
         };
 
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "dCal".into(),
@@ -1040,7 +1048,7 @@ mod tests {
     #[test]
     fn test_dax_v06_stats_lookup_topn_time_intel_and_userelationship() {
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "dCal".into(),
@@ -1162,7 +1170,7 @@ mod tests {
     /// fact f (4 sales) -> dim p (3 products) -> sub-dim g (2 groups).
     fn table_fns_model() -> DaxModel {
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "f".into(),
@@ -1353,7 +1361,7 @@ mod tests {
     #[test]
     fn test_dax_v07_rust_expanded_coverage() {
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, column_types: vec![], sort_by_columns: Default::default(),
                     name: "fVendas".into(),
@@ -1427,7 +1435,7 @@ mod tests {
     #[test]
     fn test_calendar_calendarauto_and_summarizecolumns() {
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
                     duckdb_table: None,

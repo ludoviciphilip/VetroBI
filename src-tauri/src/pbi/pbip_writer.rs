@@ -312,6 +312,21 @@ pub struct ExportPbipPayload {
     /// v0.12 Frente A2 (RLS): `definition/roles/*.tmdl` (standard TMDL).
     #[serde(default)]
     pub roles: Vec<ExportRolePayload>,
+    /// v0.13 Frente B: UDF library, round-trip with `definition/functions.tmdl`.
+    #[serde(default)]
+    pub functions: Vec<ExportFunctionPayload>,
+}
+
+/// v0.13 Frente B: one UDF library entry for `.pbip` export
+/// (`definition/functions.tmdl`). `params`/`body` are the same raw text the
+/// sync payload carries (`dax::DaxUdfInput`) — written verbatim, parsed
+/// back the same way on import (`tmdl::parse_functions_tmdl`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportFunctionPayload {
+    pub name: String,
+    pub params: String,
+    pub body: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -496,6 +511,26 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
             let rfile = roles_dir.join(format!("{}.tmdl", sanitize_fs_name(&role.name)));
             fs::write(&rfile, role_tmdl).map_err(|e| format!("Erro ao gravar '{}': {}", rfile.display(), e))?;
         }
+    }
+
+    // v0.13 Frente B: UDF library (`definition/functions.tmdl`).
+    if !payload.functions.is_empty() {
+        let mut fn_tmdl = String::new();
+        for f in &payload.functions {
+            fn_tmdl.push_str(&format!(
+                "function {} = ({}) =>\n",
+                quote_tmdl_ident(&f.name),
+                f.params.trim().trim_start_matches('(').trim_end_matches(')')
+            ));
+            for line in f.body.lines() {
+                fn_tmdl.push('\t');
+                fn_tmdl.push_str(line);
+                fn_tmdl.push('\n');
+            }
+            fn_tmdl.push('\n');
+        }
+        fs::write(def_dir.join("functions.tmdl"), fn_tmdl)
+            .map_err(|e| format!("Erro ao gravar functions.tmdl: {}", e))?;
     }
 
     // Relationships

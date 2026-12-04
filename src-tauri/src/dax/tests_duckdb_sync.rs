@@ -25,7 +25,7 @@ fn sum_and_count_over_20000_rows_via_duckdb_sync() {
     .expect("seed 20k rows");
 
     let mut model = DaxModel::new();
-    let payload = DaxModelSyncPayload {
+    let payload = DaxModelSyncPayload { functions: vec![],
         tables: vec![DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
             name: "fVendas".into(),
             columns: vec!["Id".into(), "Categoria".into(), "Valor".into()],
@@ -163,7 +163,7 @@ fn missing_duckdb_table_errors_and_model_falls_back_to_json_rows() {
     assert!(err.contains("does_not_exist"), "error should name the missing table: {err}");
 
     let mut model = DaxModel::new();
-    let payload = DaxModelSyncPayload {
+    let payload = DaxModelSyncPayload { functions: vec![],
         tables: vec![DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
             name: "Fallback".into(),
             columns: vec!["A".into()],

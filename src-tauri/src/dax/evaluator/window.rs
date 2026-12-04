@@ -1106,7 +1106,7 @@ mod tests {
 
     fn window_test_model() -> DaxModel {
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
                     name: "d_Produto".into(),
@@ -1424,7 +1424,7 @@ mod tests {
     fn bench_model_for_window_cache(n: i64) -> DaxModel {
         let mut model = DaxModel::new();
         let rows: Vec<_> = (1..=n).map(|i| bench_row(i, n)).collect();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
                 name: "big".into(),
                 columns: vec!["ID".into(), "Valor".into()],

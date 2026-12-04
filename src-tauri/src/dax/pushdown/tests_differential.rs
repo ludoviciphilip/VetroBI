@@ -47,7 +47,7 @@ fn build_model(
         });
     }
     let mut model = DaxModel::new();
-    model.sync_from_payload_with_duckdb(DaxModelSyncPayload { tables: inputs, relationships, measures }, freshly);
+    model.sync_from_payload_with_duckdb(DaxModelSyncPayload { functions: vec![], tables: inputs, relationships, measures }, freshly);
     model
 }
 
@@ -798,7 +798,7 @@ fn relationship_key_matches_case_insensitively_but_not_accent_insensitively() {
 #[test]
 fn generic_engine_path_also_attributes_orphans_to_blank_member() {
     let mut model = crate::dax::DaxModel::new();
-    model.sync_from_payload(crate::dax::DaxModelSyncPayload {
+    model.sync_from_payload(crate::dax::DaxModelSyncPayload { functions: vec![],
         tables: vec![
             crate::dax::DaxTableInput { calculation_group: None, 
                 name: "dCategoria".into(),

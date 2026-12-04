@@ -12,6 +12,7 @@ pub mod query_planner;
 /// interseção linha×coluna — mora aqui).
 pub mod matrix_columns;
 pub mod query_view;
+pub mod udf;
 pub mod visual_calcs;
 #[cfg(test)]
 mod tests_duckdb_sync;
@@ -926,10 +927,34 @@ pub struct DaxTableInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DaxModelSyncPayload {
+pub struct DaxModelSyncPayload { functions: vec![],
     pub tables: Vec<DaxTableInput>,
     pub relationships: Vec<DaxRelationshipInput>,
     pub measures: Vec<DaxMeasureInput>,
+    /// v0.13 Frente B: UDF library (`udfManager.ts`), sent on every sync so
+    /// the Rust engine can resolve calls like `MinhaUdf(...)` inside
+    /// measures/calculated columns/the DAX Query View. `#[serde(default)]`
+    /// so an older frontend payload (no UDFs yet) still deserializes.
+    #[serde(default)]
+    pub functions: Vec<DaxUdfInput>,
+}
+
+/// One entry of the UDF library sync payload: raw signature + body text,
+/// parsed server-side by `dax::udf::parse_udf_definition` (so the Rust
+/// parser is the single source of truth for "is this UDF accepted by the
+/// engine", not a duplicated TS parser). A UDF whose text fails to parse
+/// (bad signature, body syntax error, name collision with a native
+/// function) is simply dropped from `DaxModel::udfs` — the dedicated
+/// `validate_udf_definition` Tauri command is what the UI calls to surface
+/// the error to the user *before* saving (see `UdfLibraryModal.tsx`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaxUdfInput {
+    pub name: String,
+    /// Raw parameter-list text, e.g. `"x: SCALAR VAL, t: TABLE"` (no outer
+    /// parentheses required, but tolerated).
+    pub params: String,
+    pub body: String,
 }
 
 #[derive(Debug, Clone)]
@@ -1107,6 +1132,18 @@ pub struct DaxModel {
     /// Calculado uma vez em `sync_from_payload` (não a cada avaliação — uma
     /// contagem de distintos custa caro em tabelas grandes).
     relationship_from_is_one: Vec<bool>,
+    /// v0.13 Frente B: UDF library, parsed from the sync payload's
+    /// `functions` field (or from TMDL `functions.tmdl` on project open).
+    /// Keyed by uppercase name for case-insensitive lookup, matching every
+    /// other DAX identifier resolution in this engine.
+    pub udfs: HashMap<String, udf::UdfDef>,
+    /// Parse errors from the last sync, keyed by UDF name (not uppercased,
+    /// as typed): a UDF whose signature/body failed to parse is dropped
+    /// from `udfs` (never callable) but its error is kept here so
+    /// diagnostics (and tests) can inspect *why*, without needing a second
+    /// Tauri round-trip. The UI's own save-time check goes through the
+    /// dedicated `validate_udf_definition` command instead.
+    pub udf_errors: HashMap<String, String>,
 }
 
 impl Default for DaxModel {
@@ -1132,6 +1169,8 @@ impl DaxModel {
             active_roles: Vec::new(),
             simulated_user: String::new(),
             relationship_from_is_one: Vec::new(),
+            udfs: HashMap::new(),
+            udf_errors: HashMap::new(),
         }
     }
 
@@ -1277,6 +1316,30 @@ impl DaxModel {
         let column_errors = crate::dax::calculated::materialize_calculated_columns(self, &calc_column_inputs);
         self.calculated_errors.extend(column_errors);
         self.relationship_from_is_one = self.compute_relationship_cardinality_sides();
+        self.sync_udfs(payload.functions);
+    }
+
+    /// v0.13 Frente B: parses each UDF library entry independently (one
+    /// bad definition never blocks the others, same philosophy as
+    /// `calculated_errors` for calculated tables/columns). Accepted
+    /// definitions replace `self.udfs` wholesale; rejected ones are
+    /// recorded in `self.udf_errors` instead of being left stale from a
+    /// previous sync.
+    fn sync_udfs(&mut self, functions: Vec<DaxUdfInput>) {
+        let mut new_udfs = HashMap::new();
+        let mut new_errors = HashMap::new();
+        for f in functions {
+            match udf::parse_udf_definition(&f.name, &f.params, &f.body) {
+                Ok(def) => {
+                    new_udfs.insert(def.name.to_uppercase(), def);
+                }
+                Err(e) => {
+                    new_errors.insert(f.name.clone(), e);
+                }
+            }
+        }
+        self.udfs = new_udfs;
+        self.udf_errors = new_errors;
     }
 
     /// Bug #3c (v0.12-D) / v0.12.1 (fix): para cada relacionamento, decide
@@ -1853,7 +1916,7 @@ mod propagation_tests {
     /// depois em d_Produto, nunca descia até a fato.
     fn snowflake() -> DaxModel {
         let mut m = DaxModel::new();
-        m.sync_from_payload(DaxModelSyncPayload {
+        m.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None,
                     name: "d_Categoria".into(),
@@ -1936,7 +1999,7 @@ mod propagation_tests {
     #[test]
     fn duplicate_active_relationships_same_pair_do_not_zero_the_total() {
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput {
                     calculation_group: None, column_format_strings: Default::default(), duckdb_table: None,
@@ -2035,7 +2098,7 @@ mod propagation_tests {
         }
 
         let mut m = DaxModel::new();
-        m.sync_from_payload(DaxModelSyncPayload {
+        m.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput {
                     calculation_group: None, column_format_strings: Default::default(), duckdb_table: None,
@@ -2182,7 +2245,7 @@ mod bench_tests {
             .collect();
 
         let mut model = DaxModel::new();
-        model.sync_from_payload(DaxModelSyncPayload {
+        model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
             tables: vec![
                 DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, name: "Dim1".into(), columns: vec!["Id".into(), "Grupo1".into()], rows: dim_rows("Grupo1"), column_types: vec![], sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },
                 DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), duckdb_table: None, name: "Dim2".into(), columns: vec!["Id".into(), "Grupo2".into()], rows: dim_rows("Grupo2"), column_types: vec![], sort_by_columns: Default::default(), is_calculated: false, expression: None, calculated_columns: ::std::collections::HashMap::new()  },

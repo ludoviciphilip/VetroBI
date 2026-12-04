@@ -19,7 +19,7 @@ fn no_rel_model_for_fastpath_diff() -> DaxModel {
         pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()
     };
     let mut model = DaxModel::new();
-    model.sync_from_payload(DaxModelSyncPayload {
+    model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
         tables: vec![DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
             name: "fFast".into(),
             columns: vec!["Categoria".into(), "Valor".into(), "Qtd".into(), "Data".into()],
@@ -122,7 +122,7 @@ fn fast_path_bails_out_when_a_relationship_exists_or_a_y_field_is_a_measure() {
 
     // A measure as a y-field -> None (fast path never touches measures).
     let mut with_measure = no_rel_model_for_fastpath_diff();
-    with_measure.sync_from_payload(DaxModelSyncPayload {
+    with_measure.sync_from_payload(DaxModelSyncPayload { functions: vec![],
         tables: vec![],
         relationships: vec![],
         measures: vec![DaxMeasureInput { name: "TotalValor".into(),
@@ -164,7 +164,7 @@ fn star_model_for_fastpath_diff() -> DaxModel {
         pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()
     };
     let mut model = DaxModel::new();
-    model.sync_from_payload(DaxModelSyncPayload {
+    model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
         tables: vec![
             DaxTableInput { calculation_group: None,  column_format_strings: Default::default(),
                 name: "dCategoria".into(),
@@ -395,7 +395,7 @@ fn star_fast_path_bails_out_for_two_relationships_bidirectional_or_measures() {
 
     // Two relationships in the model: bail out (narrow, provable scope only).
     let mut two_rel = star_model_for_fastpath_diff();
-    two_rel.sync_from_payload(DaxModelSyncPayload {
+    two_rel.sync_from_payload(DaxModelSyncPayload { functions: vec![],
         tables: vec![
             DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), name: "dOutro".into(), columns: vec!["Id".into()], rows: vec![], ..Default::default() },
         ],
@@ -422,7 +422,7 @@ fn star_fast_path_bails_out_for_two_relationships_bidirectional_or_measures() {
     // Bidirectional relationship: bail out (this function never
     // reproduces fact -> dim back-propagation).
     let mut both_dir = star_model_for_fastpath_diff();
-    both_dir.sync_from_payload(DaxModelSyncPayload {
+    both_dir.sync_from_payload(DaxModelSyncPayload { functions: vec![],
         tables: vec![],
         relationships: vec![DaxRelationshipInput {
             from_table: "fFast".into(),
@@ -437,7 +437,7 @@ fn star_fast_path_bails_out_for_two_relationships_bidirectional_or_measures() {
 
     // Inactive relationship: bail out.
     let mut inactive = star_model_for_fastpath_diff();
-    inactive.sync_from_payload(DaxModelSyncPayload {
+    inactive.sync_from_payload(DaxModelSyncPayload { functions: vec![],
         tables: vec![],
         relationships: vec![DaxRelationshipInput {
             from_table: "fFast".into(),
@@ -452,7 +452,7 @@ fn star_fast_path_bails_out_for_two_relationships_bidirectional_or_measures() {
 
     // y-field is a measure: bail out.
     let mut with_measure = star_model_for_fastpath_diff();
-    with_measure.sync_from_payload(DaxModelSyncPayload {
+    with_measure.sync_from_payload(DaxModelSyncPayload { functions: vec![],
         tables: vec![],
         relationships: vec![],
         measures: vec![DaxMeasureInput { name: "TotalValor".into(),
