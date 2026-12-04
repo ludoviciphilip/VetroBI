@@ -1469,3 +1469,39 @@ export async function getStartupFile(): Promise<string | null> {
 export async function listenOpenFile(handler: (path: string) => void): Promise<UnlistenFn> {
   return await listen<string>(OPEN_FILE_EVENT, event => handler(event.payload));
 }
+
+// ---------------------------------------------------------------------
+// v0.13 Rodada 2 (Frente E): Paleta de Comandos + Múltiplas Janelas.
+// Wrappers acrescentados aqui no FIM do arquivo, como pedido pelas regras
+// duras da rodada.
+// ---------------------------------------------------------------------
+
+let newWindowCounter = 0;
+
+/**
+ * Abre uma NOVA janela do app (label única, ex.: `project-3`), cada uma
+ * com seu próprio contexto JS e portanto seu próprio Zustand store — cada
+ * janela tem o seu projeto. ATENÇÃO (ver docs/V013.md §E "Múltiplas
+ * janelas — plano"): o motor Rust (`AppState.dax_model`/`db`) ainda é
+ * GLOBAL no processo, então duas janelas hoje leem/escrevem o MESMO
+ * modelo DAX/DuckDB no backend — o isolamento por janela é um plano
+ * documentado, não implementado nesta rodada (risco grande demais para
+ * fazer com segurança no tempo desta frente). No-op fora do Tauri.
+ */
+export async function openNewAppWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+  newWindowCounter += 1;
+  const label = `window-${Date.now().toString(36)}-${newWindowCounter}`;
+  const win = new WebviewWindow(label, {
+    url: '/',
+    title: 'VetroBI',
+    width: 1280,
+    height: 800,
+  });
+  await new Promise<void>((resolve, reject) => {
+    void win.once('tauri://created', () => resolve());
+    void win.once('tauri://error', (e) => reject(new Error(String(e.payload))));
+  });
+}
+

@@ -455,6 +455,17 @@ export const Ribbon: React.FC<{
     }
   };
 
+  // v0.13 Rodada 2 (Frente E): a Paleta de Comandos ('Exportar .pbip') só
+  // dispara este evento — a lógica real (diálogo de pasta, confirmação de
+  // sobrescrita) continua só aqui, em `handleExportPbip`, para não duplicar.
+  useEffect(() => {
+    return subscribeShortcutAction(action => {
+      if (action === 'export-pbip') {
+        void handleExportPbip();
+      }
+    });
+  }, [handleExportPbip]);
+
   const handleImportInsight = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;

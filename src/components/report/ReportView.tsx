@@ -150,6 +150,19 @@ export const ReportView: React.FC = () => {
     [setSelectedVisualId, toggleVisualSelection]
   );
 
+  // v0.13 Rodada 2 (Frente E): a Paleta de Comandos seleciona um visual e
+  // pede para rolar até ele via `pendingScrollToVisualId` (ver
+  // src/lib/commandPalette.ts) — procura `[data-visual-id]` (ver acima,
+  // tanto no layout mobile quanto no canvas livre) e limpa o pedido.
+  const pendingScrollToVisualId = useBiStore(s => s.pendingScrollToVisualId);
+  const setPendingScrollToVisualId = useBiStore(s => s.setPendingScrollToVisualId);
+  useEffect(() => {
+    if (!pendingScrollToVisualId) return;
+    const el = document.querySelector(`[data-visual-id="${pendingScrollToVisualId}"]`);
+    el?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    setPendingScrollToVisualId(null);
+  }, [pendingScrollToVisualId, setPendingScrollToVisualId]);
+
   useEffect(() => {
     const isEditableElement = (el: EventTarget | null) => {
       const htmlEl = el as HTMLElement | null;
@@ -341,7 +354,7 @@ export const ReportView: React.FC = () => {
               {activePage?.name || 'Página'} (Layout Celular)
             </div>
             {visibleVisuals.map(visual => (
-              <div key={visual.id} className="relative h-[220px] w-full shrink-0">
+              <div key={visual.id} data-visual-id={visual.id} className="relative h-[220px] w-full shrink-0">
                 <ErrorBoundary fallbackTitle={visual.title}>
                   <VisualCard
                     visual={visual}
@@ -467,15 +480,17 @@ export const ReportView: React.FC = () => {
                     if (visual.formatConfig?.hidden) return null;
                     const visSelected = selectedVisualIds.includes(visual.id) || selectedVisualId === visual.id;
                     return (
-                      <ErrorBoundary key={visual.id} fallbackTitle={visual.title}>
-                        <VisualCard
-                          visual={visual}
-                          isSelected={visSelected}
-                          isMultiSelected={isMulti && selectedVisualIds.includes(visual.id)}
-                          onSelect={handleSelectVisual}
-                          onSnapGuidesChange={setSnapGuides}
-                        />
-                      </ErrorBoundary>
+                      <div key={visual.id} data-visual-id={visual.id} style={{ display: 'contents' }}>
+                        <ErrorBoundary fallbackTitle={visual.title}>
+                          <VisualCard
+                            visual={visual}
+                            isSelected={visSelected}
+                            isMultiSelected={isMulti && selectedVisualIds.includes(visual.id)}
+                            onSelect={handleSelectVisual}
+                            onSnapGuidesChange={setSnapGuides}
+                          />
+                        </ErrorBoundary>
+                      </div>
                     );
                   })}
 
