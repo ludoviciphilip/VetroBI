@@ -14,7 +14,7 @@
 
 use crate::engine::DuckDbStore;
 use crate::etl::commands::{etl_apply_impl, etl_from_m_impl, etl_load_raw_impl};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 fn scratch_dir() -> Option<PathBuf> {
@@ -23,7 +23,7 @@ fn scratch_dir() -> Option<PathBuf> {
     p.join("Rhino Bip.pbip").exists().then_some(p)
 }
 
-fn m_script_of(dir: &PathBuf, table: &str) -> String {
+fn m_script_of(dir: &Path, table: &str) -> String {
     let tm = std::fs::read_to_string(
         dir.join(format!("Rhino Bip.SemanticModel/definition/tables/{table}.tmdl")),
     )
@@ -44,7 +44,7 @@ fn refresh_etl_table_like_frontend(
     db: &DuckDbStore,
     table: &str,
     m_script: &str,
-    xlsx_path: &PathBuf,
+    xlsx_path: &Path,
 ) -> (usize, std::time::Duration, std::time::Duration) {
     let parsed = etl_from_m_impl(table, m_script).unwrap();
     let mut q = parsed.query;
