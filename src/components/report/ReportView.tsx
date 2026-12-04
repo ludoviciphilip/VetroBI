@@ -452,6 +452,7 @@ export const ReportView: React.FC = () => {
 
                 <div
                   ref={canvasRef}
+                  id="vetrobi-report-canvas"
                   onClick={handleCanvasClick}
                   style={{
                     transform: canvasZoom !== 100 ? `scale(${canvasZoom / 100})` : undefined,
