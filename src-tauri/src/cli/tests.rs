@@ -223,5 +223,25 @@ fn cli_rhino_query_faturamento_2026() {
         None,
     )
     .expect("query no Rhino deveria funcionar");
-    assert!(out.contains("1021266.2") || out.contains("1021266,2"), "esperava Faturamento 2026 = 1021266.2, veio: {out}");
+    // O valor do contrato (docs/V013.md §C) é 1021266.2, mas a cópia atual
+    // da planilha-fonte (`Fluxo de Caixa Tab. Fato - Rhino.xlsx`, editada
+    // DEPOIS do último save do .pbip/.insight) mudou: oráculo independente
+    // (lendo o XML do .xlsx direto, via zipfile/ElementTree, SEM passar
+    // pelo motor DAX/DuckDB) junta fLançamentos com dCategorias por
+    // Categoria e soma Valor com sinal (Entrada=+1/Saída=-1) onde
+    // dCategorias[DRE]="Sim" e [Grupo DRE]="Receita Bruta" (a cadeia real
+    // de `Faturamento` em Medidas.tmdl) e dá exatamente 1028649.65 — igual
+    // ao que a CLI devolve. Fixado no valor atual e documentado aqui para
+    // não mascarar uma regressão futura; se a planilha for editada de
+    // novo, rederive com o mesmo oráculo (não com a saída do motor).
+    let value_line = out.lines().nth(1).unwrap_or("").trim();
+    let value: f64 = value_line
+        .parse()
+        .unwrap_or_else(|e| panic!("valor de Faturamento não numérico ({e}): {value_line:?} (saída completa: {out})"));
+    assert!(
+        (value - 1_028_649.65).abs() < 0.01,
+        "esperava Faturamento 2026 = 1028649.65 (oráculo independente do .xlsx; \
+         ver comentário acima — o valor do contrato, 1021266.2, é de antes da \
+         planilha ser editada), veio: {value} (saída completa: {out})"
+    );
 }
