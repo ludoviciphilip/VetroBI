@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MoreHorizontal, Check, ChevronRight, ArrowDownWideNarrow, ArrowUpNarrowWide } from 'lucide-react';
+import { MoreHorizontal, Check, ChevronRight, ArrowDownWideNarrow, ArrowUpNarrowWide, Download, FileSpreadsheet, ImageDown, Copy } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 
 export interface SortableField {
@@ -7,6 +7,20 @@ export interface SortableField {
   field: string;
   /** Label shown in the menu. */
   label: string;
+}
+
+/**
+ * v0.13 Rodada 2, Frente D (docs/V013.md §D): itens de "Exportar dados" e
+ * "Copiar como imagem"/"Salvar PNG" acrescentados a este MESMO menu "..."
+ * (regra da rodada: só acrescentar itens no menu de contexto do visual,
+ * não criar um menu novo). Cada handler decide seu próprio diálogo nativo
+ * de salvar — este componente só desenha os itens.
+ */
+export interface VisualExportActions {
+  onExportCsv: () => void;
+  onExportXlsx: () => void;
+  onCopyImage: () => void;
+  onSavePng: () => void;
 }
 
 interface VisualSortMenuProps {
@@ -17,6 +31,10 @@ interface VisualSortMenuProps {
   activeOrder: 'asc' | 'desc';
   onSelectField: (field: string) => void;
   onSelectOrder: (order: 'asc' | 'desc') => void;
+  /** Direção crescente/decrescente só faz sentido com classificação — quando
+   * `false` (ex. cartão, textbox), o menu mostra só os itens de exportação. */
+  showSortDirection?: boolean;
+  exportActions?: VisualExportActions;
 }
 
 /**
@@ -29,6 +47,8 @@ export const VisualSortMenu: React.FC<VisualSortMenuProps> = ({
   activeOrder,
   onSelectField,
   onSelectOrder,
+  showSortDirection = true,
+  exportActions,
 }) => {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -139,30 +159,91 @@ export const VisualSortMenu: React.FC<VisualSortMenuProps> = ({
             </div>
           )}
           {fields.length > 0 && <div className="my-1 border-t border-slate-100 dark:border-slate-700" />}
-          {(['desc', 'asc'] as const).map(order => {
-            const checked = activeOrder === order;
-            return (
+          {showSortDirection &&
+            (['desc', 'asc'] as const).map(order => {
+              const checked = activeOrder === order;
+              return (
+                <button
+                  key={order}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={checked}
+                  onClick={() => {
+                    onSelectOrder(order);
+                    setOpen(false);
+                  }}
+                  className={`${itemCls} ${checked ? 'font-semibold' : ''}`}
+                >
+                  {checkSlot(checked)}
+                  {order === 'desc' ? (
+                    <ArrowDownWideNarrow className="w-3.5 h-3.5 text-slate-400" />
+                  ) : (
+                    <ArrowUpNarrowWide className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                  <span>{order === 'desc' ? t.visualCard.sortDescending : t.visualCard.sortAscending}</span>
+                </button>
+              );
+            })}
+          {exportActions && (
+            <>
+              {(showSortDirection || fields.length > 0) && (
+                <div className="my-1 border-t border-slate-100 dark:border-slate-700" />
+              )}
               <button
-                key={order}
                 type="button"
-                role="menuitemradio"
-                aria-checked={checked}
+                role="menuitem"
                 onClick={() => {
-                  onSelectOrder(order);
+                  exportActions.onExportCsv();
                   setOpen(false);
                 }}
-                className={`${itemCls} ${checked ? 'font-semibold' : ''}`}
+                className={itemCls}
               >
-                {checkSlot(checked)}
-                {order === 'desc' ? (
-                  <ArrowDownWideNarrow className="w-3.5 h-3.5 text-slate-400" />
-                ) : (
-                  <ArrowUpNarrowWide className="w-3.5 h-3.5 text-slate-400" />
-                )}
-                <span>{order === 'desc' ? t.visualCard.sortDescending : t.visualCard.sortAscending}</span>
+                <span className="w-3.5 h-3.5 shrink-0" />
+                <Download className="w-3.5 h-3.5 text-slate-400" />
+                <span>{t.visualCard.exportCsv}</span>
               </button>
-            );
-          })}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  exportActions.onExportXlsx();
+                  setOpen(false);
+                }}
+                className={itemCls}
+              >
+                <span className="w-3.5 h-3.5 shrink-0" />
+                <FileSpreadsheet className="w-3.5 h-3.5 text-slate-400" />
+                <span>{t.visualCard.exportXlsx}</span>
+              </button>
+              <div className="my-1 border-t border-slate-100 dark:border-slate-700" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  exportActions.onCopyImage();
+                  setOpen(false);
+                }}
+                className={itemCls}
+              >
+                <span className="w-3.5 h-3.5 shrink-0" />
+                <Copy className="w-3.5 h-3.5 text-slate-400" />
+                <span>{t.visualCard.copyImage}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  exportActions.onSavePng();
+                  setOpen(false);
+                }}
+                className={itemCls}
+              >
+                <span className="w-3.5 h-3.5 shrink-0" />
+                <ImageDown className="w-3.5 h-3.5 text-slate-400" />
+                <span>{t.visualCard.savePng}</span>
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

@@ -34,6 +34,15 @@ clap = { version = "4", features = ["derive"] }
 # Frente C: `vetrobi export --format xlsx`. `calamine` (já no Cargo.toml) só
 # lê planilhas; escrever .xlsx exige uma crate própria.
 rust_xlsxwriter = "0.80"
+# Rodada 2, Frente D (docs/V013.md §D): PDF do relatório, montado no Rust a
+# partir de PNGs já renderizados no frontend (ECharts getDataURL / captura
+# HTML em 2x — ver `export/mod.rs` para a justificativa completa). MIT,
+# puro Rust, sem dependência de um motor de render externo (headless
+# Chromium etc.), o que combina com o binário único da CLI (frente C).
+printpdf = "0.7"
+# Decodifica os PNGs recebidos para pixels crus antes de embutir no PDF
+# (o printpdf 0.7 não lê PNG sozinho sem isso). MIT/Apache-2.0.
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 # Frente C: segunda instância manda o arquivo para a janela já aberta
@@ -52,6 +61,9 @@ keyring = { version = "3", features = ["apple-native"] }
 
 [dev-dependencies]
 tempfile = "3"
+# Só para os testes do PDF (Frente D): reabre o arquivo gerado e confere o
+# número de páginas. MIT, não entra no binário de produção.
+lopdf = "0.34"
 
 # Debuginfo completo de DuckDB/arrow/gtk gerava ~4 GB por build de debug
 # (libvetrobi_lib.a + .so) e o target/ chegou a 107 GB. Só tabelas de linha
