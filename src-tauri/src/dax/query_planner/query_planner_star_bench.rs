@@ -52,7 +52,7 @@ fn seed_star_schema(conn: &Connection, n: i64) {
     .expect("seed synthetic star schema");
 }
 
-fn sync_payload() -> DaxModelSyncPayload { functions: vec![],
+fn sync_payload() -> DaxModelSyncPayload {
     DaxModelSyncPayload { functions: vec![],
         tables: vec![
             DaxTableInput { calculation_group: None, 

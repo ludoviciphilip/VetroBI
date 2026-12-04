@@ -927,7 +927,7 @@ pub struct DaxTableInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DaxModelSyncPayload { functions: vec![],
+pub struct DaxModelSyncPayload {
     pub tables: Vec<DaxTableInput>,
     pub relationships: Vec<DaxRelationshipInput>,
     pub measures: Vec<DaxMeasureInput>,

@@ -51,7 +51,7 @@ fn seed_big_table(conn: &Connection, n: i64) {
     .expect("seed synthetic fact table");
 }
 
-fn sync_payload() -> DaxModelSyncPayload { functions: vec![],
+fn sync_payload() -> DaxModelSyncPayload {
     DaxModelSyncPayload { functions: vec![],
         tables: vec![DaxTableInput { calculation_group: None, 
             name: "big".into(),
