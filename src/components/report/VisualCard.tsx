@@ -25,12 +25,11 @@ import {
 import { Visual, Filter as BiFilter } from '../../types/bi';
 import { useBiStore } from '../../store/useBiStore';
 import { formatValue, formatCurrency, formatNumber, formatPercent, getCurrencySymbol } from '../../lib/formatter';
-import { isTauriRuntime, queryVisualNative, queryTableNative, queryScatterNative, NativeVisualQueryResult, NativeTableQueryResult, NativeScatterQueryResult } from '../../bridge/tauriBridge';
 import { ErrorBoundary } from '../shared/ErrorBoundary';
 import { VisualCalculationModal } from '../modals/VisualCalculationModal';
 import { useTranslation } from '../../i18n';
 import { getEffectiveCanvasSize } from '../../lib/canvasPresets';
-import { applyVisualSort, buildVisualSortSpec, fieldMatches, sortCategoryLabelsWithKeys, CategorySeriesData } from '../../lib/visualSort';
+import { fieldMatches } from '../../lib/visualSort';
 import { VisualSortMenu } from './VisualSortMenu';
 import { SlicerBody } from './slicer';
 import {
@@ -53,7 +52,6 @@ import {
 } from './blankMember';
 import { resolveTooltipPage, buildTemporaryFilters, useTooltipHover, TooltipPopover } from './tooltipPage';
 import { useVisualDrill } from './drill';
-import { toNativeFilters } from './drill/engineQuery';
 import type { DrillFilterSpec } from '../../lib/drill';
 import { buildEChartsOption } from './visuals/chartOptions/buildEChartsOption';
 import { useCrossFilter } from './useCrossFilter';
@@ -65,6 +63,7 @@ import { MultiCardVisual } from './visuals/MultiCardVisual';
 import { SlicerVisual } from './visuals/SlicerVisual';
 import { LegacyMatrixVisual } from './visuals/LegacyMatrixVisual';
 import { TableVisual } from './visuals/TableVisual';
+import { useVisualData, NATIVE_TABLE_PAGE_SIZE } from './visuals/useVisualData';
 
 export interface SnapGuide {
   orientation: 'v' | 'h';
@@ -85,8 +84,6 @@ interface VisualCardProps {
   /** Renderização dentro do popover de dica de ferramenta: sem interação e sem dica própria (evita recursão). */
   isTooltipPreview?: boolean;
 }
-
-const nativeQueryCache = new Map<string, NativeVisualQueryResult>();
 
 export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSelected, isMultiSelected, onSelect, onSnapGuidesChange, isMobile, extraFilters, extraDrillFilters, isTooltipPreview }) => {
   const cardRef = useRef<HTMLDivElement>(null);
@@ -123,7 +120,6 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
   const [showRawTable, setShowRawTable] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isVisualCalcModalOpen, setIsVisualCalcModalOpen] = useState(false);
-  const [expandedMatrixRows, setExpandedMatrixRows] = useState<Record<string, boolean>>({});
 
   // Currency Field Detection
   const isCurrencyField = (fieldName: string): boolean => {
@@ -382,22 +378,6 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
     window.addEventListener('mouseup', onMouseUp);
   };
 
-  // v0.12 Rodada 2 Frente D2: todo visual (exceto botão-de-ação/caixa-de-texto)
-  // tem um caminho nativo (Rust) — `queryError` agora vem só de uma falha real
-  // na consulta nativa, nunca de um fallback TS (que saiu com `globalDataEngine`).
-  const [queryError, setQueryError] = useState<string | null>(null);
-  const emptyQueryResult = useMemo(
-    () => ({ categories: [] as string[], series: [] as { name: string; data: (number | null)[] }[] }),
-    []
-  );
-
-  const supportsNativeRustQuery =
-    isTauriRuntime() &&
-    visual.type !== 'action-button' &&
-    visual.type !== 'textbox' &&
-    visual.type !== 'table' &&
-    visual.type !== 'scatter';
-
   // v0.10 Frente G: drill-down hierárquico (gráficos) e matriz com N níveis.
   const drill = useVisualDrill(visual, filters, {
     onShowTable: () => setShowRawTable(true),
@@ -405,342 +385,31 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
     extraDrillFilters,
   });
 
-  const nativeCacheKey = useMemo(() => {
-    if (!supportsNativeRustQuery) return '';
-    // Sort/limit are applied client-side after the native query, so they don't invalidate it.
-    const { sortField: _sf, sortOrder: _so, limit: _lim, ...nativeDc } = visual.dataConfig;
-    return `${dataVersion}|${tables.length}:${measures.length}|${visual.id}|${visual.type}|${JSON.stringify(nativeDc)}|${JSON.stringify(filters)}`;
-  }, [supportsNativeRustQuery, dataVersion, tables.length, measures.length, visual.id, visual.type, visual.dataConfig, filters]);
-
-  const [asyncNativeResult, setAsyncNativeResult] = useState<NativeVisualQueryResult | null>(() =>
-    nativeCacheKey ? nativeQueryCache.get(nativeCacheKey) ?? null : null
-  );
-
-  useEffect(() => {
-    if (!supportsNativeRustQuery || !nativeCacheKey) return;
-    const cached = nativeQueryCache.get(nativeCacheKey);
-    if (cached) {
-      setAsyncNativeResult(cached);
-      setQueryError(null);
-      return;
-    }
-
-    let cancelled = false;
-    // v0.12 (membro em branco): reusa `toNativeFilters` (mesma conversão da
-    // tabela/scatter nesta tela, agora também troca o sentinela "Sem dados"
-    // de volta para `null` — ver `blankMember.ts`) em vez de duplicar a
-    // lógica aqui com um `values` sem essa troca.
-    const nativeFilters = toNativeFilters(filters);
-
-    queryVisualNative({
-      visualId: visual.id,
-      visualType: visual.type,
-      tableId: visual.dataConfig.tableId,
-      xAxisField: visual.dataConfig.xAxisField,
-      legendField: visual.dataConfig.legendField,
-      yAxisFields: visual.dataConfig.yAxisFields || [],
-      aggregation: visual.dataConfig.aggregation,
-      filters: nativeFilters,
-      // v0.11 Rodada 2, Frente E: evaluated in Rust over this request's own
-      // categories/series grid — see `dax::visual_calcs::formula`.
-      visualCalculations: (visual.dataConfig.visualCalculations || visual.visualCalculations || [])
-        .filter(c => c.name && c.formula)
-        .map(c => ({ name: c.name, formula: c.formula })),
-    })
-      .then(res => {
-        if (cancelled) return;
-        if (nativeQueryCache.size >= 250) nativeQueryCache.clear();
-        nativeQueryCache.set(nativeCacheKey, res);
-        setAsyncNativeResult(res);
-        setQueryError(null);
-        useBiStore.getState().recordPerformanceMetric({
-          visualId: visual.id,
-          visualTitle: visual.title,
-          queryTimeMs: res.queryTimeMs,
-          renderTimeMs: 0,
-          rowCount: res.categories.length,
-        });
-      })
-      .catch((err: any) => {
-        if (cancelled) return;
-        setAsyncNativeResult(null);
-        setQueryError(err?.message || String(err));
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [supportsNativeRustQuery, nativeCacheKey]);
-
-  // ===========================================================================
-  // v0.11 Rodada 2, Frente E: native "table" query — paginated (offset/limit),
-  // never loads `table.rows` (the 5.000-row preview). Total row + min/max for
-  // conditional-formatting gradients come from the engine over ALL rows.
-  // ===========================================================================
-  const NATIVE_TABLE_PAGE_SIZE = 50;
-  const [tableOffset, setTableOffset] = useState(0);
-  const [nativeTableResult, setNativeTableResult] = useState<NativeTableQueryResult | null>(null);
-  const tableSourceTable = useMemo(
-    () => tables.find(t => t.id === visual.dataConfig.tableId),
-    [tables, visual.dataConfig.tableId]
-  );
-  // Mirrors the previous TS table render, which only ever showed the first 6
-  // raw columns (`Object.keys(row).slice(0, 6)`).
-  const tableRawFields = useMemo(
-    () => (tableSourceTable?.columns || []).slice(0, 6).map(c => c.name),
-    [tableSourceTable]
-  );
-
-  useEffect(() => {
-    setTableOffset(0);
-    setNativeTableResult(null);
-  }, [visual.id, visual.dataConfig.tableId, visual.dataConfig.sortField, visual.dataConfig.sortOrder, visual.dataConfig.limit, filters, dataVersion]);
-
-  useEffect(() => {
-    if (visual.type !== 'table' || !isTauriRuntime() || tableRawFields.length === 0) return;
-    let cancelled = false;
-    const sortMeta = tableSourceTable?.columns.find(c => fieldMatches(c.name, visual.dataConfig.sortField));
-    queryTableNative({
-      tableId: visual.dataConfig.tableId,
-      rawFields: tableRawFields,
-      filters: toNativeFilters(filters),
-      sortField: visual.dataConfig.sortField,
-      sortByColumn: sortMeta?.sortByColumn,
-      sortOrder: visual.dataConfig.sortOrder === 'desc' ? 'desc' : 'asc',
-      topN: visual.dataConfig.limit || 0,
-      offset: tableOffset,
-      limit: NATIVE_TABLE_PAGE_SIZE,
-    })
-      .then(res => {
-        if (!cancelled) setNativeTableResult(res);
-      })
-      .catch(() => {
-        // Mantém o resultado anterior; a UI mostra "carregando" enquanto nulo.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    visual.type,
-    visual.id,
-    visual.dataConfig.tableId,
-    visual.dataConfig.sortField,
-    visual.dataConfig.sortOrder,
-    visual.dataConfig.limit,
-    tableRawFields,
-    tableSourceTable,
-    filters,
+  // v0.13 Rodada 2, Frente F: busca de dados nativa (query_visual_native,
+  // tabela paginada, dispersão, linhas brutas, expansão da matriz "antiga")
+  // extraída para `useVisualData` — ver `visuals/useVisualData.ts` e os
+  // testes de ponta a ponta em `__tests__/visualCardDataFetch.test.tsx`
+  // (escritos ANTES da extração, continuam passando sem mudança).
+  const {
+    queryError,
+    queryResult,
+    supportsNativeRustQuery,
+    nativeTableResult,
     tableOffset,
-  ]);
-
-  // ===========================================================================
-  // v0.11 Rodada 2, Frente E: native "scatter" query — Power-BI-style
-  // deterministic point sampling (default ~3.500 points, `sampled` tells the
-  // UI to show an honest "mostrando N de M pontos" warning instead of
-  // silently dropping data).
-  // ===========================================================================
-  const [nativeScatterResult, setNativeScatterResult] = useState<NativeScatterQueryResult | null>(null);
-
-  useEffect(() => {
-    if (visual.type !== 'scatter' || !isTauriRuntime()) return;
-    const xField = visual.dataConfig.xAxisField;
-    const yField = visual.dataConfig.yAxisFields?.[0];
-    if (!xField || !yField) return;
-    let cancelled = false;
-    setNativeScatterResult(null);
-    queryScatterNative({
-      tableId: visual.dataConfig.tableId,
-      detailField: visual.dataConfig.legendField || xField,
-      xField,
-      yField,
-      legendField: visual.dataConfig.legendField,
-      aggregation: visual.dataConfig.aggregation,
-      filters: toNativeFilters(filters),
-    })
-      .then(res => {
-        if (!cancelled) setNativeScatterResult(res);
-      })
-      .catch(() => {
-        // Mantém o resultado anterior.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    visual.type,
-    visual.id,
-    visual.dataConfig.tableId,
-    visual.dataConfig.xAxisField,
-    visual.dataConfig.yAxisFields,
-    visual.dataConfig.legendField,
-    visual.dataConfig.aggregation,
-    filters,
+    setTableOffset,
+    nativeScatterResult,
+    rawRows,
+    fetchRawRowsForExport,
+    expandedMatrixRows,
+    setExpandedMatrixRows,
+    expandedMatrixChildRows,
+  } = useVisualData(visual, filters, {
+    tables,
+    measures,
     dataVersion,
-  ]);
-
-  // ===========================================================================
-  // v0.12 Rodada 2 Frente D2: linhas BRUTAS (raw rows) para o overlay "Ver como
-  // tabela" (drill menu) e para exportar CSV — sem equivalente em
-  // `NativeVisualQueryResult` (que só tem categorias/séries agregadas), então
-  // é uma consulta nativa própria (`query_table_native`, igual à usada pelo
-  // visual "table"), com as primeiras colunas da tabela de origem. Só roda
-  // enquanto o overlay está aberto (não a cada render do gráfico).
-  // ===========================================================================
-  const [rawTableResult, setRawTableResult] = useState<NativeTableQueryResult | null>(null);
-  useEffect(() => {
-    if (!showRawTable || !isTauriRuntime()) {
-      setRawTableResult(null);
-      return;
-    }
-    const srcTable = tables.find(t => t.id === visual.dataConfig.tableId);
-    const rawFields = (srcTable?.columns || []).slice(0, 7).map(c => c.name);
-    if (rawFields.length === 0) {
-      setRawTableResult(null);
-      return;
-    }
-    let cancelled = false;
-    queryTableNative({
-      tableId: visual.dataConfig.tableId,
-      rawFields,
-      filters: toNativeFilters(filters),
-      sortOrder: 'asc',
-      topN: 0,
-      offset: 0,
-      limit: 30,
-    })
-      .then(res => {
-        if (!cancelled) setRawTableResult(res);
-      })
-      .catch(() => {
-        if (!cancelled) setRawTableResult(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [showRawTable, visual.id, visual.dataConfig.tableId, filters, dataVersion, tables]);
-
-  const rawRows = useMemo(() => {
-    if (!rawTableResult) return [] as Record<string, any>[];
-    const cols = rawTableResult.columns;
-    return rawTableResult.rows.map(r => Object.fromEntries(cols.map((c, i) => [c, r.values[i]])));
-  }, [rawTableResult]);
-
-  /** Busca linhas brutas na hora (export CSV) — mesma consulta de `rawRows`, sob demanda. */
-  const fetchRawRowsForExport = useCallback(async (): Promise<Record<string, any>[]> => {
-    const srcTable = tables.find(t => t.id === visual.dataConfig.tableId);
-    const rawFields = (srcTable?.columns || []).slice(0, 7).map(c => c.name);
-    if (rawFields.length === 0) return [];
-    try {
-      const res = await queryTableNative({
-        tableId: visual.dataConfig.tableId,
-        rawFields,
-        filters: toNativeFilters(filters),
-        sortOrder: 'asc',
-        topN: 0,
-        offset: 0,
-        limit: 5000,
-      });
-      return res.rows.map(r => Object.fromEntries(res.columns.map((c, i) => [c, r.values[i]])));
-    } catch {
-      return [];
-    }
-  }, [tables, visual.dataConfig.tableId, filters]);
-
-  // v0.12 Rodada 2 Frente D2: a matriz "antiga" (1 nível de linha com
-  // `drillFields` legado, sem `matrixFields` N-níveis — ver `drill.renderMatrix`
-  // acima, que cobre o caso com hierarquia real) expande uma linha mostrando as
-  // linhas-filhas num campo de drill; antes avaliava isso com `globalDataEngine`
-  // na hora do render — agora é uma consulta nativa, cacheada por categoria-pai.
-  const [expandedMatrixChildRows, setExpandedMatrixChildRows] = useState<Record<string, NativeVisualQueryResult | null>>({});
-  useEffect(() => {
-    if (visual.type !== 'matrix') return;
-    const childField = visual.dataConfig.drillFields?.[0];
-    if (!childField) return;
-    const expandedCats = Object.keys(expandedMatrixRows).filter(k => expandedMatrixRows[k]);
-    const toFetch = expandedCats.filter(cat => !(cat in expandedMatrixChildRows));
-    if (toFetch.length === 0) return;
-    let cancelled = false;
-    const rawParent = visual.dataConfig.xAxisField || '';
-    const [pTbl, pCol] = rawParent.includes('.') ? rawParent.split('.', 2) : [visual.dataConfig.tableId, rawParent];
-    const childSortField =
-      visual.dataConfig.sortField && fieldMatches(visual.dataConfig.sortField, rawParent) ? childField : visual.dataConfig.sortField;
-    toFetch.forEach(parentCat => {
-      const parentFilter: BiFilter = {
-        id: `__matrix_expand_${visual.id}`,
-        level: 'visual',
-        tableId: pTbl,
-        column: pCol,
-        operator: 'equals',
-        value: parentCat,
-      };
-      queryVisualNative({
-        visualId: `${visual.id}__child_${parentCat}`,
-        visualType: visual.type,
-        tableId: visual.dataConfig.tableId,
-        xAxisField: childField,
-        legendField: visual.dataConfig.legendField,
-        yAxisFields: visual.dataConfig.yAxisFields || [],
-        aggregation: visual.dataConfig.aggregation,
-        filters: toNativeFilters([...filters, parentFilter]),
-      })
-        .then(res => {
-          if (cancelled) return;
-          void childSortField;
-          setExpandedMatrixChildRows(prev => ({ ...prev, [parentCat]: res }));
-        })
-        .catch(() => {
-          if (!cancelled) setExpandedMatrixChildRows(prev => ({ ...prev, [parentCat]: null }));
-        });
-    });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visual.type, visual.id, visual.dataConfig.drillFields, visual.dataConfig.xAxisField, visual.dataConfig.tableId, visual.dataConfig.legendField, visual.dataConfig.yAxisFields, visual.dataConfig.aggregation, expandedMatrixRows, filters]);
-
-  const queryResult = useMemo(() => {
-    if (visual.type === 'action-button' || visual.type === 'textbox') {
-      return { ...emptyQueryResult, rawRows: [] as Record<string, any>[] };
-    }
-    if (drill.chartResult) return { ...emptyQueryResult, ...drill.chartResult, rawRows };
-    if (supportsNativeRustQuery && asyncNativeResult) {
-      // The native engine returns categories unsorted and without TopN; apply the
-      // exact same shared sort (+ limit after sort) as the JS QueryPlanner.
-      // v0.12 blank-protocol: `categoryKeys` (typed, `null` = membro em
-      // branco) is carried through sort/limit IN LOCKSTEP with
-      // `categories`/`series` (same permutation, never re-derived from the
-      // label), so every consumer below can keep deciding "em branco" by
-      // KEY instead of by matching the rendered text.
-      let nativeData: CategorySeriesData = {
-        categories: asyncNativeResult.categories,
-        series: asyncNativeResult.series,
-        categoryKeys: asyncNativeResult.categoryKeys,
-      };
-      if (visual.type === 'slicer') {
-        const slicerSpec = buildVisualSortSpec(visual, tables, measures);
-        const sorted = sortCategoryLabelsWithKeys(
-          nativeData.categories,
-          nativeData.categoryKeys,
-          visual.dataConfig.sortOrder === 'desc' ? 'desc' : 'asc',
-          slicerSpec?.categorySortKeys
-        );
-        nativeData = { ...nativeData, categories: sorted.labels, categoryKeys: sorted.categoryKeys };
-      } else if (sortMenuKind(visual) === 'fields' && visual.dataConfig.xAxisField) {
-        const spec = buildVisualSortSpec(visual, tables, measures);
-        if (spec) nativeData = applyVisualSort(nativeData, spec);
-      }
-      return {
-        categories: nativeData.categories,
-        series: nativeData.series,
-        categoryKeys: nativeData.categoryKeys,
-        legendKeys: asyncNativeResult.legendKeys,
-        summaryValue: asyncNativeResult.summaryValue ?? undefined,
-        queryTimeMs: asyncNativeResult.queryTimeMs,
-        rawRows,
-      };
-    }
-    return { ...emptyQueryResult, rawRows };
-  }, [supportsNativeRustQuery, asyncNativeResult, emptyQueryResult, rawRows, visual, tables, measures, drill.chartResult]);
+    drillChartResult: drill.chartResult,
+    showRawTable,
+  });
 
   // "Classificar por" — shared by the header "..." menu and table/matrix header clicks
   const sortKind = sortMenuKind(visual);
