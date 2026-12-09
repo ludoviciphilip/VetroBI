@@ -11,7 +11,7 @@ use crate::AppState;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as JsonValue};
 use std::path::{Path, PathBuf};
-use tauri::State;
+use tauri::{State, Window};
 
 pub const DEFAULT_PREVIEW_LIMIT: usize = 1000;
 pub const MAX_PREVIEW_LIMIT: usize = 100_000;
@@ -237,29 +237,34 @@ pub fn etl_step_m_impl(query: &EtlQuery, index: usize) -> Result<String, String>
 
 #[tauri::command]
 pub fn etl_load_raw(
+    window: Window,
     state: State<'_, AppState>,
     query: String,
     source: EtlSource,
     pbip_root: Option<String>,
 ) -> Result<RawLoadResult, String> {
+    let engine = state.engine_for(window.label())?;
     let root = pbip_root.filter(|s| !s.trim().is_empty()).map(PathBuf::from);
-    etl_load_raw_impl(&state.db, &query, &source, root.as_deref())
+    etl_load_raw_impl(&engine.db, &query, &source, root.as_deref())
 }
 
 #[tauri::command]
 pub fn etl_preview(
+    window: Window,
     state: State<'_, AppState>,
     query: EtlQuery,
     upto_step: Option<i64>,
     limit: Option<usize>,
 ) -> Result<PreviewResult, String> {
-    etl_preview_impl(&state.db, &query, upto_step, limit)
+    let engine = state.engine_for(window.label())?;
+    etl_preview_impl(&engine.db, &query, upto_step, limit)
 }
 
 #[tauri::command]
 /// `None` (JSON null): the query yields no columns, e.g. the measures host table.
-pub fn etl_apply(state: State<'_, AppState>, query: EtlQuery, target_table: String) -> Result<Option<ImportedTablePayload>, String> {
-    etl_apply_inner(&state.db, &query, &target_table)
+pub fn etl_apply(window: Window, state: State<'_, AppState>, query: EtlQuery, target_table: String) -> Result<Option<ImportedTablePayload>, String> {
+    let engine = state.engine_for(window.label())?;
+    etl_apply_inner(&engine.db, &query, &target_table)
 }
 
 #[tauri::command]
