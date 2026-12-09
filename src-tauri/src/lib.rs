@@ -20,6 +20,8 @@ mod tests_cov_dax;
 mod tests_cov_pbi;
 #[cfg(test)]
 mod tests_cov_updater;
+#[cfg(test)]
+mod tests_window_engine;
 
 use connectors::{
     CredentialStore, ConnectionManager, ConnectorConfig, DbConnectionInfo, DbSchemaInfo,
@@ -34,20 +36,94 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
-use tauri::State;
+use std::sync::{Arc, Mutex};
+use tauri::{Manager, State, Window, WindowEvent};
 
-pub struct AppState {
+/// v0.14 Frente G: o motor (DuckDB + DaxModel + conexões externas) de UMA
+/// janela. Cada `WebviewWindow` tem o seu próprio `WindowEngine`, criado na
+/// primeira vez que algum comando dessa janela é chamado (ver
+/// `AppState::engine_for`) e destruído quando a janela fecha (ver
+/// `AppState::drop_engine`, chamado em `WindowEvent::Destroyed`). Tabelas
+/// DuckDB e o `DaxModel` de uma janela nunca aparecem em outra.
+pub struct WindowEngine {
     pub db: DuckDbStore,
     pub dax_model: Mutex<DaxModel>,
-    /// Pacote de atualização já verificado (assinatura + SHA). O frontend só
-    /// pode pedir para instalar este, nunca uma URL arbitrária.
-    pub pending_update: Mutex<Option<updater::PendingUpdate>>,
-    /// Conexões de banco de dados ativas (ATTACH), ver `connectors::manager`.
+    /// Conexões de banco de dados ativas (ATTACH) DESTA janela — ver
+    /// `connectors::manager`. Movido de `AppState` para aqui no v0.14-G: o
+    /// ATTACH roda na conexão DuckDB da própria janela, então a tabela de
+    /// conexões tem que seguir o mesmo motor (ver docs/V013.md §"Plano de
+    /// isolamento por janela", risco final: `connectors::manager` presumia
+    /// um `db` único).
     pub connections: ConnectionManager,
+}
+
+impl WindowEngine {
+    pub fn new() -> Result<Self, String> {
+        Ok(Self {
+            db: DuckDbStore::new_in_memory()?,
+            dax_model: Mutex::new(DaxModel::new()),
+            connections: ConnectionManager::new(),
+        })
+    }
+}
+
+pub struct AppState {
+    /// Mapa `window.label() -> WindowEngine`. Protocolo de travas: um
+    /// comando trava `engines` só o tempo de pegar/criar o `Arc` da SUA
+    /// janela (clona o Arc e solta o mapa) — nunca mantém o lock de
+    /// `engines` enquanto trava `db`/`dax_model`/`connections` por dentro,
+    /// e nunca segura as travas de DUAS janelas diferentes ao mesmo tempo
+    /// (cada comando só resolve a janela dele). Dentro de um mesmo
+    /// `WindowEngine`, o protocolo antigo entre `db` e `dax_model` continua
+    /// valendo (ver `sync_model_to_rust`): nunca segura os dois ao mesmo
+    /// tempo, nunca os adquire na ordem reversa.
+    pub engines: Mutex<HashMap<String, Arc<WindowEngine>>>,
+    /// Pacote de atualização já verificado (assinatura + SHA). O frontend só
+    /// pode pedir para instalar este, nunca uma URL arbitrária. Global: não
+    /// guarda estado de projeto, é por processo (updater único).
+    pub pending_update: Mutex<Option<updater::PendingUpdate>>,
     /// Credenciais (senhas de conexão + chave de IA), nunca enviadas ao
-    /// frontend; ver `connectors::keyring_store`.
+    /// frontend; ver `connectors::keyring_store`. Global por design: o
+    /// chaveiro do SO não é por janela.
     pub credentials: Box<dyn CredentialStore>,
+}
+
+impl AppState {
+    pub fn new(credentials: Box<dyn CredentialStore>) -> Self {
+        Self {
+            engines: Mutex::new(HashMap::new()),
+            pending_update: Mutex::new(None),
+            credentials,
+        }
+    }
+
+    /// Resolve (criando se for a primeira vez) o motor da janela `label`.
+    pub fn engine_for(&self, label: &str) -> Result<Arc<WindowEngine>, String> {
+        let mut engines = self
+            .engines
+            .lock()
+            .map_err(|_| "Lock de motores corrompido".to_string())?;
+        if let Some(engine) = engines.get(label) {
+            return Ok(engine.clone());
+        }
+        let engine = Arc::new(WindowEngine::new()?);
+        engines.insert(label.to_string(), engine.clone());
+        Ok(engine)
+    }
+
+    /// Libera o motor da janela `label` (chamado em `WindowEvent::Destroyed`).
+    /// `Arc::strong_count` volta a 1 (só a entrada do mapa) em uso normal,
+    /// então remover a entrada dropa o `DuckDbStore`/`DaxModel` dela.
+    pub fn drop_engine(&self, label: &str) {
+        if let Ok(mut engines) = self.engines.lock() {
+            engines.remove(label);
+        }
+    }
+
+    /// Número de motores vivos — usado pelo teste de ciclo de vida.
+    pub fn engine_count(&self) -> usize {
+        self.engines.lock().map(|e| e.len()).unwrap_or(0)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,53 +141,64 @@ pub struct RefreshPbipResult {
 }
 
 #[tauri::command]
-fn get_engine_info(state: State<'_, AppState>) -> Result<EngineInfo, String> {
-    state.db.get_engine_info()
+fn get_engine_info(window: Window, state: State<'_, AppState>) -> Result<EngineInfo, String> {
+    let engine = state.engine_for(window.label())?;
+    engine.db.get_engine_info()
 }
 
 #[tauri::command]
 fn import_csv_native(
+    window: Window,
     state: State<'_, AppState>,
     path: String,
     table_name: Option<String>,
 ) -> Result<ImportedTablePayload, String> {
-    state.db.import_csv(&PathBuf::from(path), table_name.as_deref())
+    let engine = state.engine_for(window.label())?;
+    engine.db.import_csv(&PathBuf::from(path), table_name.as_deref())
 }
 
 #[tauri::command]
 fn import_parquet_native(
+    window: Window,
     state: State<'_, AppState>,
     path: String,
     table_name: Option<String>,
 ) -> Result<ImportedTablePayload, String> {
-    state.db.import_parquet(&PathBuf::from(path), table_name.as_deref())
+    let engine = state.engine_for(window.label())?;
+    engine.db.import_parquet(&PathBuf::from(path), table_name.as_deref())
 }
 
 #[tauri::command]
 fn import_json_native(
+    window: Window,
     state: State<'_, AppState>,
     path: String,
     table_name: Option<String>,
 ) -> Result<ImportedTablePayload, String> {
-    state.db.import_json_file(&PathBuf::from(path), table_name.as_deref())
+    let engine = state.engine_for(window.label())?;
+    engine.db.import_json_file(&PathBuf::from(path), table_name.as_deref())
 }
 
 #[tauri::command]
 fn import_xlsx_native(
+    window: Window,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<Vec<ImportedTablePayload>, String> {
-    state.db.import_xlsx(&PathBuf::from(path))
+    let engine = state.engine_for(window.label())?;
+    engine.db.import_xlsx(&PathBuf::from(path))
 }
 
 #[tauri::command]
 fn import_xlsx_sheet_native(
+    window: Window,
     state: State<'_, AppState>,
     path: String,
     sheet_name: Option<String>,
     table_name: Option<String>,
 ) -> Result<ImportedTablePayload, String> {
-    state.db.import_xlsx_sheet(
+    let engine = state.engine_for(window.label())?;
+    engine.db.import_xlsx_sheet(
         &PathBuf::from(path),
         sheet_name.as_deref(),
         table_name.as_deref(),
@@ -120,18 +207,22 @@ fn import_xlsx_sheet_native(
 
 #[tauri::command]
 fn refresh_table_native(
+    window: Window,
     state: State<'_, AppState>,
     request: pbi::m_loader::RefreshTableRequest,
 ) -> Result<ImportedTablePayload, String> {
-    pbi::m_loader::refresh_single_table(&request, &state.db)
+    let engine = state.engine_for(window.label())?;
+    pbi::m_loader::refresh_single_table(&request, &engine.db)
 }
 
 #[tauri::command]
 fn refresh_pbip_tables(
+    window: Window,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<RefreshPbipResult, String> {
-    let summary = pbi::pbip::open_pbip_project(&PathBuf::from(path), Some(&state.db))?;
+    let engine = state.engine_for(window.label())?;
+    let summary = pbi::pbip::open_pbip_project(&PathBuf::from(path), Some(&engine.db))?;
     Ok(RefreshPbipResult {
         loaded_tables: summary.loaded_tables,
         warnings: summary.warnings,
@@ -139,30 +230,36 @@ fn refresh_pbip_tables(
 }
 
 #[tauri::command]
-fn query_duckdb(state: State<'_, AppState>, sql: String) -> Result<SqlQueryResult, String> {
-    state.db.query_sql(&sql)
+fn query_duckdb(window: Window, state: State<'_, AppState>, sql: String) -> Result<SqlQueryResult, String> {
+    let engine = state.engine_for(window.label())?;
+    engine.db.query_sql(&sql)
 }
 
 #[tauri::command]
-fn list_duckdb_tables(state: State<'_, AppState>) -> Result<Vec<TableSummary>, String> {
-    state.db.list_tables()
+fn list_duckdb_tables(window: Window, state: State<'_, AppState>) -> Result<Vec<TableSummary>, String> {
+    let engine = state.engine_for(window.label())?;
+    engine.db.list_tables()
 }
 
 #[tauri::command]
 fn get_table_preview(
+    window: Window,
     state: State<'_, AppState>,
     table_name: String,
     limit: Option<usize>,
 ) -> Result<SqlQueryResult, String> {
-    state.db.get_table_preview(&table_name, limit.unwrap_or(500))
+    let engine = state.engine_for(window.label())?;
+    engine.db.get_table_preview(&table_name, limit.unwrap_or(500))
 }
 
 #[tauri::command]
 fn open_pbip_project(
+    window: Window,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<PbiProjectSummary, String> {
-    let summary = pbi::pbip::open_pbip_project(&PathBuf::from(path), Some(&state.db))?;
+    let engine = state.engine_for(window.label())?;
+    let summary = pbi::pbip::open_pbip_project(&PathBuf::from(path), Some(&engine.db))?;
     // Sync loaded tables, relationships, and measures into native Rust DaxModel
     if !summary.loaded_tables.is_empty() {
         let sync_payload = DaxModelSyncPayload {
@@ -246,7 +343,7 @@ fn open_pbip_project(
                 })
                 .collect(),
         };
-        if let Ok(mut guard) = state.dax_model.lock() {
+        if let Ok(mut guard) = engine.dax_model.lock() {
             guard.sync_from_payload(sync_payload);
         }
     }
@@ -284,18 +381,21 @@ fn save_text_file(path: String, content: String) -> Result<String, String> {
 
 #[tauri::command]
 fn sync_model_to_rust(
+    window: Window,
     state: State<'_, AppState>,
     payload: DaxModelSyncPayload,
 ) -> Result<usize, String> {
+    let engine = state.engine_for(window.label())?;
     let count = payload.tables.len();
 
     // Step 1: lock only the DB connection, load (or decide to reuse) every
     // duckdb_table-backed table, then release the lock before ever touching
     // dax_model. Never hold both locks at once, and never acquire them in
     // the reverse order anywhere else (see docs/RUST_ENGINE_2.md §3 step 2).
+    // Both locks belong to THIS window's engine only.
     let freshly_loaded: HashMap<String, (u64, dax::DaxTableData)>;
     {
-        let conn_guard = state
+        let conn_guard = engine
             .db
             .connection()
             .lock()
@@ -305,7 +405,7 @@ fn sync_model_to_rust(
     }
 
     // Step 2: now lock dax_model (db lock is already released).
-    let mut guard = state
+    let mut guard = engine
         .dax_model
         .lock()
         .map_err(|_| "Lock DaxModel corrompido".to_string())?;
@@ -318,8 +418,9 @@ fn sync_model_to_rust(
 /// editor in `GovernanceView.tsx`). Independent from `sync_model_to_rust` so
 /// switching "view as role" never requires resyncing the whole model.
 #[tauri::command]
-fn set_rls_roles(state: State<'_, AppState>, roles: Vec<dax::DaxRoleInput>) -> Result<(), String> {
-    let mut guard = state.dax_model.lock().map_err(|_| "Lock DaxModel corrompido".to_string())?;
+fn set_rls_roles(window: Window, state: State<'_, AppState>, roles: Vec<dax::DaxRoleInput>) -> Result<(), String> {
+    let engine = state.engine_for(window.label())?;
+    let mut guard = engine.dax_model.lock().map_err(|_| "Lock DaxModel corrompido".to_string())?;
     guard.roles = roles;
     // Dropping active roles no longer defined avoids a stale "visualizar
     // como papel" silently keeping an old filter active.
@@ -333,8 +434,9 @@ fn set_rls_roles(state: State<'_, AppState>, roles: Vec<dax::DaxRoleInput>) -> R
 /// (sem restrição). Vários papéis simultâneos unem (OR) as linhas visíveis
 /// por tabela — ver `dax::build_rls_row_masks`.
 #[tauri::command]
-fn set_active_roles(state: State<'_, AppState>, roles: Vec<String>) -> Result<(), String> {
-    let mut guard = state.dax_model.lock().map_err(|_| "Lock DaxModel corrompido".to_string())?;
+fn set_active_roles(window: Window, state: State<'_, AppState>, roles: Vec<String>) -> Result<(), String> {
+    let engine = state.engine_for(window.label())?;
+    let mut guard = engine.dax_model.lock().map_err(|_| "Lock DaxModel corrompido".to_string())?;
     guard.active_roles = roles;
     Ok(())
 }
@@ -342,19 +444,22 @@ fn set_active_roles(state: State<'_, AppState>, roles: Vec<String>) -> Result<()
 /// v0.12 Frente A2 (RLS): usuário simulado para `USERPRINCIPALNAME()`/
 /// `USERNAME()` dentro de uma `tablePermission`. Vazio por padrão.
 #[tauri::command]
-fn set_simulated_user(state: State<'_, AppState>, user: String) -> Result<(), String> {
-    let mut guard = state.dax_model.lock().map_err(|_| "Lock DaxModel corrompido".to_string())?;
+fn set_simulated_user(window: Window, state: State<'_, AppState>, user: String) -> Result<(), String> {
+    let engine = state.engine_for(window.label())?;
+    let mut guard = engine.dax_model.lock().map_err(|_| "Lock DaxModel corrompido".to_string())?;
     guard.simulated_user = user;
     Ok(())
 }
 
 #[tauri::command]
 fn evaluate_dax_native(
+    window: Window,
     state: State<'_, AppState>,
     expression: String,
     filters: Option<Vec<NativeFilterInput>>,
 ) -> Result<NativeDaxEvalResult, String> {
-    let guard = state
+    let engine = state.engine_for(window.label())?;
+    let guard = engine
         .dax_model
         .lock()
         .map_err(|_| "Lock DaxModel corrompido".to_string())?;
@@ -368,10 +473,12 @@ fn evaluate_dax_native(
 
 #[tauri::command]
 fn evaluate_dax_batch_native(
+    window: Window,
     state: State<'_, AppState>,
     items: Vec<(String, String, Vec<NativeFilterInput>)>,
 ) -> Result<HashMap<String, JsonValue>, String> {
-    let guard = state
+    let engine = state.engine_for(window.label())?;
+    let guard = engine
         .dax_model
         .lock()
         .map_err(|_| "Lock DaxModel corrompido".to_string())?;
@@ -386,16 +493,18 @@ fn evaluate_dax_batch_native(
 
 #[tauri::command]
 fn query_visual_native(
+    window: Window,
     state: State<'_, AppState>,
     request: dax::query_planner::NativeVisualQueryRequest,
 ) -> Result<dax::query_planner::NativeVisualQueryResult, String> {
-    let guard = state
+    let engine = state.engine_for(window.label())?;
+    let guard = engine
         .dax_model
         .lock()
         .map_err(|_| "Lock DaxModel corrompido".to_string())?;
     // v0.11 Frente A: tenta o pushdown para o DuckDB antes do motor DAX (ver
     // dax::pushdown); cai no caminho de sempre em qualquer rejeição/erro.
-    let conn = state.db.connection().lock().map_err(|_| "Lock DuckDB corrompido".to_string())?;
+    let conn = engine.db.connection().lock().map_err(|_| "Lock DuckDB corrompido".to_string())?;
     dax::query_planner::execute_visual_query_with_conn(&guard, &request, Some(&conn))
 }
 
@@ -404,10 +513,12 @@ fn query_visual_native(
 /// offset/limit pagination so a 10M-row table never crosses IPC at once.
 #[tauri::command]
 fn query_table_native(
+    window: Window,
     state: State<'_, AppState>,
     request: dax::query_planner::NativeTableQueryRequest,
 ) -> Result<dax::query_planner::NativeTableQueryResult, String> {
-    let guard = state
+    let engine = state.engine_for(window.label())?;
+    let guard = engine
         .dax_model
         .lock()
         .map_err(|_| "Lock DaxModel corrompido".to_string())?;
@@ -418,10 +529,12 @@ fn query_table_native(
 /// deterministic Power-BI-style point sampling (default ~3.500 points).
 #[tauri::command]
 fn query_scatter_native(
+    window: Window,
     state: State<'_, AppState>,
     request: dax::query_planner::NativeScatterQueryRequest,
 ) -> Result<dax::query_planner::NativeScatterQueryResult, String> {
-    let guard = state
+    let engine = state.engine_for(window.label())?;
+    let guard = engine
         .dax_model
         .lock()
         .map_err(|_| "Lock DaxModel corrompido".to_string())?;
@@ -430,11 +543,13 @@ fn query_scatter_native(
 
 #[tauri::command]
 fn dax_query_execute(
+    window: Window,
     state: State<'_, AppState>,
     query: String,
     opts: Option<dax::query_view::DaxQueryOptions>,
 ) -> Result<dax::query_view::DaxQueryExecuteResult, String> {
-    let guard = state
+    let engine = state.engine_for(window.label())?;
+    let guard = engine
         .dax_model
         .lock()
         .map_err(|_| "Lock DaxModel corrompido".to_string())?;
@@ -443,6 +558,7 @@ fn dax_query_execute(
 
 #[tauri::command]
 fn dax_validate(
+    window: Window,
     state: State<'_, AppState>,
     expression: String,
     context: String,
@@ -450,7 +566,8 @@ fn dax_validate(
 ) -> Result<dax::query_view::ValidationResult, String> {
     let ctx = dax::query_view::ValidateContext::parse(&context)
         .ok_or_else(|| format!("Contexto de validação desconhecido: '{}'.", context))?;
-    let guard = state
+    let engine = state.engine_for(window.label())?;
+    let guard = engine
         .dax_model
         .lock()
         .map_err(|_| "Lock DaxModel corrompido".to_string())?;
@@ -503,12 +620,14 @@ fn download_and_install_update(
 
 #[tauri::command]
 fn db_connect(
+    window: Window,
     state: State<'_, AppState>,
     config: ConnectorConfig,
     persist_credential_key: Option<String>,
 ) -> Result<DbConnectionInfo, String> {
+    let engine = state.engine_for(window.label())?;
     let password = config.extract_password();
-    let info = state.connections.connect(&state.db, config)?;
+    let info = engine.connections.connect(&engine.db, config)?;
     if let (Some(key), Some(pw)) = (persist_credential_key, password) {
         if !pw.is_empty() {
             state.credentials.set(&key, &pw)?;
@@ -519,33 +638,39 @@ fn db_connect(
 
 #[tauri::command]
 fn db_list_schemas(
+    window: Window,
     state: State<'_, AppState>,
     connection_id: String,
 ) -> Result<Vec<DbSchemaInfo>, String> {
-    state.connections.list_schemas(&state.db, &connection_id)
+    let engine = state.engine_for(window.label())?;
+    engine.connections.list_schemas(&engine.db, &connection_id)
 }
 
 #[tauri::command]
 fn db_list_tables(
+    window: Window,
     state: State<'_, AppState>,
     connection_id: String,
     schema: Option<String>,
 ) -> Result<Vec<DbTableInfo>, String> {
-    state
+    let engine = state.engine_for(window.label())?;
+    engine
         .connections
-        .list_tables(&state.db, &connection_id, schema.as_deref())
+        .list_tables(&engine.db, &connection_id, schema.as_deref())
 }
 
 #[tauri::command]
 fn db_preview_table(
+    window: Window,
     state: State<'_, AppState>,
     connection_id: String,
     schema: String,
     table: String,
     limit: Option<usize>,
 ) -> Result<PreviewResult, String> {
-    state.connections.preview_table(
-        &state.db,
+    let engine = state.engine_for(window.label())?;
+    engine.connections.preview_table(
+        &engine.db,
         &connection_id,
         &schema,
         &table,
@@ -555,14 +680,16 @@ fn db_preview_table(
 
 #[tauri::command]
 fn db_query_preview(
+    window: Window,
     state: State<'_, AppState>,
     connection_id: String,
     sql: String,
     limit: Option<usize>,
 ) -> Result<PreviewResult, String> {
-    state
+    let engine = state.engine_for(window.label())?;
+    engine
         .connections
-        .query_preview(&state.db, &connection_id, &sql, limit.unwrap_or(500))
+        .query_preview(&engine.db, &connection_id, &sql, limit.unwrap_or(500))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -575,23 +702,26 @@ enum DbImportSourcePayload {
 
 #[tauri::command]
 fn db_import_table(
+    window: Window,
     state: State<'_, AppState>,
     connection_id: String,
     source: DbImportSourcePayload,
     target_table_name: String,
 ) -> Result<ImportedTablePayload, String> {
+    let engine = state.engine_for(window.label())?;
     let source = match source {
         DbImportSourcePayload::Table { schema, table } => ImportSource::Table { schema, table },
         DbImportSourcePayload::Sql { sql } => ImportSource::Sql(sql),
     };
-    state
+    engine
         .connections
-        .import_table(&state.db, &connection_id, source, &target_table_name)
+        .import_table(&engine.db, &connection_id, source, &target_table_name)
 }
 
 #[tauri::command]
-fn db_disconnect(state: State<'_, AppState>, connection_id: String) -> Result<(), String> {
-    state.connections.disconnect(&state.db, &connection_id)
+fn db_disconnect(window: Window, state: State<'_, AppState>, connection_id: String) -> Result<(), String> {
+    let engine = state.engine_for(window.label())?;
+    engine.connections.disconnect(&engine.db, &connection_id)
 }
 
 /// Usado pelo botão "Atualizar Dados" para tabelas de origem `db`:
@@ -600,29 +730,31 @@ fn db_disconnect(state: State<'_, AppState>, connection_id: String) -> Result<()
 /// estável entre execuções do app), reimporta e desconecta em seguida.
 #[tauri::command]
 fn db_refresh_import(
+    window: Window,
     state: State<'_, AppState>,
     config: ConnectorConfig,
     credential_key: Option<String>,
     source: DbImportSourcePayload,
     target_table_name: String,
 ) -> Result<ImportedTablePayload, String> {
+    let engine = state.engine_for(window.label())?;
     let password = match &credential_key {
         Some(key) => state.credentials.get(key)?,
         None => None,
     };
     let full_config = config.with_password(password);
-    let info = state.connections.connect(&state.db, full_config)?;
+    let info = engine.connections.connect(&engine.db, full_config)?;
     let source = match source {
         DbImportSourcePayload::Table { schema, table } => ImportSource::Table { schema, table },
         DbImportSourcePayload::Sql { sql } => ImportSource::Sql(sql),
     };
-    let result = state.connections.import_table(
-        &state.db,
+    let result = engine.connections.import_table(
+        &engine.db,
         &info.connection_id,
         source,
         &target_table_name,
     );
-    let _ = state.connections.disconnect(&state.db, &info.connection_id);
+    let _ = engine.connections.disconnect(&engine.db, &info.connection_id);
     result
 }
 
@@ -669,27 +801,31 @@ fn app_cache_base_dir() -> PathBuf {
 
 #[tauri::command]
 fn project_cache_save(
+    window: Window,
     state: State<'_, AppState>,
     project_key: String,
     tables: Vec<project_store::TableCacheMeta>,
     dir: Option<String>,
 ) -> Result<project_store::SaveOutcome, String> {
+    let engine = state.engine_for(window.label())?;
     let base = app_cache_base_dir();
     let cache_dir = project_store::resolve_cache_dir(&project_key, &base, dir.as_deref())?;
-    let conn = state.db.connection().lock().map_err(|_| "Lock DuckDB corrompido".to_string())?;
+    let conn = engine.db.connection().lock().map_err(|_| "Lock DuckDB corrompido".to_string())?;
     project_store::save_project_cache(&conn, &cache_dir, &tables, env!("CARGO_PKG_VERSION"))
 }
 
 #[tauri::command]
 fn project_cache_load(
+    window: Window,
     state: State<'_, AppState>,
     project_key: String,
     tables: Vec<project_store::TableCacheMeta>,
     dir: Option<String>,
 ) -> Result<project_store::LoadOutcome, String> {
+    let engine = state.engine_for(window.label())?;
     let base = app_cache_base_dir();
     let cache_dir = project_store::resolve_cache_dir(&project_key, &base, dir.as_deref())?;
-    let conn = state.db.connection().lock().map_err(|_| "Lock DuckDB corrompido".to_string())?;
+    let conn = engine.db.connection().lock().map_err(|_| "Lock DuckDB corrompido".to_string())?;
     project_store::load_project_cache(&conn, &cache_dir, &tables)
 }
 
@@ -733,6 +869,16 @@ pub fn run() {
     );
 
     let db = DuckDbStore::new_in_memory().expect("Falha ao inicializar DuckDB nativo");
+    // Motor da janela "main": pré-cria aqui (em vez de deixar o primeiro
+    // comando criar on-demand) só para reaproveitar o `db` já aberto acima
+    // sem custo extra de abrir outra conexão DuckDB em memória.
+    let main_engine = WindowEngine {
+        db,
+        dax_model: Mutex::new(DaxModel::new()),
+        connections: ConnectionManager::new(),
+    };
+    let mut initial_engines = HashMap::new();
+    initial_engines.insert("main".to_string(), Arc::new(main_engine));
 
     tauri::Builder::default()
         // Frente C (v0.13): precisa ser o PRIMEIRO plugin registrado (doc do
@@ -744,11 +890,20 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
-            db,
-            dax_model: Mutex::new(DaxModel::new()),
+            engines: Mutex::new(initial_engines),
             pending_update: Mutex::new(None),
-            connections: ConnectionManager::new(),
             credentials: Box::new(NativeKeyringStore::new()),
+        })
+        // v0.14 Frente G: ao fechar QUALQUER janela, libera o `WindowEngine`
+        // dela (DuckDB + DaxModel + conexões) — sem isso, abrir e fechar
+        // janelas acumula memória para sempre. Ver `AppState::drop_engine`
+        // e o teste de ciclo de vida em `tests_window_engine.rs`.
+        .on_window_event(|window, event| {
+            if let WindowEvent::Destroyed = event {
+                if let Some(state) = window.try_state::<AppState>() {
+                    state.drop_engine(window.label());
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_engine_info,
