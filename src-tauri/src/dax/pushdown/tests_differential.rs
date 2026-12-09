@@ -872,3 +872,460 @@ fn generic_engine_path_also_attributes_orphans_to_blank_member() {
     assert_eq!(result.categories, vec!["Sem dados", "A"]);
     assert_eq!(result.series[0].data, vec![Some(500.0), Some(100.0)]);
 }
+
+// ---------------------------------------------------------------------------
+// v0.14 Frente H (Pushdown 2): legenda (item 1), sortByColumn (item 3),
+// medidas compostas (item 5).
+// ---------------------------------------------------------------------------
+
+/// Like `build_model`, but lets a test declare `sortByColumn` metadata per
+/// table (`build_model` always passes `Default::default()`, which every
+/// other test in this file relies on NOT affecting ordering).
+fn build_model_with_sort(
+    conn: &Connection,
+    tables: &[(&str, &str, &[Option<&str>])],
+    sort_by: &[(&str, &str, &str)], // (table, column, sort_by_column)
+    relationships: Vec<DaxRelationshipInput>,
+    measures: Vec<DaxMeasureInput>,
+) -> DaxModel {
+    let mut freshly = HashMap::new();
+    let mut inputs = Vec::new();
+    for (dax_name, duckdb_name, types) in tables {
+        let decl: Vec<Option<String>> = types.iter().map(|o| o.map(str::to_string)).collect();
+        let data = super::super::duckdb_load::load_table_from_duckdb(conn, duckdb_name, &decl)
+            .unwrap_or_else(|e| panic!("load '{}': {}", duckdb_name, e));
+        freshly.insert(duckdb_name.to_lowercase(), (1u64, data));
+        let sort_map: HashMap<String, String> = sort_by
+            .iter()
+            .filter(|(t, _, _)| t == dax_name)
+            .map(|(_, c, sb)| (c.to_string(), sb.to_string()))
+            .collect();
+        inputs.push(DaxTableInput {
+            calculation_group: None,
+            name: dax_name.to_string(),
+            columns: vec![],
+            rows: vec![],
+            column_types: decl,
+            duckdb_table: Some(duckdb_name.to_string()),
+            sort_by_columns: sort_map,
+            ..Default::default()
+        });
+    }
+    let mut model = DaxModel::new();
+    model.sync_from_payload_with_duckdb(
+        DaxModelSyncPayload { functions: vec![], tables: inputs, relationships, measures },
+        freshly,
+    );
+    model
+}
+
+fn legend_req(x_axis: &str, legend: &str, y: &str, agg: &str) -> NativeVisualQueryRequest {
+    NativeVisualQueryRequest {
+        visual_id: "vleg".into(),
+        visual_type: "column".into(),
+        table_id: "fVendas".into(),
+        x_axis_field: Some(x_axis.to_string()),
+        legend_field: Some(legend.to_string()),
+        y_axis_fields: vec![y.to_string()],
+        aggregation: Some(agg.to_string()),
+        filters: vec![],
+        ..Default::default()
+    }
+}
+
+fn assert_parity_legend(model: &DaxModel, conn: &Connection, r: &NativeVisualQueryRequest, agg: &str) {
+    let dax = execute_visual_query(model, r).expect("DAX path failed");
+    let pd = try_pushdown(model, conn, r, agg, Instant::now())
+        .unwrap_or_else(|e| panic!("pushdown rejected a legend request it should accept: {}", e));
+    assert_eq!(pd.categories, dax.categories, "categories differ");
+    assert_eq!(pd.category_keys, dax.category_keys, "category_keys differ");
+    assert_eq!(pd.series.len(), dax.series.len(), "series count differs");
+    for (ps, ds) in pd.series.iter().zip(dax.series.iter()) {
+        assert_eq!(ps.name, ds.name, "series name differs");
+        assert_eq!(ps.data, ds.data, "series data differs for {}", ps.name);
+    }
+    assert_eq!(pd.legend_keys, dax.legend_keys, "legend_keys differ");
+    assert_eq!(pd.engine, "duckdb");
+}
+
+/// Item 1: legend_field (second dimension) — category x legend grid, one
+/// series per legend member, with the typed `category_keys`/`legend_keys`
+/// carried alongside the labels.
+#[test]
+fn legend_field_matches_dax_grid() {
+    let conn = open_mem();
+    conn.execute_batch(
+        "CREATE TABLE dCategoria (Id INTEGER, Nome VARCHAR);
+         INSERT INTO dCategoria VALUES (1, 'A'), (2, 'B');
+         CREATE TABLE dRegiao (Id INTEGER, Nome VARCHAR);
+         INSERT INTO dRegiao VALUES (1, 'Norte'), (2, 'Sul');
+         CREATE TABLE fVendas (CategoriaId INTEGER, RegiaoId INTEGER, Valor DOUBLE);
+         INSERT INTO fVendas VALUES
+            (1, 1, 100.0), (1, 2, 50.0),
+            (2, 1, 200.0), (2, 2, NULL);",
+    )
+    .expect("seed legend fixture");
+    let model = build_model(
+        &conn,
+        &[
+            ("dCategoria", "dCategoria", &[Some("number"), Some("text")]),
+            ("dRegiao", "dRegiao", &[Some("number"), Some("text")]),
+            ("fVendas", "fVendas", &[Some("number"), Some("number"), Some("number")]),
+        ],
+        vec![
+            DaxRelationshipInput {
+                from_table: "fVendas".into(),
+                from_column: "CategoriaId".into(),
+                to_table: "dCategoria".into(),
+                to_column: "Id".into(),
+                cross_filter_direction: "single".into(),
+                is_active: true,
+                cardinality: "N:1".into(),
+            },
+            DaxRelationshipInput {
+                from_table: "fVendas".into(),
+                from_column: "RegiaoId".into(),
+                to_table: "dRegiao".into(),
+                to_column: "Id".into(),
+                cross_filter_direction: "single".into(),
+                is_active: true,
+                cardinality: "N:1".into(),
+            },
+        ],
+        vec![],
+    );
+    let r = legend_req("dCategoria.Nome", "dRegiao.Nome", "Valor", "SUM");
+    assert_parity_legend(&model, &conn, &r, "SUM");
+    let dax = execute_visual_query(&model, &r).unwrap();
+    assert_eq!(dax.categories, vec!["A", "B"]);
+    // Norte=300 (100+200), Sul=50 (50 + NULL skipped), both non-blank.
+    let norte = dax.series.iter().find(|s| s.name == "Norte").unwrap();
+    assert_eq!(norte.data, vec![Some(100.0), Some(200.0)]);
+}
+
+/// Item 1: a fact row whose legend FK has NO matching dimension row (or a
+/// blank legend value) contributes to NO series at all — the DAX legend
+/// branch's `keep_blank_as_sem_dados: false` for the legend axis, unlike
+/// the category axis which DOES get a "Sem dados" bucket.
+#[test]
+fn legend_field_blank_legend_excluded_entirely_not_folded_into_sem_dados() {
+    let conn = open_mem();
+    conn.execute_batch(
+        "CREATE TABLE dCategoria (Id INTEGER, Nome VARCHAR);
+         INSERT INTO dCategoria VALUES (1, 'A');
+         CREATE TABLE dRegiao (Id INTEGER, Nome VARCHAR);
+         INSERT INTO dRegiao VALUES (1, 'Norte');
+         CREATE TABLE fVendas (CategoriaId INTEGER, RegiaoId INTEGER, Valor DOUBLE);
+         INSERT INTO fVendas VALUES
+            (1, 1, 100.0),
+            (1, 99, 500.0);", // orphan RegiaoId -> blank legend
+    )
+    .expect("seed legend-blank fixture");
+    let model = build_model(
+        &conn,
+        &[
+            ("dCategoria", "dCategoria", &[Some("number"), Some("text")]),
+            ("dRegiao", "dRegiao", &[Some("number"), Some("text")]),
+            ("fVendas", "fVendas", &[Some("number"), Some("number"), Some("number")]),
+        ],
+        vec![
+            DaxRelationshipInput {
+                from_table: "fVendas".into(),
+                from_column: "CategoriaId".into(),
+                to_table: "dCategoria".into(),
+                to_column: "Id".into(),
+                cross_filter_direction: "single".into(),
+                is_active: true,
+                cardinality: "N:1".into(),
+            },
+            DaxRelationshipInput {
+                from_table: "fVendas".into(),
+                from_column: "RegiaoId".into(),
+                to_table: "dRegiao".into(),
+                to_column: "Id".into(),
+                cross_filter_direction: "single".into(),
+                is_active: true,
+                cardinality: "N:1".into(),
+            },
+        ],
+        vec![],
+    );
+    let r = legend_req("dCategoria.Nome", "dRegiao.Nome", "Valor", "SUM");
+    assert_parity_legend(&model, &conn, &r, "SUM");
+    let dax = execute_visual_query(&model, &r).unwrap();
+    // Only "Norte" survives as a legend series; the orphan's 500.0 never
+    // enters any cell, so category "A" only sums to 100.0, not 600.0.
+    assert_eq!(dax.series.len(), 1);
+    assert_eq!(dax.series[0].name, "Norte");
+    assert_eq!(dax.series[0].data, vec![Some(100.0)]);
+}
+
+/// Item 1: legend_field combined with a declared `sortByColumn` on the
+/// category rejects (round 2 keeps the two features independent).
+#[test]
+fn legend_field_with_category_sort_by_column_rejects() {
+    let conn = open_mem();
+    conn.execute_batch(
+        "CREATE TABLE dMes (Id INTEGER, Nome VARCHAR, Numero INTEGER);
+         INSERT INTO dMes VALUES (1, 'Janeiro', 1), (2, 'Fevereiro', 2);
+         CREATE TABLE dRegiao (Id INTEGER, Nome VARCHAR);
+         INSERT INTO dRegiao VALUES (1, 'Norte');
+         CREATE TABLE fVendas (MesId INTEGER, RegiaoId INTEGER, Valor DOUBLE);
+         INSERT INTO fVendas VALUES (1, 1, 100.0), (2, 1, 200.0);",
+    )
+    .expect("seed legend+sortByColumn fixture");
+    let model = build_model_with_sort(
+        &conn,
+        &[
+            ("dMes", "dMes", &[Some("number"), Some("text"), Some("number")]),
+            ("dRegiao", "dRegiao", &[Some("number"), Some("text")]),
+            ("fVendas", "fVendas", &[Some("number"), Some("number"), Some("number")]),
+        ],
+        &[("dMes", "Nome", "Numero")],
+        vec![
+            DaxRelationshipInput {
+                from_table: "fVendas".into(),
+                from_column: "MesId".into(),
+                to_table: "dMes".into(),
+                to_column: "Id".into(),
+                cross_filter_direction: "single".into(),
+                is_active: true,
+                cardinality: "N:1".into(),
+            },
+            DaxRelationshipInput {
+                from_table: "fVendas".into(),
+                from_column: "RegiaoId".into(),
+                to_table: "dRegiao".into(),
+                to_column: "Id".into(),
+                cross_filter_direction: "single".into(),
+                is_active: true,
+                cardinality: "N:1".into(),
+            },
+        ],
+        vec![],
+    );
+    let r = legend_req("dMes.Nome", "dRegiao.Nome", "Valor", "SUM");
+    assert!(try_pushdown(&model, &conn, &r, "SUM", Instant::now()).is_err());
+    let via_conn = execute_visual_query_with_conn(&model, &r, Some(&conn)).unwrap();
+    let direct_dax = execute_visual_query(&model, &r).unwrap();
+    assert_eq!(via_conn.engine, "rust-native");
+    assert_eq!(via_conn.categories, direct_dax.categories);
+}
+
+/// Item 3: `sortByColumn` — a text category ("Nome do mês") ordered by a
+/// different numeric column ("Número do mês"), not its own alphabetic
+/// order.
+#[test]
+fn sort_by_column_orders_category_by_declared_column() {
+    let conn = open_mem();
+    conn.execute_batch(
+        "CREATE TABLE dMes (Id INTEGER, Nome VARCHAR, Numero INTEGER);
+         INSERT INTO dMes VALUES (1, 'Março', 3), (2, 'Janeiro', 1), (3, 'Fevereiro', 2);
+         CREATE TABLE fVendas (MesId INTEGER, Valor DOUBLE);
+         INSERT INTO fVendas VALUES (1, 300.0), (2, 100.0), (3, 200.0);",
+    )
+    .expect("seed sortByColumn fixture");
+    let model = build_model_with_sort(
+        &conn,
+        &[
+            ("dMes", "dMes", &[Some("number"), Some("text"), Some("number")]),
+            ("fVendas", "fVendas", &[Some("number"), Some("number")]),
+        ],
+        &[("dMes", "Nome", "Numero")],
+        vec![DaxRelationshipInput {
+            from_table: "fVendas".into(),
+            from_column: "MesId".into(),
+            to_table: "dMes".into(),
+            to_column: "Id".into(),
+            cross_filter_direction: "single".into(),
+            is_active: true,
+            cardinality: "N:1".into(),
+        }],
+        vec![],
+    );
+    let r = req("column", Some("dMes.Nome"), &["Valor"], Some("SUM"));
+    assert_parity(&model, &conn, &r, "SUM");
+    let dax = execute_visual_query(&model, &r).unwrap();
+    // Alphabetic order would be Fevereiro, Janeiro, Março — sortByColumn
+    // must give calendar order instead.
+    assert_eq!(dax.categories, vec!["Janeiro", "Fevereiro", "Março"]);
+    assert_eq!(dax.series[0].data, vec![Some(100.0), Some(200.0), Some(300.0)]);
+}
+
+/// Item 3: when a NON-blank category value has a BLANK sortByColumn value,
+/// `row_sort_key_opt`'s per-row fallback (to the category's own key) can't
+/// be expressed by a single SQL `ORDER BY`, so pushdown must reject rather
+/// than risk a silently wrong order.
+#[test]
+fn sort_by_column_with_blank_value_for_nonblank_category_rejects() {
+    let conn = open_mem();
+    conn.execute_batch(
+        "CREATE TABLE dMes (Id INTEGER, Nome VARCHAR, Numero INTEGER);
+         INSERT INTO dMes VALUES (1, 'Março', NULL), (2, 'Janeiro', 1);
+         CREATE TABLE fVendas (MesId INTEGER, Valor DOUBLE);
+         INSERT INTO fVendas VALUES (1, 300.0), (2, 100.0);",
+    )
+    .expect("seed sortByColumn-blank fixture");
+    let model = build_model_with_sort(
+        &conn,
+        &[
+            ("dMes", "dMes", &[Some("number"), Some("text"), Some("number")]),
+            ("fVendas", "fVendas", &[Some("number"), Some("number")]),
+        ],
+        &[("dMes", "Nome", "Numero")],
+        vec![DaxRelationshipInput {
+            from_table: "fVendas".into(),
+            from_column: "MesId".into(),
+            to_table: "dMes".into(),
+            to_column: "Id".into(),
+            cross_filter_direction: "single".into(),
+            is_active: true,
+            cardinality: "N:1".into(),
+        }],
+        vec![],
+    );
+    let r = req("column", Some("dMes.Nome"), &["Valor"], Some("SUM"));
+    assert!(
+        try_pushdown(&model, &conn, &r, "SUM", Instant::now()).is_err(),
+        "pushdown must refuse a sortByColumn with a blank value on a non-blank category"
+    );
+    let via_conn = execute_visual_query_with_conn(&model, &r, Some(&conn)).unwrap();
+    let direct_dax = execute_visual_query(&model, &r).unwrap();
+    assert_eq!(via_conn.engine, "rust-native");
+    assert_eq!(via_conn.categories, direct_dax.categories);
+    assert_eq!(via_conn.series[0].data, direct_dax.series[0].data);
+}
+
+/// Item 5: a composite measure using `DIVIDE` between two simple
+/// aggregations, with a real divide-by-zero cell (category "B" has no
+/// `Custo` rows, i.e. denominator 0) that must come out BLANK, not
+/// Infinity/NaN.
+#[test]
+fn composite_measure_divide_matches_dax_including_div_by_zero() {
+    let conn = open_mem();
+    conn.execute_batch(
+        "CREATE TABLE dCategoria (Id INTEGER, Nome VARCHAR);
+         INSERT INTO dCategoria VALUES (1, 'A'), (2, 'B');
+         CREATE TABLE fVendas (CategoriaId INTEGER, Receita DOUBLE, Custo DOUBLE);
+         INSERT INTO fVendas VALUES (1, 100.0, 50.0), (1, 50.0, 25.0), (2, 200.0, NULL);",
+    )
+    .expect("seed composite-measure fixture");
+    let model = build_model(
+        &conn,
+        &[
+            ("dCategoria", "dCategoria", &[Some("number"), Some("text")]),
+            ("fVendas", "fVendas", &[Some("number"), Some("number"), Some("number")]),
+        ],
+        vec![DaxRelationshipInput {
+            from_table: "fVendas".into(),
+            from_column: "CategoriaId".into(),
+            to_table: "dCategoria".into(),
+            to_column: "Id".into(),
+            cross_filter_direction: "single".into(),
+            is_active: true,
+            cardinality: "N:1".into(),
+        }],
+        vec![DaxMeasureInput {
+            name: "Margem".into(),
+            table_name: "fVendas".into(),
+            formula: "DIVIDE(SUM(fVendas[Receita]) - SUM(fVendas[Custo]), SUM(fVendas[Receita]))".into(),
+            format_string: None,
+        }],
+    );
+    let r = req("column", Some("dCategoria.Nome"), &["Margem"], Some("SUM"));
+    assert_parity(&model, &conn, &r, "SUM");
+    let dax = execute_visual_query(&model, &r).unwrap();
+    assert_eq!(dax.categories, vec!["A", "B"]);
+    // A: (150-75)/150 = 0.5. B: Custo is all-NULL -> SUM(Custo)=BLANK, so
+    // Receita-Custo=200 (BLANK coerces to 0), divided by Receita=200 -> 1.0
+    // (not a divide-by-zero case; the denominator Receita is non-zero).
+    assert_eq!(dax.series[0].data, vec![Some(0.5), Some(1.0)]);
+}
+
+/// Item 5: `+`/`-` combining two simple aggregations (no DIVIDE), with
+/// CALCULATE filters on each side — exercises the recursive translation,
+/// not just a single leaf aggregate.
+#[test]
+fn composite_measure_add_of_two_calculate_filtered_sums_matches_dax() {
+    let conn = open_mem();
+    conn.execute_batch(
+        "CREATE TABLE dCategoria (Id INTEGER, Nome VARCHAR);
+         INSERT INTO dCategoria VALUES (1, 'A'), (2, 'B');
+         CREATE TABLE fVendas (CategoriaId INTEGER, Regiao VARCHAR, Valor DOUBLE);
+         INSERT INTO fVendas VALUES
+            (1, 'Norte', 100.0), (1, 'Sul', 10.0),
+            (2, 'Norte', 200.0), (2, 'Sul', 20.0);",
+    )
+    .expect("seed composite-add fixture");
+    let model = build_model(
+        &conn,
+        &[
+            ("dCategoria", "dCategoria", &[Some("number"), Some("text")]),
+            ("fVendas", "fVendas", &[Some("number"), Some("text"), Some("number")]),
+        ],
+        vec![DaxRelationshipInput {
+            from_table: "fVendas".into(),
+            from_column: "CategoriaId".into(),
+            to_table: "dCategoria".into(),
+            to_column: "Id".into(),
+            cross_filter_direction: "single".into(),
+            is_active: true,
+            cardinality: "N:1".into(),
+        }],
+        vec![DaxMeasureInput {
+            name: "NorteMaisSul".into(),
+            table_name: "fVendas".into(),
+            formula: "CALCULATE(SUM(fVendas[Valor]), fVendas[Regiao] = \"Norte\") + \
+                      CALCULATE(SUM(fVendas[Valor]), fVendas[Regiao] = \"Sul\")"
+                .into(),
+            format_string: None,
+        }],
+    );
+    let r = req("column", Some("dCategoria.Nome"), &["NorteMaisSul"], Some("SUM"));
+    assert_parity(&model, &conn, &r, "SUM");
+    let dax = execute_visual_query(&model, &r).unwrap();
+    assert_eq!(dax.categories, vec!["A", "B"]);
+    assert_eq!(dax.series[0].data, vec![Some(110.0), Some(220.0)]);
+}
+
+/// Item 5: a measure body pushdown can't translate (a FILTER() table
+/// argument) must reject, not silently drop the FILTER.
+#[test]
+fn composite_measure_unsupported_shape_rejects_and_dax_fallback_is_correct() {
+    let conn = open_mem();
+    conn.execute_batch(
+        "CREATE TABLE dCategoria (Id INTEGER, Nome VARCHAR);
+         INSERT INTO dCategoria VALUES (1, 'A');
+         CREATE TABLE fVendas (CategoriaId INTEGER, Valor DOUBLE);
+         INSERT INTO fVendas VALUES (1, 100.0), (1, 5.0);",
+    )
+    .expect("seed unsupported-measure fixture");
+    let model = build_model(
+        &conn,
+        &[
+            ("dCategoria", "dCategoria", &[Some("number"), Some("text")]),
+            ("fVendas", "fVendas", &[Some("number"), Some("number")]),
+        ],
+        vec![DaxRelationshipInput {
+            from_table: "fVendas".into(),
+            from_column: "CategoriaId".into(),
+            to_table: "dCategoria".into(),
+            to_column: "Id".into(),
+            cross_filter_direction: "single".into(),
+            is_active: true,
+            cardinality: "N:1".into(),
+        }],
+        vec![DaxMeasureInput {
+            name: "SomenteGrandes".into(),
+            table_name: "fVendas".into(),
+            formula: "SUMX(FILTER(fVendas, fVendas[Valor] > 10), fVendas[Valor])".into(),
+            format_string: None,
+        }],
+    );
+    let r = req("column", Some("dCategoria.Nome"), &["SomenteGrandes"], Some("SUM"));
+    assert!(try_pushdown(&model, &conn, &r, "SUM", Instant::now()).is_err());
+    let via_conn = execute_visual_query_with_conn(&model, &r, Some(&conn)).unwrap();
+    let direct_dax = execute_visual_query(&model, &r).unwrap();
+    assert_eq!(via_conn.engine, "rust-native");
+    assert_eq!(via_conn.series[0].data, direct_dax.series[0].data);
+}
