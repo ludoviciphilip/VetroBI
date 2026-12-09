@@ -9,7 +9,7 @@
 // (fake-indexeddb, não presente no projeto); a lógica que importa para o
 // isolamento é inteiramente esta decisão de nome, testável sem nenhum DOM.
 import { describe, it, expect } from 'vitest';
-import { resolveDbNameForWindowLabel } from '../storage';
+import { resolveDbNameForWindowLabel, orphanWindowDbNames } from '../storage';
 
 describe('resolveDbNameForWindowLabel (v0.14-G: persistência por janela)', () => {
   it('a janela "main" usa o nome de sempre (compat com quem já tinha projeto salvo)', () => {
@@ -33,5 +33,16 @@ describe('resolveDbNameForWindowLabel (v0.14-G: persistência por janela)', () =
 
   it('é determinístico: o mesmo label sempre resolve para o mesmo nome', () => {
     expect(resolveDbNameForWindowLabel('window-xyz')).toBe(resolveDbNameForWindowLabel('window-xyz'));
+  });
+});
+
+describe('orphanWindowDbNames (limpeza dos bancos de janelas fechadas)', () => {
+  it('apaga só bancos de janelas extras que não estão mais abertas', () => {
+    const all = ['InsightHubDB', 'InsightHubDB__window-a', 'InsightHubDB__window-b', 'OutroDB'];
+    expect(orphanWindowDbNames(all, ['main', 'window-b'])).toEqual(['InsightHubDB__window-a']);
+  });
+
+  it('nunca apaga o banco da janela principal nem bancos alheios', () => {
+    expect(orphanWindowDbNames(['InsightHubDB', 'OutroDB'], [])).toEqual([]);
   });
 });

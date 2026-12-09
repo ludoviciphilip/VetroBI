@@ -86,6 +86,15 @@ export default function App() {
       .catch(() => {});
   }, [setAvailableUpdate]);
 
+  // v0.14: apaga os IndexedDB de janelas extras que já fecharam (só na
+  // janela principal; os labels das extras são aleatórios e nunca voltam).
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    import('./lib/storage')
+      .then(({ cleanupOrphanWindowDatabases }) => cleanupOrphanWindowDatabases())
+      .catch(() => {});
+  }, []);
+
   // v0.8.0: migra a chave Gemini de localStorage para o keyring do Linux
   // na primeira execução sob Tauri (no-op se já migrada ou fora do Tauri).
   useEffect(() => {

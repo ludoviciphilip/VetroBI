@@ -137,6 +137,33 @@ async function currentWindowLabelSafe(): Promise<string | null> {
   return cachedWindowLabel;
 }
 
+/** Bancos de janelas extras (`InsightHubDB__window-*`) cujas janelas não
+ * existem mais. O label de uma janela extra é aleatório, então o banco dela
+ * nunca é reaberto depois que ela fecha: sem limpeza, cada "Nova janela"
+ * deixaria um IndexedDB órfão para sempre. */
+export function orphanWindowDbNames(allDbNames: string[], liveWindowLabels: string[]): string[] {
+  const prefix = `${DB_NAME}__`;
+  const live = new Set(liveWindowLabels.map(l => resolveDbNameForWindowLabel(l)));
+  return allDbNames.filter(n => n.startsWith(prefix) && !live.has(n));
+}
+
+/** Chamada pela janela principal ao iniciar: apaga os bancos de janelas que
+ * já fecharam. Silenciosa em caso de falha (WebKit sem `indexedDB.databases`). */
+export async function cleanupOrphanWindowDatabases(): Promise<string[]> {
+  try {
+    if ((await currentWindowLabelSafe()) !== 'main') return [];
+    if (typeof indexedDB === 'undefined' || typeof indexedDB.databases !== 'function') return [];
+    const dbs = await indexedDB.databases();
+    const { getAllWindows } = await import('@tauri-apps/api/window');
+    const labels = (await getAllWindows()).map(w => w.label);
+    const orphans = orphanWindowDbNames(dbs.map(d => d.name ?? '').filter(Boolean), labels);
+    orphans.forEach(name => indexedDB.deleteDatabase(name));
+    return orphans;
+  } catch {
+    return [];
+  }
+}
+
 function openDatabase(): Promise<IDBDatabase> {
   return currentWindowLabelSafe().then(
     (label) => openDatabaseNamed(resolveDbNameForWindowLabel(label))
