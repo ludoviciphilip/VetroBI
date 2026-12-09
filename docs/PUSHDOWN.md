@@ -8,7 +8,7 @@ maiúsculas, ordenação) tem que ser IDÊNTICO ao do motor DAX genérico; na
 dúvida, `try_pushdown` recusa com uma mensagem de motivo e
 `execute_visual_query_with_conn` cai para o motor DAX sem aproximar.
 
-## Suportado nesta rodada (Pushdown 2)
+## Suportado (Pushdown 2, rodada 1 + rodada 2 — partes de data)
 
 1. **Legenda / segunda dimensão** (`legend_field`) — grade categoria x
    legenda com `GROUP BY cat, leg`, uma série por membro de legenda. O
@@ -19,9 +19,9 @@ dúvida, `try_pushdown` recusa com uma mensagem de motivo e
       DAX nunca inclui um membro de legenda branco em `leg_entries`, então
       nenhuma linha com legenda branca entra em NENHUMA célula. Testado em
       `legend_field_blank_legend_excluded_entirely_not_folded_into_sem_dados`.
-   - Recusa quando: Date/Currency em qualquer eixo, `sortByColumn` em
-     qualquer eixo (combinação fora de escopo nesta rodada), colisão de
-     maiúsculas/minúsculas em texto, mais de 2 tabelas extras.
+   - Recusa quando: Date em qualquer eixo, `sortByColumn` em qualquer eixo
+     (combinação fora de escopo), colisão de maiúsculas/minúsculas em
+     texto, mais de 2 tabelas extras.
 2. **`sortByColumn`** na categoria (ex.: "Janeiro".."Dezembro" ordenado pelo
    número do mês, não alfabeticamente). `GROUP BY cat, sort_col ORDER BY
    (cat IS NULL) DESC, sort_col ASC`.
@@ -41,51 +41,83 @@ dúvida, `try_pushdown` recusa com uma mensagem de motivo e
    - Recusa qualquer forma fora desse subconjunto (referência a outra
      medida, `FILTER`/`SUMX` com tabela, etc.) — ver
      `composite_measure_unsupported_shape_rejects_and_dax_fallback_is_correct`.
+4. **Partes de data / hierarquia automática** (`category_levels` com UM
+   nível, `date_part` = "year"/"quarter"/"month"/"day") — `GROUP BY
+   EXTRACT(<PARTE> FROM col)`, via `pushdown::datetime::date_part_sql_expr`.
+   Espelha `query_planner::date_part_of` bit a bit: o rótulo é o NÚMERO em
+   texto ("3", nunca "Março" — o motor genérico também não produz nome de
+   mês, só o número; é o frontend (`formatDatePartLabel` em
+   `src/lib/drill.ts`) que deriva o nome a partir da chave tipada), a
+   ordenação é numérica, data em branco vira rótulo vazio + chave `null`
+   (não "Sem dados" — essa é uma regra só do eixo categoria "normal"),
+   funciona para datas antes de 1900 (serial negativo).
+   - Recusa quando: `category_levels` com 2+ níveis (drill/"expandir todos
+     os níveis" — fica inteiro no motor DAX, ver item "Matriz e drill"),
+     um nível sem `date_part` (nível simples), `date_part` desconhecido, ou
+     a coluna não é Date.
+5. **`between` em Date** — os dois limites convertidos para
+   `TO_TIMESTAMP(...)` via `pushdown::datetime::serial_to_sql_literal`
+   (aceita serial DAX cru OU string ISO, as duas formas que
+   `DaxValue::from_json_as` aceita para uma coluna Date), comparável
+   direto contra a coluna `DATE`/`TIMESTAMP` nativa do DuckDB. Funciona
+   para datas antes de 1900 (segundos de época negativos — é só aritmética,
+   sem tabela de calendário).
+6. **`between` em Text** — usa a ordenação REAL que o filtro de intervalo do
+   motor genérico usa (`FilterContext::range_filters` compara via
+   `ValueKey::Text`, que já dobra para minúsculas e corta espaços em
+   `DaxValue::value_key()`), não a comparação `<`/`>` sem diferenciar caixa
+   dos operadores escalares do DAX (essa, sim, é case-sensitive —
+   `evaluator::compare_dax_values`). Reusa `literal::text_norm_sql`/
+   `text_norm_literal` (já existentes para `=`/`IN`).
+7. **Agrupamento por Currency** — a coluna crua do DuckDB guarda o decimal
+   puro (não o inteiro ×10 000 do `DaxValue::Currency`), então o `GROUP BY`
+   usa `ROUND(CAST(col AS DOUBLE) * 10000.0) / 10000.0`
+   (`pushdown::group_expr_for_type`) para igualar a mesma granularidade de
+   4 casas decimais — sem isso, dois valores crus a menos de meio centavo
+   de distância (ex. 19,99001 e 19,98999) virariam duas categorias no SQL
+   em vez de uma só, como o motor DAX produz. Filtros (`=`/`IN`/`between`)
+   em coluna Currency continuam recusados — só o agrupamento foi pedido.
 
 `between` (filtro "Entre") em colunas Integer/Decimal/Boolean já existia
 (v0.11 Frente H); não mudou nesta rodada.
 
-## Deixado de fora desta rodada (continua no motor DAX) — e por quê
+## Deixado de fora (continua no motor DAX) — e por quê
 
-- **Partes de data / hierarquia automática** (`category_levels`/
-  `matrix_rows` com `date_part` Ano/Trimestre/Mês): a API só expõe isso via
-  `category_levels`/`matrix_rows`, que hoje são rejeitados em bloco no topo
-  de `try_pushdown`. Dar suporte precisaria: (1) desfazer essa rejeição só
-  para o caso de 1 nível, (2) converter o serial DAX/Excel para `DATE` do
-  DuckDB (a tabela já guarda `DATE`/`TIMESTAMP` nativo, então o literal de
-  filtro precisaria da mesma conversão de época que `duckdb_load.rs` usa:
-  `SERIAL_EPOCH_OFFSET_DAYS = 25569`), e (3) replicar a ordenação numérica
-  (Jan..Dez, não alfabética) e o corte de ano fiscal de
-  `query_planner::date_part_of`/`functions::serial_to_civil`. Combinado com
-  o escopo já grande desta rodada (legenda + sortByColumn + medidas
-  compostas), não deu para fazer isso com o mesmo rigor de teste diferencial
-  dos outros itens sem arriscar uma regressão silenciosa — fica para a
-  próxima rodada.
-- **`between` em Date/Text**: mesma dependência da conversão de data acima;
-  Text continua recusado porque a ordenação DAX (case-insensitive) não é a
-  ordenação SQL padrão.
-- **Matriz e drill** (`matrix_rows`/`category_levels` com 2+ níveis): a
-  V014 pede isso só "onde o subtotal é recalculado pelo motor em cada nó
-  (nunca somando os filhos)". Em SQL isso corresponderia a `GROUP BY
-  ROLLUP(nivel1, nivel2, ...)`, que de fato recalcula cada subtotal a partir
-  das linhas brutas (não soma os filhos) — o que funcionaria até para
-  `AVERAGE`/`DISTINCTCOUNT`, que não são somáveis. Mas a estrutura de
+- **Agrupamento simples (sem `date_part`) por Date**: a coluna de categoria
+  "normal" (`x_axis_field` direto, sem hierarquia) continua recusando Date —
+  precisaria de uma regra de rótulo/ordenação própria (formato de data
+  completo, não o número EXTRACT) que não foi pedida nesta rodada.
+- **Matriz e drill** (`matrix_rows`, ou `category_levels` com 2+ níveis —
+  "expandir todos os níveis"): a V014 pede isso só "onde o subtotal é
+  recalculado pelo motor em cada nó (nunca somando os filhos)". Em SQL isso
+  corresponderia a `GROUP BY ROLLUP(nivel1, nivel2, ...)`, que de fato
+  recalcula cada subtotal a partir das linhas brutas — o que funcionaria até
+  para `AVERAGE`/`DISTINCTCOUNT`, que não são somáveis. Mas a estrutura de
   resultado (`NativeMatrixResult`, árvore com expand/collapse por caminho,
   subtotal de coluna independente do de linha, `matrix_expanded`/
   `matrix_collapsed`/`matrix_column_*`) é bem mais rica que o grid
   categoria/legenda deste módulo, e replicar seu contrato exatamente
-  (inclusive export, frente I) dentro do orçamento desta rodada arriscaria
-  o "nunca aproxima". Como a V014 explicitamente permite deixar a matriz no
-  motor DAX quando não há garantia, essa é a escolha desta rodada —
-  documentada aqui em vez de uma tentativa parcial sem teste diferencial
-  completo.
+  (inclusive export, frente I) arriscaria o "nunca aproxima". Como a V014
+  explicitamente permite deixar a matriz no motor DAX quando não há
+  garantia, essa é a escolha — documentada aqui em vez de uma tentativa
+  parcial sem teste diferencial completo.
+- **Filtros `=`/`IN`/`CALCULATE` em coluna Currency**: ver item 7 acima —
+  precisariam da mesma quantização de 4 casas decimais em todo literal, sem
+  teste diferencial dedicado ainda; só o `GROUP BY` foi coberto.
 
 ## Teste diferencial e bench
 
 - `pushdown/tests_differential.rs`: todo item novo tem pelo menos um caso de
   aceitação (paridade bit-a-bit com o motor DAX, incluindo `category_keys`/
   `legend_keys`) e um caso de recusa (a combinação fora de escopo cai para o
-  motor DAX com o mesmo resultado).
-- `pushdown/bench.rs`: bench de legenda (`bench_legend_pushdown_vs_dax_1_million_rows`,
-  100 categorias x 10 membros de legenda, 1M linhas) ao lado do bench de
-  agrupamento simples já existente. Números no relatório do agente.
+  motor DAX com o mesmo resultado). `pushdown/datetime.rs` tem testes
+  unitários próprios para a conversão serial<->SQL (sem precisar de conexão
+  DuckDB), incluindo uma data antes de 1900.
+- `pushdown/bench.rs`, release, 1M linhas:
+  - `bench_pushdown_vs_dax_1_million_rows` (agrupamento simples, já
+    existente): pushdown ~6-14 ms vs motor DAX ~165-389 ms.
+  - `bench_legend_pushdown_vs_dax_1_million_rows` (100 categorias x 10
+    legendas): pushdown ~26-110 ms vs motor DAX ~16,7-42,5 s.
+  - `bench_date_part_year_pushdown_vs_dax_1_million_rows` (GROUP BY year,
+    ~27 anos distintos): pushdown ~10-12 ms vs motor DAX ~790-810 ms
+    (carga + consulta) — ~65-80x.
