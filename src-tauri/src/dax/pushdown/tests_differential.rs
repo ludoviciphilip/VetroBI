@@ -358,7 +358,7 @@ fn matrix_rows_and_category_levels_reject_pushdown_and_dax_fallback_stays_correc
     assert_eq!(via_conn.engine, "rust-native");
     assert_eq!(via_conn.matrix.map(|m| m.rows.len()), direct_dax.matrix.map(|m| m.rows.len()));
 
-    let mut levels_req = req("column", None, &["Valor"], Some("SUM"));
+    let mut levels_req = req("column", Some("dCategoria.Nome"), &["Valor"], Some("SUM"));
     levels_req.category_levels = vec![NativeGroupLevel { field: "dCategoria.Nome".into(), date_part: None }];
     assert!(try_pushdown(&model, &conn, &levels_req, "SUM", Instant::now()).is_err());
     let via_conn2 = execute_visual_query_with_conn(&model, &levels_req, Some(&conn)).unwrap();
@@ -1328,4 +1328,269 @@ fn composite_measure_unsupported_shape_rejects_and_dax_fallback_is_correct() {
     let direct_dax = execute_visual_query(&model, &r).unwrap();
     assert_eq!(via_conn.engine, "rust-native");
     assert_eq!(via_conn.series[0].data, direct_dax.series[0].data);
+}
+
+// ---------------------------------------------------------------------------
+// v0.14 Frente H (Pushdown 2, round 2): partes de data / hierarquia
+// automática (item 1), `between` em Date e Text (item 2), agrupamento por
+// Currency.
+// ---------------------------------------------------------------------------
+
+fn date_part_req(x_axis: &str, part: &str, y: &str, agg: &str) -> NativeVisualQueryRequest {
+    NativeVisualQueryRequest {
+        visual_id: "vdate".into(),
+        visual_type: "column".into(),
+        table_id: "fPedidos".into(),
+        x_axis_field: Some(x_axis.to_string()),
+        y_axis_fields: vec![y.to_string()],
+        aggregation: Some(agg.to_string()),
+        category_levels: vec![NativeGroupLevel { field: x_axis.to_string(), date_part: Some(part.to_string()) }],
+        ..Default::default()
+    }
+}
+
+fn dates_fixture(conn: &Connection) -> DaxModel {
+    conn.execute_batch(
+        "CREATE TABLE fPedidos (Data DATE, Valor DOUBLE);
+         INSERT INTO fPedidos VALUES
+            ('2023-11-20', 10.0),
+            ('2024-01-05', 5.0),
+            ('2024-02-10', 7.0),
+            ('2024-02-28', 3.0),
+            ('2024-03-01', 1.0),
+            (NULL, 999.0);",
+    )
+    .expect("seed dates fixture");
+    build_model(
+        conn,
+        &[("fPedidos", "fPedidos", &[Some("date"), Some("number")])],
+        vec![],
+        vec![],
+    )
+}
+
+#[test]
+fn date_part_year_matches_dax_including_blank_date() {
+    let conn = open_mem();
+    let model = dates_fixture(&conn);
+    let r = date_part_req("fPedidos.Data", "year", "Valor", "SUM");
+    assert_parity(&model, &conn, &r, "SUM");
+    let dax = execute_visual_query(&model, &r).unwrap();
+    // Blank (NULL Data) sorts first, empty label, null key, 999.0;
+    // 2023: 10.0; 2024: 5+7+3+1 = 16.0.
+    assert_eq!(dax.categories, vec!["".to_string(), "2023".to_string(), "2024".to_string()]);
+    assert_eq!(dax.category_keys, vec![vec![serde_json::Value::Null], vec![serde_json::json!(2023)], vec![serde_json::json!(2024)]]);
+    assert_eq!(dax.series[0].data, vec![Some(999.0), Some(10.0), Some(16.0)]);
+}
+
+/// Item 1: "month" groups by the bare NUMBER (1-12), ordered numerically —
+/// the frontend derives the localized month NAME display from that number;
+/// the engine itself never produces "Março"/"March" as the wire value.
+#[test]
+fn date_part_month_matches_dax_ordered_numerically_not_alphabetically() {
+    let conn = open_mem();
+    let model = dates_fixture(&conn);
+    let r = date_part_req("fPedidos.Data", "month", "Valor", "SUM");
+    assert_parity(&model, &conn, &r, "SUM");
+    let dax = execute_visual_query(&model, &r).unwrap();
+    // Blank, then Jan(1)=5, Feb(2)=7+3=10, Mar(3)=1, Nov(11)=10 — numeric
+    // order (1,2,3,11), which is NOT alphabetic month-name order.
+    assert_eq!(dax.categories, vec!["", "1", "2", "3", "11"]);
+    assert_eq!(dax.series[0].data, vec![Some(999.0), Some(5.0), Some(10.0), Some(1.0), Some(10.0)]);
+}
+
+#[test]
+fn date_part_quarter_matches_dax() {
+    let conn = open_mem();
+    let model = dates_fixture(&conn);
+    let r = date_part_req("fPedidos.Data", "quarter", "Valor", "SUM");
+    assert_parity(&model, &conn, &r, "SUM");
+    let dax = execute_visual_query(&model, &r).unwrap();
+    // Q1 (Jan/Feb/Mar): 5+7+3+1=16; Q4 (Nov): 10.
+    assert_eq!(dax.categories, vec!["", "1", "4"]);
+    assert_eq!(dax.series[0].data, vec![Some(999.0), Some(16.0), Some(10.0)]);
+}
+
+#[test]
+fn date_part_day_matches_dax() {
+    let conn = open_mem();
+    let model = dates_fixture(&conn);
+    let r = date_part_req("fPedidos.Data", "day", "Valor", "SUM");
+    assert_parity(&model, &conn, &r, "SUM");
+}
+
+/// A date before 1900 (negative DAX serial) must still EXTRACT/round-trip
+/// correctly — the whole reason `datetime::serial_to_sql_literal` uses
+/// pure epoch-seconds arithmetic instead of a day-count lookup table.
+#[test]
+fn date_part_year_before_1900_matches_dax() {
+    let conn = open_mem();
+    conn.execute_batch(
+        "CREATE TABLE fPedidos (Data DATE, Valor DOUBLE);
+         INSERT INTO fPedidos VALUES ('1850-06-15', 42.0), ('2024-01-01', 8.0);",
+    )
+    .expect("seed pre-1900 fixture");
+    let model = build_model(&conn, &[("fPedidos", "fPedidos", &[Some("date"), Some("number")])], vec![], vec![]);
+    let r = date_part_req("fPedidos.Data", "year", "Valor", "SUM");
+    assert_parity(&model, &conn, &r, "SUM");
+    let dax = execute_visual_query(&model, &r).unwrap();
+    assert_eq!(dax.categories, vec!["1850", "2024"]);
+    assert_eq!(dax.series[0].data, vec![Some(42.0), Some(8.0)]);
+}
+
+/// Multi-level `category_levels` (drill/"expand all levels") stays on the
+/// DAX path — this module only carves out the single-level date_part case.
+#[test]
+fn category_levels_multi_level_rejects_pushdown() {
+    let conn = open_mem();
+    let model = dates_fixture(&conn);
+    let r = NativeVisualQueryRequest {
+        visual_id: "v1".into(),
+        visual_type: "column".into(),
+        table_id: "fPedidos".into(),
+        x_axis_field: Some("fPedidos.Data".into()),
+        y_axis_fields: vec!["Valor".into()],
+        aggregation: Some("SUM".into()),
+        category_levels: vec![
+            NativeGroupLevel { field: "fPedidos.Data".into(), date_part: Some("year".into()) },
+            NativeGroupLevel { field: "fPedidos.Data".into(), date_part: Some("month".into()) },
+        ],
+        ..Default::default()
+    };
+    assert!(try_pushdown(&model, &conn, &r, "SUM", Instant::now()).is_err());
+    let via_conn = execute_visual_query_with_conn(&model, &r, Some(&conn)).unwrap();
+    let direct_dax = execute_visual_query(&model, &r).unwrap();
+    assert_eq!(via_conn.engine, "rust-native");
+    assert_eq!(via_conn.categories, direct_dax.categories);
+}
+
+/// `category_levels` with a single level but NO `date_part` (a plain
+/// drill level, not the date hierarchy) also stays on the DAX path.
+#[test]
+fn category_levels_single_level_without_date_part_rejects_pushdown() {
+    let conn = open_mem();
+    let model = dates_fixture(&conn);
+    let r = NativeVisualQueryRequest {
+        visual_id: "v1".into(),
+        visual_type: "column".into(),
+        table_id: "fPedidos".into(),
+        x_axis_field: Some("fPedidos.Data".into()),
+        y_axis_fields: vec!["Valor".into()],
+        aggregation: Some("SUM".into()),
+        category_levels: vec![NativeGroupLevel { field: "fPedidos.Data".into(), date_part: None }],
+        ..Default::default()
+    };
+    assert!(try_pushdown(&model, &conn, &r, "SUM", Instant::now()).is_err());
+}
+
+fn between_card_req(table_id: &str, y: &str, agg: &str) -> NativeVisualQueryRequest {
+    NativeVisualQueryRequest {
+        visual_id: "vbetween".into(),
+        visual_type: "card".into(),
+        table_id: table_id.to_string(),
+        y_axis_fields: vec![y.to_string()],
+        aggregation: Some(agg.to_string()),
+        ..Default::default()
+    }
+}
+
+/// Item 2: `between` on a Date column, with the lower bound expressed as
+/// a raw DAX serial number and the upper as an ISO string (both shapes
+/// `DaxValue::from_json_as(_, Some(ColumnType::Date))` accepts), including
+/// a pre-1900 row outside the range and the blank row (always excluded).
+/// Uses a card (no grouping) so the filter itself is what's under test —
+/// plain Date grouping (no `date_part`) stays out of scope this round.
+#[test]
+fn between_filter_on_date_column_matches_dax() {
+    let conn = open_mem();
+    let model = dates_fixture(&conn);
+    let mut r = between_card_req("fPedidos", "Valor", "SUM");
+    // Keep only rows in [2024-01-01, 2024-02-28] -> Jan(5) + Feb(7+3)=15.
+    let lo = functions_civil_to_serial_for_test(2024, 1, 1);
+    r.filters.push(crate::dax::NativeFilterInput {
+        table_id: "fPedidos".into(),
+        column: "Data".into(),
+        values: vec![serde_json::json!(lo), serde_json::json!("2024-02-28")],
+        operator: Some("between".into()),
+    });
+    assert_parity(&model, &conn, &r, "SUM");
+    let dax = execute_visual_query(&model, &r).unwrap();
+    let total: f64 = dax.series[0].data.iter().flatten().sum();
+    assert_eq!(total, 15.0);
+}
+
+fn functions_civil_to_serial_for_test(y: i32, m: u32, d: u32) -> f64 {
+    crate::dax::functions::civil_to_serial(y, m, d)
+}
+
+/// Item 2: `between` on Text compares through the engine's actual range
+/// semantics (`ValueKey::Text`, case-insensitive), not the case-sensitive
+/// scalar `<`/`>` operators — a row "banana" must fall inside
+/// ["Apple", "Cherry"] even though raw byte comparison of "banana"
+/// (lowercase b) against "Apple" (uppercase A) would disagree.
+#[test]
+fn between_filter_on_text_column_is_case_insensitive_like_the_engine() {
+    let conn = open_mem();
+    conn.execute_batch(
+        "CREATE TABLE fPedidos (Fruta VARCHAR, Valor DOUBLE);
+         INSERT INTO fPedidos VALUES ('banana', 10.0), ('Avocado', 20.0), ('Durian', 30.0), (NULL, 40.0);",
+    )
+    .expect("seed text-between fixture");
+    let model = build_model(&conn, &[("fPedidos", "fPedidos", &[Some("text"), Some("number")])], vec![], vec![]);
+    let mut r = NativeVisualQueryRequest {
+        visual_id: "vtb".into(),
+        visual_type: "column".into(),
+        table_id: "fPedidos".into(),
+        x_axis_field: Some("fPedidos.Fruta".into()),
+        y_axis_fields: vec!["Valor".into()],
+        aggregation: Some("SUM".into()),
+        ..Default::default()
+    };
+    r.filters.push(crate::dax::NativeFilterInput {
+        table_id: "fPedidos".into(),
+        column: "Fruta".into(),
+        values: vec![serde_json::json!("Apple"), serde_json::json!("Cherry")],
+        operator: Some("between".into()),
+    });
+    assert_parity(&model, &conn, &r, "SUM");
+    let dax = execute_visual_query(&model, &r).unwrap();
+    // "banana" (lowercase b, folds between apple/cherry) and "Avocado" are
+    // in range; "Durian" and the blank are not.
+    let total: f64 = dax.series[0].data.iter().flatten().sum();
+    assert_eq!(total, 30.0, "expected banana(10)+Avocado(20)=30, got categories {:?}", dax.categories);
+}
+
+/// Currency grouping, with two raw SQL doubles 0.0001 apart (19.99001 and
+/// 19.98999) that the DAX engine's `DaxValue::Currency` rounding (×10 000,
+/// 4 decimal places) merges into the SAME member (19.99) — without the
+/// quantized `group_expr_for_type`, plain SQL `GROUP BY` would keep them
+/// as two separate categories.
+#[test]
+fn currency_grouping_quantizes_like_dax_value_currency() {
+    let conn = open_mem();
+    conn.execute_batch(
+        "CREATE TABLE fVendas (PrecoUnit DOUBLE, Valor DOUBLE);
+         INSERT INTO fVendas VALUES (19.99001, 100.0), (19.98999, 50.0), (25.0, 10.0);",
+    )
+    .expect("seed currency fixture");
+    let model = build_model(
+        &conn,
+        &[("fVendas", "fVendas", &[Some("currency"), Some("number")])],
+        vec![],
+        vec![],
+    );
+    let r = req("column", Some("fVendas.PrecoUnit"), &["Valor"], Some("SUM"));
+    assert_parity(&model, &conn, &r, "SUM");
+    let dax = execute_visual_query(&model, &r).unwrap();
+    // 19.99001 and 19.98999 both quantize to 19.99 -> one category, summed.
+    assert_eq!(dax.categories.len(), 2, "19.99001 and 19.98999 must merge into one Currency member");
+    let total_1999: f64 = dax
+        .series[0]
+        .data
+        .iter()
+        .zip(dax.categories.iter())
+        .filter(|(_, c)| c.as_str() == "19.99")
+        .filter_map(|(v, _)| *v)
+        .sum();
+    assert_eq!(total_1999, 150.0);
 }
