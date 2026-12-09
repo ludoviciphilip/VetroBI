@@ -806,6 +806,7 @@ pub fn run() {
             cli::startup::get_startup_file,
             export_visual_csv,
             export_visual_xlsx,
+            export_matrix_xlsx,
             save_binary_file,
             export_report_pdf,
         ])
@@ -887,4 +888,33 @@ fn export_report_pdf(
     page_size: export::PdfPageSize,
 ) -> Result<usize, String> {
     export::export_report_pdf(&pages, &PathBuf::from(path), page_size)
+}
+
+// ---------------------------------------------------------------------
+// v0.14 Rodada 1, Frente I (docs/V014.md §I): exportação da MATRIZ
+// hierárquica com cabeçalho de coluna multinível MESCLADO e linhas de
+// subtotal/Total geral em NEGRITO, como aparece na tela — acrescentado
+// aqui no FIM do arquivo (regra da rodada). CSV não precisa de comando
+// novo: o contrato `ExportColumn`/`rows` de `export_visual_csv` já é
+// suficiente (colunas de nível de linha são só texto, com célula vazia
+// quando o nível não aplica à linha — ver `buildExportFromMatrix` no TS).
+#[tauri::command]
+fn export_matrix_xlsx(
+    columns: Vec<export::ExportColumn>,
+    rows: Vec<Vec<JsonValue>>,
+    header_cells: Vec<export::MatrixHeaderCell>,
+    header_row_count: u32,
+    row_meta: Vec<export::MatrixRowMeta>,
+    row_level_column_count: u16,
+    path: String,
+) -> Result<usize, String> {
+    export::export_matrix_xlsx(
+        &columns,
+        &rows,
+        &header_cells,
+        header_row_count,
+        &row_meta,
+        row_level_column_count,
+        &PathBuf::from(path),
+    )
 }
