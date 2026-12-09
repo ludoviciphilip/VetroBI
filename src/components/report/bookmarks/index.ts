@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: 0BSD
  *
  * Exports usados pela frente H (importação/exportação PBIR de indicadores):
  * `captureBookmark`/`applyBookmark` são puras e não dependem de React/zustand.

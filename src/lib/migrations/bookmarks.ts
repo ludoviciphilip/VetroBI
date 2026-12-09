@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: 0BSD
  *
  * v0.10 (Indicadores/Bookmarks): normaliza indicadores salvos em projetos
  * antigos — que só tinham `id`, `name`, `activePageId` e `filters` — para o

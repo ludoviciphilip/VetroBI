@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: 0BSD
  *
  * Painel "Indicadores" (Bookmarks), aberto pela guia Exibir — paridade com
  * o Power BI Desktop: adicionar/atualizar/renomear/excluir/duplicar,
