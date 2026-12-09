@@ -31,9 +31,9 @@ import { useTranslation } from '../../i18n';
 import { getEffectiveCanvasSize } from '../../lib/canvasPresets';
 import { fieldMatches } from '../../lib/visualSort';
 import { VisualSortMenu } from './VisualSortMenu';
-import { buildExportFromCategorySeries, buildExportFromRawRows, exportFileName } from '../../lib/visualExport';
+import { buildExportFromCategorySeries, buildExportFromRawRows, exportFileName, MatrixExportTable } from '../../lib/visualExport';
 import { toNativeFilters } from './drill/engineQuery';
-import { queryTableNative, pickSaveVisualDataDialog, pickSaveVisualPngDialog, exportVisualCsv, exportVisualXlsx, saveBinaryFile } from '../../bridge/tauriBridge';
+import { queryTableNative, pickSaveVisualDataDialog, pickSaveVisualPngDialog, exportVisualCsv, exportVisualXlsx, exportMatrixXlsx, saveBinaryFile } from '../../bridge/tauriBridge';
 import { SlicerBody } from './slicer';
 import {
   sortMenuKind,
@@ -594,6 +594,14 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
   const isExportableVisual = visual.type !== 'textbox' && visual.type !== 'action-button';
 
   const buildVisualExportTable = useCallback(async () => {
+    // v0.14 Rodada 1 (Frente I, docs/V014.md §I): matriz com 2+ níveis —
+    // exporta todos os níveis, subtotais e total, como aparece na tela
+    // (mesma grade de `drill.renderMatrix`, ver `useVisualDrill.tsx`).
+    // Matriz de 1 nível continua no caminho antigo (categoria+série) abaixo.
+    if (visual.type === 'matrix' && drill.buildMatrixExportTable) {
+      const table = drill.buildMatrixExportTable();
+      if (table) return table;
+    }
     if (visual.type === 'table') {
       const srcTable = tables.find(t => t.id === visual.dataConfig.tableId);
       const fields = (srcTable?.columns || []).slice(0, 6).map(c => c.name);
@@ -636,7 +644,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
       tables,
       measures
     );
-  }, [visual, tables, measures, filters, queryResult, isExportableVisual, t]);
+  }, [visual, tables, measures, filters, queryResult, isExportableVisual, t, drill.buildMatrixExportTable]);
 
   const dataUrlToBytes = (dataUrl: string): Uint8Array => {
     const base64 = dataUrl.split(',')[1] || '';
@@ -678,6 +686,23 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
     if (!table || !table.rows.length) return;
     const path = await pickSaveVisualDataDialog(exportFileName(visual.title, 'xlsx'), 'xlsx');
     if (!path) return;
+    // v0.14 Rodada 1 (Frente I, docs/V014.md §I): matriz com N níveis traz
+    // `rowMeta` (cabeçalho mesclado + subtotais em negrito) — vai pelo
+    // comando novo `export_matrix_xlsx`; os outros visuais seguem no
+    // caminho antigo (`export_visual_xlsx`), sem mudança de comportamento.
+    const matrixTable = table as Partial<MatrixExportTable>;
+    if (matrixTable.rowMeta) {
+      await exportMatrixXlsx(
+        table.columns,
+        table.rows,
+        matrixTable.headerCells ?? [],
+        matrixTable.headerRowCount ?? 1,
+        matrixTable.rowMeta,
+        matrixTable.rowLevelColumnCount ?? 0,
+        path
+      );
+      return;
+    }
     await exportVisualXlsx(table.columns, table.rows, path);
   }, [buildVisualExportTable, visual.title]);
 
