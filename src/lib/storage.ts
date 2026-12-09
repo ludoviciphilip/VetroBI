@@ -99,9 +99,80 @@ const V1_LEGACY_STORE = 'projectStore';
 const META_KEY = 'current_project_meta';
 const CHUNK_SIZE = 20000;
 
+/** Nome do IndexedDB a usar para ESTA janela (v0.14 Frente G, plano de
+ * isolamento por janela em docs/V013.md item 4): a janela "main" (e
+ * qualquer contexto fora do Tauri — dev no navegador, vitest) continua
+ * usando o nome de sempre (`InsightHubDB`), para nunca invalidar o
+ * autosave de quem já tinha um projeto salvo antes desta rodada. Qualquer
+ * OUTRA janela (`window-*`, ver `openNewAppWindow` em `tauriBridge.ts`)
+ * grava num banco próprio, sufixado pelo label — assim a sessão/
+ * recuperação automática de uma janela nunca sobrescreve a da outra.
+ * A lista de "recentes" (`recentProjects.ts`) continua de propósito
+ * compartilhada entre janelas: usa `localStorage` com uma chave fixa,
+ * sem passar por aqui. */
+export function resolveDbNameForWindowLabel(label: string | null | undefined): string {
+  if (!label || label === 'main') return DB_NAME;
+  return `${DB_NAME}__${label}`;
+}
+
+let cachedWindowLabel: string | null | undefined;
+
+/** Label da janela Tauri atual, ou `null` fora do Tauri (dev no navegador,
+ * vitest). Cacheado: o label de uma janela nunca muda depois de criada. */
+async function currentWindowLabelSafe(): Promise<string | null> {
+  if (cachedWindowLabel !== undefined) return cachedWindowLabel;
+  try {
+    const hasTauri =
+      typeof window !== 'undefined' &&
+      Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
+    if (!hasTauri) {
+      cachedWindowLabel = null;
+    } else {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      cachedWindowLabel = getCurrentWindow().label;
+    }
+  } catch {
+    cachedWindowLabel = null;
+  }
+  return cachedWindowLabel;
+}
+
+/** Bancos de janelas extras (`InsightHubDB__window-*`) cujas janelas não
+ * existem mais. O label de uma janela extra é aleatório, então o banco dela
+ * nunca é reaberto depois que ela fecha: sem limpeza, cada "Nova janela"
+ * deixaria um IndexedDB órfão para sempre. */
+export function orphanWindowDbNames(allDbNames: string[], liveWindowLabels: string[]): string[] {
+  const prefix = `${DB_NAME}__`;
+  const live = new Set(liveWindowLabels.map(l => resolveDbNameForWindowLabel(l)));
+  return allDbNames.filter(n => n.startsWith(prefix) && !live.has(n));
+}
+
+/** Chamada pela janela principal ao iniciar: apaga os bancos de janelas que
+ * já fecharam. Silenciosa em caso de falha (WebKit sem `indexedDB.databases`). */
+export async function cleanupOrphanWindowDatabases(): Promise<string[]> {
+  try {
+    if ((await currentWindowLabelSafe()) !== 'main') return [];
+    if (typeof indexedDB === 'undefined' || typeof indexedDB.databases !== 'function') return [];
+    const dbs = await indexedDB.databases();
+    const { getAllWindows } = await import('@tauri-apps/api/window');
+    const labels = (await getAllWindows()).map(w => w.label);
+    const orphans = orphanWindowDbNames(dbs.map(d => d.name ?? '').filter(Boolean), labels);
+    orphans.forEach(name => indexedDB.deleteDatabase(name));
+    return orphans;
+  } catch {
+    return [];
+  }
+}
+
 function openDatabase(): Promise<IDBDatabase> {
+  return currentWindowLabelSafe().then(
+    (label) => openDatabaseNamed(resolveDbNameForWindowLabel(label))
+  );
+}
+
+function openDatabaseNamed(dbName: string): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    const request = indexedDB.open(dbName, DB_VERSION);
 
     request.onupgradeneeded = (event) => {
       const db = request.result;

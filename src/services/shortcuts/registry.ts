@@ -1,10 +1,11 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: 0BSD
  */
 
 import { useBiStore } from '../../store/useBiStore';
 import { exportProjectToFile } from '../../lib/storage';
+import { openNewAppWindow } from '../../bridge/tauriBridge';
 import { getTranslation } from '../../i18n';
 import { showShortcutToast } from './toastBus';
 import { emitShortcutAction } from './actionBus';
@@ -372,10 +373,19 @@ export const SHORTCUTS: ShortcutDef[] = [
     // paleta precisa ativamente emitir o evento, ver commandPalette.ts).
     action: () => emitShortcutAction('export-pbip'),
   },
-  // 'window.new' (Ctrl+Shift+N) fica fora até o motor Rust ter estado por
-  // janela: hoje AppState.dax_model/db são globais e duas janelas
-  // misturariam os projetos. Plano em docs/V013.md; openNewAppWindow() já
-  // existe em tauriBridge.ts.
+  {
+    id: 'window.new',
+    category: 'file',
+    combos: [{ key: 'n', mod: true, shift: true }],
+    label: { 'pt-BR': 'Nova janela', 'en-US': 'New window', 'es-ES': 'Nueva ventana' },
+    // v0.14 Frente G: reativado — o motor Rust (AppState.engines) agora é
+    // por janela (um DuckDB + DaxModel por label), então duas janelas não
+    // misturam mais os projetos (ver docs/V014.md §G). openNewAppWindow()
+    // é no-op fora do Tauri.
+    action: () => {
+      void openNewAppWindow();
+    },
+  },
 ];
 
 export const SHORTCUT_CATEGORY_LABEL: Record<string, Record<string, string>> = {

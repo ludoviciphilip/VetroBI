@@ -97,11 +97,13 @@ pub fn compute_column_uniqueness(
 
 #[tauri::command]
 pub fn column_uniqueness(
+    window: tauri::Window,
     state: State<'_, AppState>,
     table: String,
     column: String,
 ) -> Result<ColumnUniquenessResult, String> {
-    let guard = state
+    let engine = state.engine_for(window.label())?;
+    let guard = engine
         .dax_model
         .lock()
         .map_err(|_| "Lock DaxModel corrompido".to_string())?;

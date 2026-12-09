@@ -1582,22 +1582,24 @@ export async function exportReportPdf(pages: PdfPageInput[], path: string, pageS
 let newWindowCounter = 0;
 
 /**
- * Abre uma NOVA janela do app (label única, ex.: `project-3`), cada uma
- * com seu próprio contexto JS e portanto seu próprio Zustand store — cada
- * janela tem o seu projeto. ATENÇÃO (ver docs/V013.md §E "Múltiplas
- * janelas — plano"): o motor Rust (`AppState.dax_model`/`db`) ainda é
- * GLOBAL no processo, então duas janelas hoje leem/escrevem o MESMO
- * modelo DAX/DuckDB no backend — o isolamento por janela é um plano
- * documentado, não implementado nesta rodada (risco grande demais para
- * fazer com segurança no tempo desta frente). No-op fora do Tauri.
+ * Abre uma NOVA janela do app (label única, ex.: `window-<ts>-<n>`), cada
+ * uma com seu próprio contexto JS (Zustand store) E seu próprio motor Rust
+ * (v0.14 Frente G: `AppState.engines` é por label de janela — DuckDB e
+ * `DaxModel` de uma janela nunca aparecem na outra; ver `docs/V014.md` §G
+ * e `src-tauri/src/lib.rs`). `openPath`, se informado, é passado na query
+ * string (`?openPath=...`) para a nova janela abrir aquele arquivo direto
+ * ao montar — ver o `useEffect` em `App.tsx` que lê
+ * `new URLSearchParams(location.search).get('openPath')`. No-op fora do
+ * Tauri.
  */
-export async function openNewAppWindow(): Promise<void> {
+export async function openNewAppWindow(openPath?: string): Promise<void> {
   if (!isTauriRuntime()) return;
   const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
   newWindowCounter += 1;
   const label = `window-${Date.now().toString(36)}-${newWindowCounter}`;
+  const url = openPath ? `/?openPath=${encodeURIComponent(openPath)}` : '/';
   const win = new WebviewWindow(label, {
-    url: '/',
+    url,
     title: 'VetroBI',
     width: 1280,
     height: 800,
@@ -1606,5 +1608,51 @@ export async function openNewAppWindow(): Promise<void> {
     void win.once('tauri://created', () => resolve());
     void win.once('tauri://error', (e) => reject(new Error(String(e.payload))));
   });
+}
+
+// ---------------------------------------------------------------------
+// v0.14 Rodada 1, Frente I (docs/V014.md §I): exportação da MATRIZ
+// hierárquica em Excel — cabeçalho de coluna multinível MESCLADO e
+// linhas de subtotal/Total geral em NEGRITO, como aparece na tela.
+// Extensão do contrato Rust acrescentada aqui no FIM do arquivo, como
+// pedido pelas regras duras da rodada. CSV não precisa de comando novo:
+// `exportVisualCsv` já basta (ver `buildExportFromMatrix` em
+// `lib/visualExport.ts`).
+// ---------------------------------------------------------------------
+
+/** Espelha `export::MatrixHeaderCell` no Rust: uma célula de cabeçalho de
+ * coluna a MESCLAR no xlsx — coordenadas relativas às colunas de VALOR
+ * (depois das colunas de nível de linha, sempre texto). */
+export interface MatrixHeaderCell {
+  rowIdx: number;
+  colIdx: number;
+  rowSpan: number;
+  colSpan: number;
+  label: string;
+}
+
+/** Espelha `export::MatrixRowMeta` no Rust: metadado de UMA linha de
+ * dados da matriz exportada (mesma ordem de `rows`). */
+export interface MatrixRowMeta {
+  /** Profundidade do nível (0 = topo); -1 = linha de Total geral. */
+  level: number;
+  /** Subtotal/Total geral: negrito no Excel. */
+  bold: boolean;
+}
+
+/** Excel (.xlsx) da MATRIZ hierárquica (`export_matrix_xlsx` no Rust):
+ * cabeçalho de colunas multinível mesclado e linhas de subtotal/Total
+ * geral em negrito — mesma estrutura que `HierarchicalMatrix` desenha na
+ * tela. Devolve o número de linhas de dados gravadas. */
+export async function exportMatrixXlsx(
+  columns: ExportColumn[],
+  rows: unknown[][],
+  headerCells: MatrixHeaderCell[],
+  headerRowCount: number,
+  rowMeta: MatrixRowMeta[],
+  rowLevelColumnCount: number,
+  path: string
+): Promise<number> {
+  return await invoke<number>('export_matrix_xlsx', { columns, rows, headerCells, headerRowCount, rowMeta, rowLevelColumnCount, path });
 }
 

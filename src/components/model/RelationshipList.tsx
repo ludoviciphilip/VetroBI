@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: 0BSD
  */
 /**
  * v0.13 Frente A: lista de relacionamentos no padrão do Power BI — cada

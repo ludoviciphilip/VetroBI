@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: 0BSD
  */
 
 import React, { useEffect } from 'react';
@@ -38,7 +38,7 @@ import { KeyboardShortcutsModal } from './components/modals/KeyboardShortcutsMod
 import { PowerBiImportModal } from './components/modals/PowerBiImportModal';
 import { CommandPalette } from './components/palette/CommandPalette';
 import { useGlobalShortcuts } from './services/shortcuts/useGlobalShortcuts';
-import { isTauriRuntime, checkForUpdatesNative, getStartupFile, listenOpenFile } from './bridge/tauriBridge';
+import { isTauriRuntime, checkForUpdatesNative, getStartupFile, listenOpenFile, openNewAppWindow } from './bridge/tauriBridge';
 import { APP_VERSION } from './version';
 import { useUiPrefs } from './store/useUiPrefs';
 
@@ -86,6 +86,15 @@ export default function App() {
       .catch(() => {});
   }, [setAvailableUpdate]);
 
+  // v0.14: apaga os IndexedDB de janelas extras que já fecharam (só na
+  // janela principal; os labels das extras são aleatórios e nunca voltam).
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    import('./lib/storage')
+      .then(({ cleanupOrphanWindowDatabases }) => cleanupOrphanWindowDatabases())
+      .catch(() => {});
+  }, []);
+
   // v0.8.0: migra a chave Gemini de localStorage para o keyring do Linux
   // na primeira execução sob Tauri (no-op se já migrada ou fora do Tauri).
   useEffect(() => {
@@ -125,15 +134,21 @@ export default function App() {
   // manda o arquivo para esta via o evento `vetrobi://open-file` (o
   // plugin single-instance já trouxe a janela para frente). Nunca
   // descarta alterações não salvas em silêncio — pergunta antes.
+  // v0.14 Frente G: com alterações não salvas, a opção agora é abrir numa
+  // JANELA NOVA (motor Rust isolado por janela, ver docs/V014.md §G) em
+  // vez de descartar — ver `docs/V013.md` "Plano de isolamento por
+  // janela" item 5.
   useEffect(() => {
     if (!isTauriRuntime()) return;
     const requestOpenExternalFile = (path: string) => {
-      if (
-        hasUnsavedChanges() &&
-        !window.confirm(
-          'Há alterações não salvas no projeto atual. Abrir este arquivo e descartar as alterações?'
-        )
-      ) {
+      if (hasUnsavedChanges()) {
+        const openInNewWindow = window.confirm(
+          'Há alterações não salvas no projeto atual. Abrir este arquivo numa NOVA janela ' +
+            '(o projeto atual continua aberto, sem perder nada)?\n\nCancelar não abre o arquivo.'
+        );
+        if (openInNewWindow) {
+          void openNewAppWindow(path);
+        }
         return;
       }
       setPendingExternalOpenPath(path);
@@ -148,6 +163,19 @@ export default function App() {
       unlisten = fn;
     });
     return () => unlisten?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // v0.14 Frente G: uma janela aberta via `openNewAppWindow(path)` (ver
+  // acima) recebe o caminho na query string (`?openPath=...`) — abre-se o
+  // arquivo direto ao montar, sem precisar de outro evento Tauri.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const params = new URLSearchParams(window.location.search);
+    const openPath = params.get('openPath');
+    if (openPath) {
+      setPendingExternalOpenPath(decodeURIComponent(openPath));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

@@ -157,3 +157,130 @@ fn bench_pushdown_vs_dax_1_million_rows() {
 fn bench_pushdown_vs_dax_10_million_rows() {
     run_bench(10_000_000, "bench_pushdown_vs_dax_10_million_rows");
 }
+
+// ---------------------------------------------------------------------------
+// v0.14 Frente H (Pushdown 2, item 1): legend_field bench — category x
+// legend grid, 100 categories x 10 legend members, same "memory doesn't
+// grow with N" comparison as the plain grouping bench above.
+// ---------------------------------------------------------------------------
+
+use super::super::DaxRelationshipInput;
+
+fn seed_legend_tables(conn: &Connection, n: i64) {
+    conn.execute_batch(&format!(
+        "CREATE OR REPLACE TABLE big AS \
+         SELECT (i % 100) AS Categoria, (i % 10) AS RegiaoId, CAST(i AS DOUBLE) / 3.0 AS Valor \
+         FROM range(1, {} ) AS t(i);
+         CREATE OR REPLACE TABLE dRegiao AS SELECT i AS Id, 'R' || i AS Nome FROM range(0, 10) AS t(i);",
+        n + 1
+    ))
+    .expect("seed synthetic legend fact+dim tables");
+}
+
+fn legend_sync_payload() -> DaxModelSyncPayload {
+    DaxModelSyncPayload { functions: vec![],
+        tables: vec![
+            DaxTableInput { calculation_group: None, 
+                name: "big".into(),
+                columns: vec!["Categoria".into(), "RegiaoId".into(), "Valor".into()],
+                rows: vec![],
+                column_types: vec![Some("number".into()), Some("number".into()), Some("number".into())],
+                duckdb_table: Some("big".into()),
+                sort_by_columns: Default::default(),
+                ..Default::default()
+            },
+            DaxTableInput { calculation_group: None, 
+                name: "dRegiao".into(),
+                columns: vec!["Id".into(), "Nome".into()],
+                rows: vec![],
+                column_types: vec![Some("number".into()), Some("text".into())],
+                duckdb_table: Some("dRegiao".into()),
+                sort_by_columns: Default::default(),
+                ..Default::default()
+            },
+        ],
+        relationships: vec![DaxRelationshipInput {
+            from_table: "big".into(),
+            from_column: "RegiaoId".into(),
+            to_table: "dRegiao".into(),
+            to_column: "Id".into(),
+            cross_filter_direction: "single".into(),
+            is_active: true,
+            cardinality: "N:1".into(),
+        }],
+        measures: vec![],
+    }
+}
+
+fn legend_model_for_pushdown() -> DaxModel {
+    let mut model = DaxModel::new();
+    model.sync_from_payload_with_duckdb(legend_sync_payload(), HashMap::new());
+    model
+}
+
+fn legend_model_for_dax(conn: &Connection) -> DaxModel {
+    let big = duckdb_load::load_table_from_duckdb(conn, "big", &[Some("number".into()), Some("number".into()), Some("number".into())])
+        .expect("load big table for DAX path");
+    let dregiao = duckdb_load::load_table_from_duckdb(conn, "dRegiao", &[Some("number".into()), Some("text".into())])
+        .expect("load dRegiao table for DAX path");
+    let mut freshly = HashMap::new();
+    freshly.insert("big".to_string(), (1u64, big));
+    freshly.insert("dregiao".to_string(), (1u64, dregiao));
+    let mut model = DaxModel::new();
+    model.sync_from_payload_with_duckdb(legend_sync_payload(), freshly);
+    model
+}
+
+fn legend_req(n: i64) -> NativeVisualQueryRequest {
+    let _ = n;
+    NativeVisualQueryRequest {
+        visual_id: "bench_legend".into(),
+        visual_type: "column".into(),
+        table_id: "big".into(),
+        x_axis_field: Some("Categoria".into()),
+        legend_field: Some("dRegiao.Nome".into()),
+        y_axis_fields: vec!["Valor".into()],
+        aggregation: Some("SUM".into()),
+        filters: vec![],
+        ..Default::default()
+    }
+}
+
+fn run_legend_bench(n: i64, label: &str) {
+    let conn = Connection::open_in_memory().expect("open duckdb");
+    seed_legend_tables(&conn, n);
+    let req = legend_req(n);
+
+    let model_pd = legend_model_for_pushdown();
+    let hwm_before_pd = vm_hwm_kb();
+    let t0 = Instant::now();
+    let pd = try_pushdown(&model_pd, &conn, &req, "SUM", Instant::now()).expect("pushdown must accept legend grid");
+    let elapsed_pd = t0.elapsed();
+    let hwm_after_pd = vm_hwm_kb();
+    let total_pd: f64 = pd.series.iter().flat_map(|s| s.data.iter().filter_map(|v| *v)).sum();
+    assert_eq!(pd.categories.len(), 100);
+    assert_eq!(pd.series.len(), 10);
+
+    let t1 = Instant::now();
+    let model_dax = legend_model_for_dax(&conn);
+    let load_elapsed = t1.elapsed();
+    let hwm_after_load = vm_hwm_kb();
+    let t2 = Instant::now();
+    let dax = execute_visual_query(&model_dax, &req).expect("DAX path");
+    let elapsed_dax = t2.elapsed();
+    let hwm_after_dax = vm_hwm_kb();
+    let total_dax: f64 = dax.series.iter().flat_map(|s| s.data.iter().filter_map(|v| *v)).sum();
+    assert!((total_pd - total_dax).abs() < 1.0, "{}: pushdown total {} != DAX total {}", label, total_pd, total_dax);
+    assert_eq!(dax.categories.len(), pd.categories.len());
+
+    println!(
+        "{label}: N={n} (100 categorias x 10 legenda)\n  pushdown:  {elapsed_pd:?} (query only), VmHWM {hwm_before_pd:?} KB -> {hwm_after_pd:?} KB\n  DAX load:  {load_elapsed:?}, VmHWM -> {hwm_after_load:?} KB\n  DAX query: {elapsed_dax:?}, VmHWM -> {hwm_after_dax:?} KB (load+query total {:?})",
+        load_elapsed + elapsed_dax,
+    );
+}
+
+#[test]
+#[ignore]
+fn bench_legend_pushdown_vs_dax_1_million_rows() {
+    run_legend_bench(1_000_000, "bench_legend_pushdown_vs_dax_1_million_rows");
+}

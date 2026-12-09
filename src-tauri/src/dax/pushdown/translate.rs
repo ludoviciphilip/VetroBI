@@ -63,8 +63,12 @@ pub(super) struct AggCall {
 
 pub(super) struct YAgg {
     pub(super) name: String,
-    pub(super) agg_call: AggCall,
-    pub(super) case_cond: Option<String>,
+    /// Final SQL `DOUBLE`-safe aggregate expression (already wrapped for
+    /// BLANK-on-empty-group per `render_agg`, or — for a composite measure,
+    /// v0.14 Frente H item 5 — the arithmetic combination of several such
+    /// expressions). Callers just `CAST(... AS DOUBLE)` this string; no
+    /// further rendering is needed.
+    pub(super) sql: String,
 }
 
 pub(super) fn render_agg(call: &AggCall, case_cond: Option<&str>, presence_sql: &str) -> String {
@@ -265,11 +269,95 @@ fn extract_agg_call(model: &DaxModel, joiner: &mut Joiner<'_>, fact_key: &str, e
     Ok(AggCall { kind, col_sql: Some(col_sql) })
 }
 
+/// v0.14 Frente H (item 5): recursively translates a measure's DAX body into
+/// one SQL `DOUBLE`-safe expression string, over the subset: a plain
+/// aggregation call (`SUM(T[C])`, `COUNTROWS(T)`, ...), that call wrapped in
+/// `CALCULATE` with simple filters, `DIVIDE(num, den, [alt])`, and
+/// `+`/`-`/`*`/`/` between two such expressions (recursively — so
+/// `DIVIDE(a, b) + DIVIDE(c, d)` works too). Anything else (a reference to
+/// another measure, FILTER/table expressions, ...) rejects — this is not a
+/// general DAX-to-SQL compiler, same stance as the rest of this module.
+fn translate_measure_body(
+    model: &DaxModel,
+    joiner: &mut Joiner<'_>,
+    fact_key: &str,
+    e: &Expr,
+    outer_filter_cols: &HashSet<(String, String)>,
+    presence_sql: &str,
+) -> Result<String, String> {
+    match e {
+        Expr::Call { name, args } if name.eq_ignore_ascii_case("CALCULATE") => {
+            let inner = args.first().ok_or_else(|| "CALCULATE sem expressão".to_string())?;
+            let mut conds = Vec::with_capacity(args.len().saturating_sub(1));
+            for filt in &args[1..] {
+                conds.push(translate_calc_filter(model, joiner, filt, outer_filter_cols)?);
+            }
+            let case_cond = if conds.is_empty() { None } else { Some(conds.join(" AND ")) };
+            let agg_call = extract_agg_call(model, joiner, fact_key, inner)?;
+            Ok(render_agg(&agg_call, case_cond.as_deref(), presence_sql))
+        }
+        Expr::Call { name, args } if name.eq_ignore_ascii_case("DIVIDE") => {
+            if args.len() < 2 {
+                return Err("DIVIDE: esperava ao menos 2 argumentos".to_string());
+            }
+            let num = translate_measure_body(model, joiner, fact_key, &args[0], outer_filter_cols, presence_sql)?;
+            let den = translate_measure_body(model, joiner, fact_key, &args[1], outer_filter_cols, presence_sql)?;
+            let alt = match args.get(2) {
+                Some(a) => translate_measure_body(model, joiner, fact_key, a, outer_filter_cols, presence_sql)?,
+                None => "NULL".to_string(),
+            };
+            // v0.14 Frente H (item 5): matches DIVIDE's safe semantics
+            // (`visual_calcs::formula::eval_expr`'s "DIVIDE" arm): a NULL
+            // (BLANK) numerator/denominator, or a zero denominator, takes
+            // the alternate result (BLANK when omitted) instead of raising
+            // an error or returning Infinity/NaN like the raw `/` operator.
+            Ok(format!(
+                "(CASE WHEN ({num}) IS NULL OR ({den}) IS NULL OR ({den}) = 0 THEN ({alt}) ELSE ({num}) / ({den}) END)"
+            ))
+        }
+        Expr::Binary { op, left, right }
+            if matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div) =>
+        {
+            let l = translate_measure_body(model, joiner, fact_key, left, outer_filter_cols, presence_sql)?;
+            let r = translate_measure_body(model, joiner, fact_key, right, outer_filter_cols, presence_sql)?;
+            // Mirrors `DaxValue::dax_add`/`dax_sub` (BLANK+BLANK=BLANK,
+            // otherwise BLANK coerces to 0) and `dax_mul`/`dax_div` (no
+            // blank-both-blank special case — both sides coerce to 0.0
+            // unconditionally, so `0/0` is NaN and `x/0` is +/-Infinity,
+            // exactly the raw `/` operator's IEEE754 semantics DuckDB's
+            // DOUBLE division also follows).
+            match op {
+                BinaryOp::Add => Ok(format!(
+                    "(CASE WHEN ({l}) IS NULL AND ({r}) IS NULL THEN NULL ELSE COALESCE({l}, 0) + COALESCE({r}, 0) END)"
+                )),
+                BinaryOp::Sub => Ok(format!(
+                    "(CASE WHEN ({l}) IS NULL AND ({r}) IS NULL THEN NULL ELSE COALESCE({l}, 0) - COALESCE({r}, 0) END)"
+                )),
+                BinaryOp::Mul => Ok(format!("(COALESCE({l}, 0) * COALESCE({r}, 0))")),
+                BinaryOp::Div => Ok(format!("(COALESCE({l}, 0) / COALESCE({r}, 0))")),
+                _ => unreachable!(),
+            }
+        }
+        Expr::Unary { op: super::super::ast::UnaryOp::Neg, expr } => {
+            let inner = translate_measure_body(model, joiner, fact_key, expr, outer_filter_cols, presence_sql)?;
+            Ok(format!("(-({}))", inner))
+        }
+        Expr::Number(n) => Ok(format!("{}", n)),
+        Expr::Call { .. } => {
+            // Plain aggregation call, no CALCULATE wrapper.
+            let agg_call = extract_agg_call(model, joiner, fact_key, e)?;
+            Ok(render_agg(&agg_call, None, presence_sql))
+        }
+        _ => Err("medida composta: forma não suportada no pushdown (round 2)".to_string()),
+    }
+}
+
 /// Resolves one y-field name into a `YAgg`: a measure (optionally
-/// `CALCULATE`-wrapped with simple filters) if `clean` names one — exactly
-/// like `query_planner::eval_field_opt`, which checks `model.get_measure`
-/// *before* treating the name as a plain column, ignoring `plain_agg` in
-/// that case — otherwise a plain column aggregated with `plain_agg`.
+/// `CALCULATE`-wrapped, or a simple arithmetic combination of aggregations —
+/// v0.14 Frente H item 5) if `clean` names one — exactly like
+/// `query_planner::eval_field_opt`, which checks `model.get_measure` *before*
+/// treating the name as a plain column, ignoring `plain_agg` in that case —
+/// otherwise a plain column aggregated with `plain_agg`.
 ///
 /// `outer_filter_cols`: see `translate_calc_filter` (item f).
 pub(super) fn resolve_y_agg(
@@ -284,21 +372,10 @@ pub(super) fn resolve_y_agg(
     if let Some(measure) = model.get_measure(clean) {
         let ast = parser::parse_dax(&measure.formula).map_err(|e| format!("medida '{}': erro de parse ({})", clean, e))?;
         let fact_key = joiner.fact_key_for_measures();
-        let (inner, case_cond) = match &ast {
-            Expr::Call { name, args } if name.eq_ignore_ascii_case("CALCULATE") => {
-                let Some(inner) = args.first() else {
-                    return Err(format!("medida '{}': CALCULATE sem expressão", clean));
-                };
-                let mut conds = Vec::with_capacity(args.len().saturating_sub(1));
-                for filt in &args[1..] {
-                    conds.push(translate_calc_filter(model, joiner, filt, outer_filter_cols)?);
-                }
-                (inner, if conds.is_empty() { None } else { Some(conds.join(" AND ")) })
-            }
-            _ => (&ast, None),
-        };
-        let agg_call = extract_agg_call(model, joiner, &fact_key, inner)?;
-        return Ok(YAgg { name: clean.to_string(), agg_call, case_cond });
+        let presence_sql = joiner.row_presence_sql();
+        let sql = translate_measure_body(model, joiner, &fact_key, &ast, outer_filter_cols, &presence_sql)
+            .map_err(|e| format!("medida '{}': {}", clean, e))?;
+        return Ok(YAgg { name: clean.to_string(), sql });
     }
 
     let (tbl_name, col) = resolve_table_and_col(model, default_table, clean);
@@ -326,9 +403,8 @@ pub(super) fn resolve_y_agg(
         ));
     }
     let col_sql = joiner.col_ref(&tbl.name.to_lowercase(), &col)?;
-    Ok(YAgg {
-        name: clean.to_string(),
-        agg_call: AggCall { kind: plain_agg_kind(plain_agg), col_sql: Some(col_sql) },
-        case_cond: None,
-    })
+    let agg_call = AggCall { kind: plain_agg_kind(plain_agg), col_sql: Some(col_sql) };
+    let presence_sql = joiner.row_presence_sql();
+    let sql = render_agg(&agg_call, None, &presence_sql);
+    Ok(YAgg { name: clean.to_string(), sql })
 }
