@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: 0BSD
  */
 import React from 'react';
 import { describe, it, expect, afterEach } from 'vitest';

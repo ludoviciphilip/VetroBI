@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: 0BSD
  *
  * Operações puras (testáveis sem React/zustand) sobre a lista de
  * indicadores (Bookmarks) do painel "Indicadores": criar, renomear, excluir,

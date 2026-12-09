@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: 0BSD
  *
  * Painel "Seleção" (básico): lista os visuais da página ativa com um olho
  * para ocultar/mostrar (`formatConfig.hidden`); o canvas (ReportView)

@@ -1,6 +1,6 @@
 /**
  * @license
- * The Mutualist License v1.3
+ * SPDX-License-Identifier: 0BSD
  * Theme Service for InsightHub (Light / Dark / System mode)
  */
 
