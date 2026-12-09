@@ -4,7 +4,7 @@ import { Visual } from '../../../types/bi';
 import { useBiStore } from '../../../store/useBiStore';
 import { useTranslation } from '../../../i18n';
 import { formatValue, formatCurrency, formatNumber, formatPercent } from '../../../lib/formatter';
-import { applyVisualSort, buildVisualSortSpec, fieldMatches, VisualSortSpec } from '../../../lib/visualSort';
+import { fieldMatches } from '../../../lib/visualSort';
 import {
   BLANK_LABEL,
   DrillLevel,
@@ -19,6 +19,11 @@ import { getFieldFormat, activeFormats, styleForTotalCell } from '../conditional
 import { FormattedCell } from '../conditionalFormat/FormattedCell';
 import { MatrixColumnNode, MatrixNode, MatrixQueryResult } from './engineQuery';
 import { filterValueForCategoryLabel } from '../blankMember';
+// v0.14 Rodada 1 (Frente I, docs/V014.md §I): a árvore/grade da matriz
+// (linhas, colunas, subtotais, cabeçalho multinível) foi extraída para
+// funções PURAS em `matrixGrid.ts`, reaproveitadas aqui (desenho) e em
+// `visualExport.ts` (exportação CSV/Excel) — nunca mais duplicadas.
+import { buildMatrixGrid, HeaderCell } from './matrixGrid';
 
 export interface HierarchicalMatrixProps {
   visual: Visual;
@@ -41,96 +46,6 @@ export interface HierarchicalMatrixProps {
   /** Dica de página numa célula: caminho de LINHA + caminho de COLUNA (só quando
    * a matriz tem níveis nas colunas; para o caso de 1 nível o `onRowHover` basta). */
   onCellHover?: (e: React.MouseEvent, rowPath: unknown[], columnPath: unknown[]) => void;
-}
-
-interface FlatRow {
-  node: MatrixNode;
-  depth: number;
-  path: unknown[];
-}
-
-interface ColumnLeaf {
-  node: MatrixColumnNode;
-  path: unknown[];
-}
-
-/** Ordena os irmãos com as mesmas regras de classificação do visual (cabeçalho/menu "Classificar por"). */
-function sortSiblings(nodes: MatrixNode[], seriesNames: string[], spec: VisualSortSpec): MatrixNode[] {
-  if (nodes.length < 2) return nodes;
-  const byLabel = new Map(nodes.map(n => [n.label, n]));
-  const sorted = applyVisualSort(
-    { categories: nodes.map(n => n.label), series: seriesNames.map((name, i) => ({ name, data: nodes.map(n => n.values[i] ?? 0) })) },
-    spec
-  );
-  return sorted.categories.map(c => byLabel.get(c)!).filter(Boolean);
-}
-
-/** Achata (DFS) as colunas VISÍVEIS (folha ou subtotal recolhido), e — v0.13 Rodada 2
- * (Frente F) — a coluna de SUBTOTAL de um grupo expandido, DEPOIS dos filhos, quando
- * `node.showSubtotal` (ligado pelo motor: subtotal de coluna ligado para aquele nível).
- * O valor dessa coluna extra já está alinhado em `rows[].values`/`columnTotals` pelo
- * motor (mesma ordem desta função) — nunca somado aqui, para contagem distinta e média
- * saírem certas (ver `matrix_columns.rs`). */
-function flattenVisibleColumns(nodes: MatrixColumnNode[], subtotalLabel: (n: MatrixColumnNode) => string, path: unknown[] = []): ColumnLeaf[] {
-  const out: ColumnLeaf[] = [];
-  for (const n of nodes) {
-    const p = [...path, n.key];
-    if (n.expanded) {
-      out.push(...flattenVisibleColumns(n.children, subtotalLabel, p));
-      if (n.showSubtotal) {
-        out.push({ node: { ...n, label: subtotalLabel(n), hasChildren: false, expanded: false, children: [] }, path: p });
-      }
-    } else {
-      out.push({ node: n, path: p });
-    }
-  }
-  return out;
-}
-
-interface HeaderCell {
-  node: MatrixColumnNode;
-  path: unknown[];
-  colSpan: number;
-  /** Quantas linhas de cabeçalho esta célula ocupa para baixo (nó recolhido = até o fim). */
-  rowSpan: number;
-}
-
-function countVisibleLeaves(node: MatrixColumnNode): number {
-  if (!node.expanded || node.children.length === 0) return 1;
-  const childCount = node.children.reduce((s, c) => s + countVisibleLeaves(c), 0);
-  // v0.13 Rodada 2 (Frente F): +1 pela coluna de subtotal do grupo, quando ligada.
-  return (childCount + (node.showSubtotal ? 1 : 0)) || 1;
-}
-
-/** Monta, por profundidade, as células de cabeçalho (com colSpan/rowSpan) — mesma técnica de célula mesclada do Power BI Desktop. */
-function buildHeaderRows(
-  nodes: MatrixColumnNode[],
-  depth: number,
-  maxDepth: number,
-  path: unknown[],
-  rows: HeaderCell[][],
-  subtotalLabel: (n: MatrixColumnNode) => string
-): void {
-  rows[depth] = rows[depth] || [];
-  for (const n of nodes) {
-    const p = [...path, n.key];
-    rows[depth].push({ node: n, path: p, colSpan: countVisibleLeaves(n), rowSpan: n.expanded ? 1 : maxDepth - depth });
-    if (n.expanded) {
-      buildHeaderRows(n.children, depth + 1, maxDepth, p, rows, subtotalLabel);
-      // v0.13 Rodada 2 (Frente F): cabeçalho "Total <grupo>" ao lado dos
-      // filhos, na linha seguinte (mesma posição vertical de uma folha),
-      // com rowSpan até o fundo — igual a um nível recolhido.
-      if (n.showSubtotal) {
-        rows[depth + 1] = rows[depth + 1] || [];
-        rows[depth + 1].push({
-          node: { ...n, label: subtotalLabel(n), hasChildren: false, expanded: false, children: [] },
-          path: p,
-          colSpan: 1,
-          rowSpan: maxDepth - (depth + 1),
-        });
-      }
-    }
-  }
 }
 
 /**
@@ -179,29 +94,19 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
   const seriesNames = data?.seriesNames ?? [];
   const primaryY = dc.yAxisFields?.[0] || '';
   const useCurr = isCurrencyField(primaryY);
-  const hasLegend = Boolean(dc.legendField) && !hasPivotColumns;
   const formats = activeFormats(visual);
-  // v0.13 Rodada 2 (Frente F): rótulo "Total <grupo>" da coluna de subtotal —
-  // mesmo prefixo configurável do subtotal de linha (`matrixFormat.subtotalLabel`,
-  // padrão "Total"), igual ao Power BI Desktop.
-  const totalColLabelEarly = dc.matrixFormat?.subtotalLabel?.trim() || mt.total;
-  const subtotalColumnLabel = (n: MatrixColumnNode) => `${totalColLabelEarly} ${localizeNodeLabel(n)}`;
 
-  const columnLeaves = useMemo<ColumnLeaf[]>(
-    () => (hasPivotColumns ? flattenVisibleColumns(data!.columnHeader!, subtotalColumnLabel) : []),
-    [hasPivotColumns, data, totalColLabelEarly, mt.blank]
+  // v0.14 Rodada 1 (Frente I): a grade INTEIRA (linhas visíveis com
+  // subtotal, colunas visíveis com subtotal de coluna, cabeçalho
+  // multinível, total de linha e total geral) vem de `buildMatrixGrid`
+  // (pura, em `matrixGrid.ts`) — a MESMA função chamada pela exportação
+  // (`useVisualDrill.tsx`/`visualExport.ts`) com o mesmo `visual`/`data`,
+  // então tela e planilha exportada nunca divergem.
+  const grid = useMemo(
+    () => buildMatrixGrid({ visual, levels, columnLevels, data, tables, measures, totalLabel: mt.total, blankLabel: mt.blank }),
+    [visual, levels, columnLevels, data, tables, measures, mt.total, mt.blank]
   );
-  const headerRows = useMemo<HeaderCell[][]>(() => {
-    if (!hasPivotColumns) return [];
-    const rows: HeaderCell[][] = [];
-    buildHeaderRows(data!.columnHeader!, 0, columnLevels.length, [], rows, subtotalColumnLabel);
-    return rows;
-  }, [hasPivotColumns, data, columnLevels.length, totalColLabelEarly, mt.blank]);
-  // Colunas efetivamente iteradas no corpo/rodapé: folhas/subtotais recolhidos (modo N
-  // níveis) ou as séries/legenda de hoje (modo antigo, sem mudança de comportamento).
-  const columns: { label: string; idx: number; path: unknown[] }[] = hasPivotColumns
-    ? columnLeaves.map((leaf, idx) => ({ label: leaf.node.label, idx, path: leaf.path }))
-    : seriesNames.map((name, idx) => ({ label: name, idx, path: [] }));
+  const { columns, headerRows, rows, rowTotalOf, grandTotal, showTotalCol, totalColLabel, columnTotalsOn, lastDepth } = grid;
   // v0.11 Rodada 2 (Frente I): com N níveis nas colunas há só 1 medida (a 1ª de
   // `yAxisFields`, igual ao motor); a formatação condicional (`applyTo`) casa
   // pelo NOME DA MEDIDA, nunca pelo rótulo da coluna (ex. "Norte"/"Sul").
@@ -217,66 +122,6 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
     }
     return useCurr ? formatCurrency(val) : formatNumber(val);
   };
-
-  const sumNullable = (vals: (number | null | undefined)[]): number | null => {
-    let acc = 0;
-    let any = false;
-    for (const v of vals) {
-      if (v !== null && v !== undefined && Number.isFinite(v)) {
-        acc += v;
-        any = true;
-      }
-    }
-    return any ? acc : null;
-  };
-
-  // v0.12 Rodada 4 (Frente H): subtotal de linha liga/desliga GERAL + por nível.
-  // `rowSubtotalsOn(depth)` só vale para a linha "extra" que um grupo EXPANDIDO
-  // mostra (seu próprio agregado, ao lado dos filhos) — um grupo RECOLHIDO
-  // continua aparecendo sempre (é a única forma de ver aquele grupo), então
-  // desligar o subtotal nunca esconde folha nem muda nenhum valor, só a linha
-  // de subtotal em si. Mesmo princípio de `columnSubtotalsOn` abaixo.
-  const mf = dc.matrixFormat;
-  const rowSubtotalsMasterOn = mf?.rowSubtotalsEnabled !== false;
-  const rowSubtotalsOn = (depth: number) => rowSubtotalsMasterOn && (mf?.rowSubtotals?.[depth] ?? true) !== false;
-  const rowTotalPosition: 'first' | 'last' = mf?.totalPosition ?? 'first';
-
-  const rows: FlatRow[] = useMemo(() => {
-    if (!data) return [];
-    const base = buildVisualSortSpec(visual, tables, measures);
-    const specFor = (depth: number, nodes: MatrixNode[]): VisualSortSpec => {
-      const lv = levels[depth];
-      const indexKeys = new Map<string, unknown>(nodes.map((n, i) => [n.label, i]));
-      return {
-        sortField: dc.sortField,
-        sortOrder: dc.sortOrder,
-        limit: depth === 0 ? dc.limit : undefined,
-        categoryFields: [...(base?.categoryFields ?? []), ...levels.map(l => l.field)],
-        valueFields: [...(base?.valueFields ?? dc.yAxisFields ?? []), ...seriesNames],
-        categorySortKeys: depth === 0 && !lv?.datePart ? base?.categorySortKeys : indexKeys,
-      };
-    };
-    const out: FlatRow[] = [];
-    const walk = (nodes: MatrixNode[], depth: number, path: unknown[]) => {
-      for (const n of sortSiblings(nodes, seriesNames, specFor(depth, nodes))) {
-        const p = [...path, n.key];
-        if (!n.expanded) {
-          // Recolhido: única representação do grupo, sempre visível.
-          out.push({ node: n, depth, path: p });
-          continue;
-        }
-        const pushSubtotal = () => {
-          if (rowSubtotalsOn(depth)) out.push({ node: n, depth, path: p });
-        };
-        if (rowTotalPosition === 'first') pushSubtotal();
-        walk(n.children, depth + 1, p);
-        if (rowTotalPosition === 'last') pushSubtotal();
-      }
-    };
-    walk(data.rows, 0, []);
-    return out;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, visual, tables, measures, levels, seriesNames, dc.sortField, dc.sortOrder, dc.limit, mf, rowTotalPosition]);
 
   if (error) {
     return (
@@ -301,21 +146,6 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
   const sortBy = (field: string) => updateVisual(visual.id, { dataConfig: { ...dc, ...patchForHeaderClick(visual, field) } });
 
   const rowField = levels[0]?.field;
-  // v0.12 Rodada 4 (Frente H): total geral independente dos subtotais por
-  // nível — `rowTotals` liga/desliga a coluna "Total" à direita (soma de cada
-  // LINHA), `columnTotals` liga/desliga a linha "Total geral" no rodapé (soma
-  // de cada COLUNA). Nenhum dos dois muda valor de folha nem de subtotal.
-  const rowTotalsOn = mf?.rowTotals !== false;
-  const columnTotalsOn = mf?.columnTotals !== false;
-  const totalColLabel = totalColLabelEarly;
-  const showTotalCol = rowTotalsOn && (hasPivotColumns ? true : seriesNames.length > 1);
-  // Com legenda (ou N níveis nas colunas) o total da linha vem do motor (medida sem o
-  // filtro da coluna). Sem legenda e com várias medidas, mantém o comportamento antigo.
-  const rowTotalOf = (n: MatrixNode): number | null =>
-    hasLegend || hasPivotColumns ? n.rowTotal ?? null : sumNullable(n.values);
-  const grandTotal: number | null = hasLegend || hasPivotColumns
-    ? data?.grandTotal ?? null
-    : sumNullable(data?.columnTotals ?? []);
   // Valores visíveis por série (gradiente/regras da formatação condicional), separados por
   // nível: subtotais não entram no mínimo/máximo das folhas e vice-versa; células em branco ficam de fora.
   const onlyNums = (arr: (number | null | undefined)[]): number[] =>
@@ -324,7 +154,6 @@ export const HierarchicalMatrix: React.FC<HierarchicalMatrixProps> = ({
   const visibleByDepth = levels.map((_, d) => visibleAt(d));
   // v0.10 Frente H→G: cada nível (subtotal) tem a própria escala para `styleForTotalCell`,
   // igual ao total da linha, aos totais de coluna e ao total geral abaixo.
-  const lastDepth = levels.length - 1;
   const rowTotalsByDepth = levels.map((_, d) => onlyNums(rows.filter(r => r.depth === d).map(r => rowTotalOf(r.node))));
   const colTotalsVisible = onlyNums(data?.columnTotals ?? []);
 
