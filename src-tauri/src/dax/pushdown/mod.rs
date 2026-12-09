@@ -76,6 +76,7 @@
 //! `VETROBI_PUSHDOWN=0` disables this module entirely (see
 //! `pushdown_enabled`); every other value (including unset) enables it.
 
+mod datetime;
 mod join;
 mod literal;
 mod translate;
@@ -133,8 +134,8 @@ pub fn try_pushdown(
     if !req.drill_filters.is_empty() {
         return Err("drill_filters não suportado no pushdown (round 1)".to_string());
     }
-    if !req.category_levels.is_empty() || !req.matrix_rows.is_empty() {
-        return Err("category_levels/matrix_rows não suportados no pushdown (round 1, subtotais não-aditivos por nó)".to_string());
+    if !req.matrix_rows.is_empty() {
+        return Err("matrix_rows não suportado no pushdown (subtotais não-aditivos por nó; a matriz fica no motor DAX)".to_string());
     }
     if matches!(req.visual_type.as_str(), "slicer" | "action-button" | "textbox") {
         return Err(format!("visual_type '{}' fica no caminho DAX", req.visual_type));
@@ -171,6 +172,18 @@ pub fn try_pushdown(
         return execute_single_value(model, conn, req, agg, &mut joiner, &wheres, &outer_filter_cols, t0);
     }
 
+    // v0.14 Frente H (Pushdown 2, item "partes de data"): a single-level
+    // `category_levels` with `date_part` set is the chart axis's automatic
+    // date hierarchy (Ano/Trimestre/Mês/Dia) — `query_planner`'s
+    // `execute_levels_query` handles both this AND multi-level "expand all
+    // levels"/drill with the same function, so only the single-level,
+    // date_part case is carved out here; anything else (multi-level, or a
+    // level with no date_part) keeps the DAX engine's exact tuple/label
+    // semantics instead of partially reimplementing them.
+    if !req.category_levels.is_empty() {
+        return try_pushdown_date_part_level(model, conn, req, agg, &mut joiner, &outer_filter_cols, t0);
+    }
+
     let raw_cat = req.x_axis_field.as_deref().unwrap_or("");
     if raw_cat.trim().is_empty() {
         return Err("sem x_axis_field e não é card/kpi/multi-card".to_string());
@@ -183,8 +196,13 @@ pub fn try_pushdown(
         .get_col_idx(&cat_col)
         .ok_or_else(|| format!("coluna de categoria '{}.{}' não encontrada", cat_tbl_name, cat_col))?;
     let cat_ct = cat_tbl.col_types[cat_cidx];
-    if matches!(cat_ct, ColumnType::Date | ColumnType::Currency) {
-        return Err("agrupar por Date/Currency não suportado no pushdown (round 1)".to_string());
+    // v0.14 Frente H (Pushdown 2): Currency grouping is now supported (see
+    // `currency_group_expr`'s quantization); plain (non-`date_part`) Date
+    // grouping stays on the DAX path — that would need its own label/order
+    // rule (not the EXTRACT-based one `try_pushdown_date_part_level` uses),
+    // out of scope this round.
+    if cat_ct == ColumnType::Date {
+        return Err("agrupar por Date sem hierarquia de data (date_part) não suportado no pushdown".to_string());
     }
     // v0.14 Frente H (item 3): sortByColumn orders the category by a
     // DIFFERENT column's value (e.g. month name ordered by month number),
@@ -302,6 +320,185 @@ fn sort_col_blank_for_nonblank(tbl: &crate::dax::DaxTableData, val_cidx: usize, 
     tbl.rows.iter().any(|r| !r[val_cidx].is_blank() && r[sort_cidx].is_blank())
 }
 
+/// GROUP BY expression for a category/legend column, by type: Text folds
+/// `''` into `NULL` (same "Sem dados" bucket as a genuine blank, matching
+/// `DaxValue::as_display_string().is_empty()`); Currency rounds to the
+/// SAME 4-decimal-place grid `DaxValue::Currency`'s ×10 000 fixed storage
+/// uses (`(f * 10000.0).round() / 10000.0`) — without this, two raw SQL
+/// doubles 0.00001 apart would land in different SQL groups while the DAX
+/// engine's `ValueKey::Num` (built from the *quantized* Currency) would
+/// have merged them into one, silently splitting a category pushdown
+/// should never do. Every other type groups on the raw column.
+fn group_expr_for_type(col_sql: &str, ct: ColumnType) -> String {
+    match ct {
+        ColumnType::Text => format!("NULLIF({}, '')", col_sql),
+        ColumnType::Currency => format!("(ROUND(CAST({} AS DOUBLE) * 10000.0) / 10000.0)", col_sql),
+        _ => col_sql.to_string(),
+    }
+}
+
+/// v0.14 Frente H (Pushdown 2, partes de data): a single-level
+/// `category_levels` whose `date_part` is "year"/"quarter"/"month"/"day" —
+/// the chart axis's automatic date hierarchy. Mirrors
+/// `query_planner::date_part_of` (`functions::serial_to_civil`) via
+/// `datetime::date_part_sql_expr`'s `EXTRACT`, not a reimplementation of
+/// the civil calendar in SQL.
+fn try_pushdown_date_part_level(
+    model: &DaxModel,
+    conn: &Connection,
+    req: &NativeVisualQueryRequest,
+    agg: &str,
+    joiner: &mut Joiner<'_>,
+    outer_filter_cols: &HashSet<(String, String)>,
+    t0: Instant,
+) -> Result<NativeVisualQueryResult, String> {
+    if req.category_levels.len() != 1 {
+        return Err(
+            "category_levels com múltiplos níveis (expandir todos os níveis / matriz) não suportado no \
+             pushdown — fica no motor DAX"
+                .to_string(),
+        );
+    }
+    let level = &req.category_levels[0];
+    let Some(part_raw) = level.date_part.as_deref() else {
+        return Err("category_levels sem date_part (nível simples) não suportado no pushdown nesta rodada".to_string());
+    };
+    let part = part_raw.to_ascii_lowercase();
+    if !matches!(part.as_str(), "year" | "quarter" | "month" | "day") {
+        return Err(format!("date_part '{}' não suportado no pushdown", part_raw));
+    }
+    let (cat_tbl_name, cat_col) = resolve_table_and_col(model, &req.table_id, &level.field);
+    let cat_tbl = model
+        .get_table(&cat_tbl_name)
+        .ok_or_else(|| format!("tabela de categoria '{}' não encontrada", cat_tbl_name))?;
+    let cat_cidx = cat_tbl
+        .get_col_idx(&cat_col)
+        .ok_or_else(|| format!("coluna de categoria '{}.{}' não encontrada", cat_tbl_name, cat_col))?;
+    let cat_ct = cat_tbl.col_types[cat_cidx];
+    if cat_ct != ColumnType::Date {
+        return Err(format!(
+            "date_part exige coluna Date, '{}.{}' não é Date",
+            cat_tbl.name, cat_col
+        ));
+    }
+    let cat_col_sql = joiner.col_ref(&cat_tbl.name.to_lowercase(), &cat_col)?;
+    let part_expr = datetime::date_part_sql_expr(&cat_col_sql, &part)
+        .ok_or_else(|| format!("date_part '{}' não suportado no pushdown", part_raw))?;
+
+    let mut wheres: Vec<String> = Vec::new();
+    for f in &req.filters {
+        if let Some(cond) = translate_value_filter(model, joiner, f)? {
+            wheres.push(cond);
+        }
+    }
+
+    execute_date_part_grouped(model, conn, req, agg, joiner, &wheres, &part_expr, outer_filter_cols, t0)
+}
+
+/// `SELECT {part} AS cat, agg0, agg1, ... FROM <base> <joins> WHERE ...
+/// GROUP BY cat ORDER BY (cat IS NULL) DESC, cat ASC` — same shape as
+/// `execute_grouped`, but the label is the bare part NUMBER as text (e.g.
+/// month "3", never "Março"), matching `query_planner::date_part_of` +
+/// `execute_levels_query` bit for bit: the DAX engine's own date-hierarchy
+/// grouping has no separate "month name" value — the frontend derives the
+/// localized name display from the typed `category_keys` number
+/// (`formatDatePartLabel` in `src/lib/drill.ts`), so the number IS both the
+/// sort key and the wire value on both paths.
+#[allow(clippy::too_many_arguments)]
+fn execute_date_part_grouped(
+    model: &DaxModel,
+    conn: &Connection,
+    req: &NativeVisualQueryRequest,
+    agg: &str,
+    joiner: &mut Joiner<'_>,
+    wheres: &[String],
+    part_expr: &str,
+    outer_filter_cols: &HashSet<(String, String)>,
+    t0: Instant,
+) -> Result<NativeVisualQueryResult, String> {
+    let y_names: Vec<String> = req
+        .y_axis_fields
+        .iter()
+        .map(|y| y.trim().trim_start_matches('Σ').trim().to_string())
+        .collect();
+    if y_names.is_empty() {
+        return Err("visual de hierarquia de data sem y_axis_fields".to_string());
+    }
+    let mut yaggs: Vec<YAgg> = Vec::with_capacity(y_names.len());
+    for raw in &y_names {
+        yaggs.push(resolve_y_agg(model, joiner, &req.table_id, raw, agg, outer_filter_cols)?);
+    }
+    let y_selects: Vec<String> = yaggs.iter().map(|y| format!("CAST({} AS DOUBLE)", y.sql)).collect();
+    let sql = format!(
+        "SELECT {cat} AS cat, {ys} FROM {base} AS b0{joins}{wh} GROUP BY {cat} ORDER BY ({cat} IS NULL) DESC, {cat} ASC",
+        cat = part_expr,
+        ys = y_selects.join(", "),
+        base = super::duckdb_load::quote_ident(&joiner.base_duckdb),
+        joins = joiner.join_sql(),
+        wh = where_clause(wheres),
+    );
+
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("erro ao preparar pushdown de partes de data: {} | SQL: {}", e, sql))?;
+    let mut rows_cursor = stmt
+        .query([])
+        .map_err(|e| format!("erro ao executar pushdown de partes de data: {} | SQL: {}", e, sql))?;
+
+    let mut categories: Vec<String> = Vec::new();
+    let mut category_keys: Vec<Vec<serde_json::Value>> = Vec::new();
+    let mut grid: Vec<Vec<Option<f64>>> = Vec::new();
+    while let Some(row) = rows_cursor
+        .next()
+        .map_err(|e| format!("erro ao iterar pushdown de partes de data: {}", e))?
+    {
+        let n: Option<i64> = row
+            .get(0)
+            .map_err(|e| format!("erro lendo parte de data do pushdown: {}", e))?;
+        // Blank date -> empty label, key `null` — matches
+        // `query_planner::date_part_of`'s `None` arm (`execute_levels_query`
+        // uses `String::new()`, never "Sem dados", for this specific case;
+        // the frontend derives the "(Em branco)" display purely from the
+        // `null` typed key, same universal rule every visual follows).
+        let (label, key) = match n {
+            Some(v) => (v.to_string(), serde_json::Value::from(v)),
+            None => (String::new(), serde_json::Value::Null),
+        };
+        let mut vals: Vec<Option<f64>> = Vec::with_capacity(yaggs.len());
+        for i in 0..yaggs.len() {
+            vals.push(
+                row.get::<_, Option<f64>>(i + 1)
+                    .map_err(|e| format!("erro lendo valor do pushdown: {}", e))?,
+            );
+        }
+        if vals.iter().any(Option::is_some) {
+            categories.push(label);
+            category_keys.push(vec![key]);
+            grid.push(vals);
+        }
+    }
+
+    let series: Vec<NativeVisualSeries> = yaggs
+        .iter()
+        .enumerate()
+        .map(|(i, y)| NativeVisualSeries {
+            name: y.name.clone(),
+            data: grid.iter().map(|r| r[i]).collect(),
+        })
+        .collect();
+
+    Ok(NativeVisualQueryResult {
+        categories,
+        series,
+        summary_value: None,
+        query_time_ms: elapsed_ms(t0),
+        engine: "duckdb".to_string(),
+        category_keys,
+        legend_keys: Vec::new(),
+        matrix: None,
+    })
+}
+
 /// Translates one `NativeFilterInput` (value-list / IN, or `between`) into a
 /// SQL condition, joining its table onto the fact table if needed. `None`
 /// means "no values" — `build_filter_context` treats an empty value list as
@@ -325,15 +522,26 @@ fn translate_value_filter(
     let col_ref = joiner.col_ref(&tbl.name.to_lowercase(), &f.column)?;
     // v0.11 Frente H (item h): `between` (segmentador "Entre", relative-date
     // windows) is an inclusive *range*, not a 2-value IN list — see
-    // `FilterContext::range_filters` for the DAX-path twin of this. Only
-    // numeric/boolean columns are supported in SQL here (Text ordering and
-    // Date serial<->SQL-DATE conversion both reject, same as `literal_sql`).
+    // `FilterContext::range_filters` for the DAX-path twin of this.
     if f.operator.as_deref() == Some("between") {
         if f.values.len() < 2 {
             return Err("filtro 'between' exige 2 valores".to_string());
         }
-        if matches!(ct, ColumnType::Text | ColumnType::Date | ColumnType::Currency) {
-            return Err("filtro 'between' nessa coluna não suportado no pushdown (round 2)".to_string());
+        // v0.14 Frente H (Pushdown 2): `between` on Text matches
+        // `FilterContext::range_filters`' actual comparison — rows and
+        // bounds are compared through `ValueKey::Text`, which lowercases
+        // and trims first (`DaxValue::value_key`), NOT through the
+        // case-sensitive raw `String::cmp` the scalar `<`/`>` DAX operators
+        // use (`evaluator::compare_dax_values`). `text_norm_sql`/
+        // `text_norm_literal` are the exact same fold `in_cond`/`eq_cond`
+        // already use for equality, reused here for the range bounds.
+        if ct == ColumnType::Text {
+            let lo = literal::text_norm_literal(&f.values[0])?;
+            let hi = literal::text_norm_literal(&f.values[1])?;
+            return Ok(Some(format!("{} BETWEEN {} AND {}", literal::text_norm_sql(&col_ref), lo, hi)));
+        }
+        if ct == ColumnType::Currency {
+            return Err("filtro 'between' em coluna Currency não suportado no pushdown (round 2)".to_string());
         }
         let lo = literal::literal_sql(ct, &f.values[0])?;
         let hi = literal::literal_sql(ct, &f.values[1])?;
@@ -454,11 +662,9 @@ fn execute_grouped(
     // Empty text ("") is blank for DAX display purposes too; normalize it to
     // NULL so it groups with genuine NULLs under "Sem dados" like
     // `DaxValue::as_display_string().is_empty()` does in `query_planner`.
-    let cat_expr = if cat_ct == ColumnType::Text {
-        format!("NULLIF({}, '')", cat_col_sql)
-    } else {
-        cat_col_sql.to_string()
-    };
+    // Currency groups on the quantized value (see `group_expr_for_type`),
+    // matching `DaxValue::Currency`'s ×10 000 fixed-decimal rounding.
+    let cat_expr = group_expr_for_type(cat_col_sql, cat_ct);
 
     let y_names: Vec<String> = req
         .y_axis_fields
@@ -586,16 +792,8 @@ fn execute_legend_grouped(
     outer_filter_cols: &HashSet<(String, String)>,
     t0: Instant,
 ) -> Result<NativeVisualQueryResult, String> {
-    let cat_expr = if cat_ct == ColumnType::Text {
-        format!("NULLIF({}, '')", cat_col_sql)
-    } else {
-        cat_col_sql.to_string()
-    };
-    let leg_expr = if leg_ct == ColumnType::Text {
-        format!("NULLIF({}, '')", leg_col_sql)
-    } else {
-        leg_col_sql.to_string()
-    };
+    let cat_expr = group_expr_for_type(cat_col_sql, cat_ct);
+    let leg_expr = group_expr_for_type(leg_col_sql, leg_ct);
 
     let primary_y = req.y_axis_fields.first().map(String::as_str).unwrap_or("");
     if primary_y.trim().is_empty() {

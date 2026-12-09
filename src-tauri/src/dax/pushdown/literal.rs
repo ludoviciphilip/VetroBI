@@ -34,8 +34,22 @@ pub(super) fn literal_sql(ct: ColumnType, v: &JsonValue) -> Result<String, Strin
             .filter(|f| f.is_finite())
             .map(|f| format!("{}", f))
             .ok_or_else(|| "literal decimal inválido para pushdown".to_string()),
-        ColumnType::Date | ColumnType::Currency => {
-            Err("filtro/literal em coluna Date/Currency não suportado no pushdown (round 1)".to_string())
+        // v0.14 Frente H (Pushdown 2, partes de data): a `TO_TIMESTAMP(...)`
+        // literal built from the same DAX-serial<->epoch-seconds math as
+        // `pushdown::datetime::serial_to_sql_literal`, so it compares
+        // directly against any DATE/TIMESTAMP column.
+        ColumnType::Date => super::datetime::json_to_date_serial(v).and_then(super::datetime::serial_to_sql_literal),
+        // Currency filters/CALCULATE-filter literals stay out of scope this
+        // round (round 1's reasoning still applies: the raw DuckDB column
+        // holds the plain decimal, not the DAX ×10 000-scaled i64, so a
+        // literal comparison needs the same `ROUND(x * 10000) / 10000`
+        // quantization `execute_grouped`'s Currency GROUP BY uses — adding
+        // it to every filter path without a dedicated differential test
+        // risked a subtle rounding mismatch for no asked-for behavior).
+        // Currency GROUP BY (the one Currency feature asked for) builds its
+        // own quantized expression directly in `mod.rs`, not through here.
+        ColumnType::Currency => {
+            Err("filtro/literal em coluna Currency não suportado no pushdown (round 2)".to_string())
         }
     }
 }
