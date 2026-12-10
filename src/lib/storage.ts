@@ -55,6 +55,13 @@ export interface ProjectState {
   appliedSteps?: Record<string, EtlQuery>;
   /** Snapshot da última consulta aplicada com sucesso por tabela — usado para "consultas sujas". */
   appliedQuerySnapshot?: Record<string, EtlQuery>;
+  /** Fix (v0.14 lossless .pbip export): raw `model.tmdl`/`relationships.tmdl`
+   * text, as imported — see `Table.rawTmdl` for the per-table counterpart.
+   * Optional/absent on older saved projects (no migration needed: the
+   * writer falls back to generating these files from scratch, same
+   * behavior as before this fix). */
+  modelTmdlRaw?: string | null;
+  relationshipsTmdlRaw?: string | null;
   updatedAt: string;
 }
 

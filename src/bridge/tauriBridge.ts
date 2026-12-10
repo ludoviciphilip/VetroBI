@@ -63,6 +63,8 @@ export interface PbiMeasureMeta {
   formatString?: string | null;
   displayFolder?: string | null;
   description?: string | null;
+  /** Fix (v0.14 lossless .pbip export): see `Table.lineageTag` in `src/types/bi.ts`. */
+  lineageTag?: string | null;
 }
 
 export interface PbiPartitionMeta {
@@ -90,6 +92,9 @@ export interface PbiTableMeta {
       formatStringExpression?: string | null;
     }[];
   } | null;
+  /** Fix (v0.14 lossless .pbip export): see `Table.lineageTag`/`rawTmdl` in `src/types/bi.ts`. */
+  lineageTag?: string | null;
+  rawTmdl?: string | null;
 }
 
 export interface PbiRelationshipMeta {
@@ -100,6 +105,8 @@ export interface PbiRelationshipMeta {
   cardinality: string;
   crossFilterDirection: string;
   isActive: boolean;
+  /** Fix (v0.14 lossless .pbip export): see `Table.lineageTag` in `src/types/bi.ts`. */
+  lineageTag?: string | null;
 }
 
 export interface PbiFilterMeta {
@@ -228,6 +235,11 @@ export interface PbiProjectSummary {
   roles?: PbiRoleMeta[];
   /** v0.13 Frente B: `definition/functions.tmdl` (UDF library). */
   functions?: PbiFunctionMeta[];
+  /** Fix (v0.14 lossless .pbip export): raw `definition/model.tmdl` and
+   * `definition/relationships.tmdl` text, as imported. See
+   * `ExportPbipPayload.modelTmdlRaw`/`relationshipsTmdlRaw`. */
+  modelTmdlRaw?: string | null;
+  relationshipsTmdlRaw?: string | null;
 }
 
 export interface ExportPbipFilter {
@@ -256,6 +268,9 @@ export interface ExportPbipPayload {
       precedence: number;
       items: { name: string; expression: string; ordinal?: number; formatStringExpression?: string }[];
     } | null;
+    /** Fix (v0.14 lossless .pbip export): see `Table.lineageTag`/`rawTmdl`. */
+    lineageTag?: string | null;
+    rawTmdl?: string | null;
   }[];
   relationships: {
     fromTable: string;
@@ -268,6 +283,8 @@ export interface ExportPbipPayload {
     cardinality?: string;
     crossFilterDirection: string;
     isActive: boolean;
+    /** Fix (v0.14 lossless .pbip export): see `Table.lineageTag`. */
+    lineageTag?: string | null;
   }[];
   measures: {
     name: string;
@@ -276,6 +293,8 @@ export interface ExportPbipPayload {
     formatString?: string | null;
     displayFolder?: string | null;
     description?: string | null;
+    /** Fix (v0.14 lossless .pbip export): see `Table.lineageTag`. */
+    lineageTag?: string | null;
   }[];
   pages: {
     id: string;
@@ -345,6 +364,12 @@ export interface ExportPbipPayload {
   roles?: { name: string; modelPermission?: string; tablePermissions: { table: string; filterExpression: string }[] }[];
   /** v0.13 Frente B: UDF library, gravada em definition/functions.tmdl. */
   functions?: { name: string; params: string; body: string }[];
+  /** Fix (v0.14 lossless .pbip export): raw `model.tmdl`/`relationships.tmdl`
+   * text, as imported (`PbiProjectSummary.modelTmdlRaw`/`relationshipsTmdlRaw`).
+   * `undefined`/`null` for brand-new projects or ones saved before this fix
+   * — the writer falls back to generating these files from scratch. */
+  modelTmdlRaw?: string | null;
+  relationshipsTmdlRaw?: string | null;
 }
 
 /** Achatado de `ConditionalFormat` (src/types/bi.ts) para o que o PBIR

@@ -85,6 +85,12 @@ pub fn open_pbix_file(path: &Path) -> Result<PbiProjectSummary, String> {
         warnings,
         roles: Vec::new(),
         functions: Vec::new(),
+        model_tmdl_raw: None,
+        relationships_tmdl_raw: None,
+        database_tmdl_raw: None,
+        expressions_tmdl_raw: None,
+        cultures_raw: Vec::new(),
+        hidden_tables_raw: Vec::new(),
     })
 }
 

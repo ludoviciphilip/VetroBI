@@ -307,6 +307,8 @@ pub fn refresh_single_table(
                         is_calculated: false,
                         is_hidden: false,
                         calculation_group: None,
+                        lineage_tag: None,
+                        raw_tmdl: None,
                     };
                     load_excel_partition(
                         &dummy_meta,
