@@ -8,6 +8,7 @@ use crate::pbi::{
 pub fn parse_table_tmdl(content: &str) -> Result<PbiTableMeta, String> {
     let lines: Vec<&str> = content.lines().collect();
     let mut table_name = String::new();
+    let mut table_lineage_tag: Option<String> = None;
     let mut is_hidden = false;
     let mut is_calculated_table = false;
     let mut columns = Vec::new();
@@ -39,6 +40,14 @@ pub fn parse_table_tmdl(content: &str) -> Result<PbiTableMeta, String> {
             is_hidden = true;
             i += 1;
             continue;
+        }
+
+        if indent == 1 {
+            if let Some(lt) = trimmed.strip_prefix("lineageTag:") {
+                table_lineage_tag = Some(lt.trim().to_string());
+                i += 1;
+                continue;
+            }
         }
 
         if trimmed == "calculationGroup" {
@@ -173,10 +182,15 @@ pub fn parse_table_tmdl(content: &str) -> Result<PbiTableMeta, String> {
             let (raw_name, inline_expr) = split_tmdl_assignment(after_col);
             let name = unquote_tmdl_name(raw_name);
             let mut data_type = "text".to_string();
+            let mut exact_data_type: Option<String> = None;
             let mut format_string = None;
             let mut sort_by_column = None;
             let mut col_hidden = false;
             let mut expression = inline_expr;
+            let mut lineage_tag: Option<String> = None;
+            let mut source_column: Option<String> = None;
+            let mut summarize_by: Option<String> = None;
+            let mut annotations: Vec<(String, String)> = Vec::new();
 
             i += 1;
             while i < lines.len() {
@@ -191,6 +205,7 @@ pub fn parse_table_tmdl(content: &str) -> Result<PbiTableMeta, String> {
                     break;
                 }
                 if let Some(dt) = sub_trim.strip_prefix("dataType:") {
+                    exact_data_type = Some(dt.trim().to_string());
                     data_type = map_tmsl_datatype(dt).to_string();
                 } else if let Some(fs) = sub_trim.strip_prefix("formatString:") {
                     format_string = Some(fs.trim().trim_matches('"').to_string());
@@ -200,6 +215,17 @@ pub fn parse_table_tmdl(content: &str) -> Result<PbiTableMeta, String> {
                     col_hidden = true;
                 } else if let Some(expr_rest) = sub_trim.strip_prefix("expression:") {
                     expression = Some(expr_rest.trim().to_string());
+                } else if let Some(lt) = sub_trim.strip_prefix("lineageTag:") {
+                    lineage_tag = Some(lt.trim().to_string());
+                } else if let Some(sc) = sub_trim.strip_prefix("sourceColumn:") {
+                    source_column = Some(sc.trim().to_string());
+                } else if let Some(sb) = sub_trim.strip_prefix("summarizeBy:") {
+                    summarize_by = Some(sb.trim().to_string());
+                } else if let Some(ann) = sub_trim.strip_prefix("annotation ") {
+                    let (akey, aval) = split_tmdl_assignment(ann);
+                    if let Some(v) = aval {
+                        annotations.push((akey.trim().to_string(), v.trim().to_string()));
+                    }
                 }
                 i += 1;
             }
@@ -208,11 +234,16 @@ pub fn parse_table_tmdl(content: &str) -> Result<PbiTableMeta, String> {
             columns.push(PbiColumnMeta {
                 name,
                 data_type,
+                exact_data_type,
                 format_string,
                 sort_by_column,
                 is_hidden: col_hidden,
                 is_calculated: is_calc,
                 expression,
+                lineage_tag,
+                source_column,
+                summarize_by,
+                annotations,
             });
             continue;
         }
@@ -236,6 +267,7 @@ pub fn parse_table_tmdl(content: &str) -> Result<PbiTableMeta, String> {
             let mut format_string = None;
             let mut display_folder = None;
             let mut description = None;
+            let mut lineage_tag: Option<String> = None;
 
             i += 1;
             while i < lines.len() {
@@ -267,8 +299,9 @@ pub fn parse_table_tmdl(content: &str) -> Result<PbiTableMeta, String> {
                     display_folder = Some(df.trim().trim_matches('"').to_string());
                 } else if let Some(desc) = sub_trim.strip_prefix("description:") {
                     description = Some(desc.trim().trim_matches('"').to_string());
-                } else if sub_trim.starts_with("lineageTag:")
-                    || sub_trim.starts_with("annotation ")
+                } else if let Some(lt) = sub_trim.strip_prefix("lineageTag:") {
+                    lineage_tag = Some(lt.trim().to_string());
+                } else if sub_trim.starts_with("annotation ")
                     || sub_trim.starts_with("changedProperty ")
                 {
                     // metadata property
@@ -287,6 +320,7 @@ pub fn parse_table_tmdl(content: &str) -> Result<PbiTableMeta, String> {
                 format_string,
                 display_folder,
                 description,
+                lineage_tag,
             });
             continue;
         }
@@ -375,6 +409,8 @@ pub fn parse_table_tmdl(content: &str) -> Result<PbiTableMeta, String> {
         } else {
             None
         },
+        lineage_tag: table_lineage_tag,
+        raw_tmdl: Some(content.to_string()),
     })
 }
 
@@ -397,6 +433,7 @@ pub fn parse_relationships_tmdl(content: &str) -> Vec<PbiRelationshipMeta> {
             let mut is_active = true;
             let mut from_card = "many";
             let mut to_card = "one";
+            let mut lineage_tag: Option<String> = None;
 
             i += 1;
             while i < lines.len() {
@@ -427,6 +464,8 @@ pub fn parse_relationships_tmdl(content: &str) -> Vec<PbiRelationshipMeta> {
                     from_card = if v.trim().eq_ignore_ascii_case("one") { "one" } else { "many" };
                 } else if let Some(v) = sub_trim.strip_prefix("toCardinality:") {
                     to_card = if v.trim().eq_ignore_ascii_case("many") { "many" } else { "one" };
+                } else if let Some(lt) = sub_trim.strip_prefix("lineageTag:") {
+                    lineage_tag = Some(lt.trim().to_string());
                 }
                 i += 1;
             }
@@ -448,6 +487,7 @@ pub fn parse_relationships_tmdl(content: &str) -> Vec<PbiRelationshipMeta> {
                     cardinality,
                     cross_filter_direction: cross,
                     is_active,
+                    lineage_tag,
                 });
             }
             continue;
@@ -591,11 +631,11 @@ pub fn parse_functions_tmdl(content: &str) -> Vec<PbiFunctionMeta> {
     functions
 }
 
-fn leading_indent(line: &str) -> usize {
+pub(crate) fn leading_indent(line: &str) -> usize {
     line.chars().take_while(|c| *c == '\t' || *c == ' ').count()
 }
 
-fn unquote_tmdl_name(raw: &str) -> String {
+pub(crate) fn unquote_tmdl_name(raw: &str) -> String {
     let t = raw.trim();
     if t.starts_with('\'') && t.ends_with('\'') && t.len() >= 2 {
         t[1..t.len() - 1].replace("''", "'")
@@ -606,7 +646,7 @@ fn unquote_tmdl_name(raw: &str) -> String {
     }
 }
 
-fn split_tmdl_assignment(input: &str) -> (&str, Option<String>) {
+pub(crate) fn split_tmdl_assignment(input: &str) -> (&str, Option<String>) {
     let mut in_single = false;
     let bytes = input.as_bytes();
     for (idx, &b) in bytes.iter().enumerate() {

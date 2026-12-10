@@ -3,6 +3,7 @@ pub mod pbip;
 pub mod pbip_writer;
 pub mod pbix;
 pub mod tmdl;
+pub mod tmdl_patch;
 
 use crate::engine::ImportedTablePayload;
 use encoding_rs::{UTF_16BE, UTF_16LE};
@@ -19,6 +20,35 @@ pub struct PbiColumnMeta {
     pub is_hidden: bool,
     pub is_calculated: bool,
     pub expression: Option<String>,
+    /// Fix (v0.14 lossless .pbip export): raw TMDL `dataType:` token as
+    /// written by Power BI Desktop (`int64`, `decimal`, `double`, `string`,
+    /// `dateTime`, `boolean`, …), BEFORE the lossy `map_tmsl_datatype`
+    /// collapse into VetroBI's 4 broad UI categories. Needed so re-exporting
+    /// an untouched column keeps `int64`/`decimal` instead of degrading to
+    /// `double` (see TMDL schema reference in `tmdl_patch.rs`).
+    #[serde(default)]
+    pub exact_data_type: Option<String>,
+    /// `lineageTag:` of the column, standard TMDL metadata (see
+    /// <https://learn.microsoft.com/analysis-services/tmdl/tmdl-overview>).
+    /// Power BI Desktop keeps the SAME GUID across saves; VetroBI used to
+    /// drop it entirely, breaking diff-based tools and some report bindings.
+    #[serde(default)]
+    pub lineage_tag: Option<String>,
+    /// `sourceColumn:` — the column's binding to its M partition output
+    /// column. Without it, Power BI Desktop can no longer resolve the
+    /// column against the partition and treats it as an orphan.
+    #[serde(default)]
+    pub source_column: Option<String>,
+    /// `summarizeBy:` (`none`, `sum`, `average`, …).
+    #[serde(default)]
+    pub summarize_by: Option<String>,
+    /// Any `annotation Name = Value` line under the column that VetroBI
+    /// doesn't otherwise model (e.g. `SummarizationSetBy`,
+    /// `UnderlyingDateTimeDataType`, `PBI_FormatHint`), kept verbatim as
+    /// `(name, value)` pairs so round-tripping an untouched column
+    /// preserves them even though VetroBI never reads their meaning.
+    #[serde(default)]
+    pub annotations: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,6 +60,9 @@ pub struct PbiMeasureMeta {
     pub format_string: Option<String>,
     pub display_folder: Option<String>,
     pub description: Option<String>,
+    /// `lineageTag:` of the measure (see `PbiColumnMeta::lineage_tag`).
+    #[serde(default)]
+    pub lineage_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +109,20 @@ pub struct PbiTableMeta {
     /// dimension (standard TMDL `calculationGroup` block).
     #[serde(default)]
     pub calculation_group: Option<PbiCalculationGroupMeta>,
+    /// Fix (v0.14 lossless .pbip export): `lineageTag:` of the table itself.
+    #[serde(default)]
+    pub lineage_tag: Option<String>,
+    /// Fix (v0.14 lossless .pbip export): the ENTIRE original
+    /// `definition/tables/<Nome>.tmdl` text, byte-for-byte (CRLF/tabs kept),
+    /// as imported. `pbip_writer::tmdl_patch` uses it as the base and only
+    /// rewrites the lines VetroBI actually changed, instead of regenerating
+    /// the file from scratch (which silently dropped `sourceColumn`,
+    /// `lineageTag`, `summarizeBy`, annotations and exact types — the real
+    /// bug this field fixes). `None` for brand-new tables (never imported)
+    /// or projects saved before this fix (defensive fallback: full
+    /// from-scratch generation, same as before).
+    #[serde(default)]
+    pub raw_tmdl: Option<String>,
 }
 
 /// v0.12 Frente A2: one `tablePermission` row of a TMDL RLS role
@@ -121,6 +168,9 @@ pub struct PbiRelationshipMeta {
     pub cardinality: String,
     pub cross_filter_direction: String,
     pub is_active: bool,
+    /// `lineageTag:` of the relationship itself (standard TMDL metadata).
+    #[serde(default)]
+    pub lineage_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -311,6 +361,17 @@ pub struct PbiProjectSummary {
     /// v0.13 Frente B: parsed `definition/functions.tmdl` (UDF library).
     #[serde(default)]
     pub functions: Vec<PbiFunctionMeta>,
+    /// Fix (v0.14 lossless .pbip export): raw `definition/model.tmdl` text
+    /// (culture, `defaultPowerBIDataSourceVersion`, relationship-independent
+    /// annotations, …), kept so export doesn't regenerate a near-empty file
+    /// (bug symptom: real project's 697-byte `model.tmdl` became 73 bytes).
+    #[serde(default)]
+    pub model_tmdl_raw: Option<String>,
+    /// Fix (v0.14 lossless .pbip export): raw `definition/relationships.tmdl`
+    /// text, used as the patch base so editing ONE relationship in VetroBI
+    /// only changes that relationship's lines in the exported file.
+    #[serde(default)]
+    pub relationships_tmdl_raw: Option<String>,
 }
 
 /// Decodes UTF-8 or UTF-16LE/BE (with or without BOM, common in .pbix Report/Layout).
@@ -414,6 +475,7 @@ pub fn parse_tmsl_model_json(
                     columns.push(PbiColumnMeta {
                         name: col_name,
                         data_type: map_tmsl_datatype(raw_dt).to_string(),
+                        exact_data_type: Some(raw_dt.to_string()),
                         format_string: c
                             .get("formatString")
                             .and_then(|v| v.as_str())
@@ -425,6 +487,10 @@ pub fn parse_tmsl_model_json(
                         is_hidden: c.get("isHidden").and_then(|v| v.as_bool()).unwrap_or(false),
                         is_calculated: col_type.eq_ignore_ascii_case("calculated") || expr.is_some(),
                         expression: expr,
+                        lineage_tag: c.get("lineageTag").and_then(|v| v.as_str()).map(str::to_string),
+                        source_column: c.get("sourceColumn").and_then(|v| v.as_str()).map(str::to_string),
+                        summarize_by: c.get("summarizeBy").and_then(|v| v.as_str()).map(str::to_string),
+                        annotations: Vec::new(),
                     });
                 }
             }
@@ -453,6 +519,7 @@ pub fn parse_tmsl_model_json(
                             .get("description")
                             .and_then(|v| v.as_str())
                             .map(str::to_string),
+                        lineage_tag: m.get("lineageTag").and_then(|v| v.as_str()).map(str::to_string),
                     });
                 }
             }
@@ -492,6 +559,8 @@ pub fn parse_tmsl_model_json(
                 is_calculated: is_calculated_table,
                 is_hidden,
                 calculation_group: None,
+                lineage_tag: tbl.get("lineageTag").and_then(|v| v.as_str()).map(str::to_string),
+                raw_tmdl: None,
             });
         }
     }
@@ -530,6 +599,7 @@ pub fn parse_tmsl_model_json(
                 cardinality: "N:1".to_string(),
                 cross_filter_direction: cross,
                 is_active,
+                lineage_tag: r.get("lineageTag").and_then(|v| v.as_str()).map(str::to_string),
             });
         }
     }

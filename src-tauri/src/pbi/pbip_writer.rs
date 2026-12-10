@@ -14,9 +14,21 @@ pub struct ExportColumnPayload {
     pub is_hidden: Option<bool>,
     pub is_calculated: Option<bool>,
     pub expression: Option<String>,
+    /// Fix (v0.14 lossless .pbip export): exact TMDL `dataType:` token
+    /// (`int64`, `decimal`, …) when known — see `PbiColumnMeta::exact_data_type`.
+    #[serde(default)]
+    pub exact_data_type: Option<String>,
+    #[serde(default)]
+    pub lineage_tag: Option<String>,
+    #[serde(default)]
+    pub source_column: Option<String>,
+    #[serde(default)]
+    pub summarize_by: Option<String>,
+    #[serde(default)]
+    pub annotations: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportMeasurePayload {
     pub name: String,
@@ -25,6 +37,8 @@ pub struct ExportMeasurePayload {
     pub format_string: Option<String>,
     pub display_folder: Option<String>,
     pub description: Option<String>,
+    #[serde(default)]
+    pub lineage_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,6 +69,14 @@ pub struct ExportTablePayload {
     /// calculation group dimension (round-trips with `pbi::tmdl::parse_table_tmdl`).
     #[serde(default)]
     pub calculation_group: Option<ExportCalcGroupPayload>,
+    /// Fix (v0.14 lossless .pbip export): `lineageTag:` of the table.
+    #[serde(default)]
+    pub lineage_tag: Option<String>,
+    /// Fix (v0.14 lossless .pbip export): original `<Nome>.tmdl` text, as
+    /// imported (see `PbiTableMeta::raw_tmdl`). When present, the writer
+    /// patches it in place instead of regenerating the file from scratch.
+    #[serde(default)]
+    pub raw_tmdl: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,7 +98,7 @@ pub struct ExportCalcGroupPayload {
     pub items: Vec<ExportCalcItemPayload>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportRelationshipPayload {
     pub from_table: String,
@@ -93,6 +115,9 @@ pub struct ExportRelationshipPayload {
     /// (compatível com payloads antigos, mesmo comportamento de antes).
     #[serde(default)]
     pub cardinality: Option<String>,
+    /// Fix (v0.14 lossless .pbip export): `lineageTag:` of the relationship.
+    #[serde(default)]
+    pub lineage_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -315,6 +340,12 @@ pub struct ExportPbipPayload {
     /// v0.13 Frente B: UDF library, round-trip with `definition/functions.tmdl`.
     #[serde(default)]
     pub functions: Vec<ExportFunctionPayload>,
+    /// Fix (v0.14 lossless .pbip export): see `PbiProjectSummary::model_tmdl_raw`.
+    #[serde(default)]
+    pub model_tmdl_raw: Option<String>,
+    /// Fix (v0.14 lossless .pbip export): see `PbiProjectSummary::relationships_tmdl_raw`.
+    #[serde(default)]
+    pub relationships_tmdl_raw: Option<String>,
 }
 
 /// v0.13 Frente B: one UDF library entry for `.pbip` export
@@ -379,13 +410,36 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
     )
     .map_err(|e| format!("Erro ao gravar definition.pbism: {}", e))?;
 
+    // Fix (v0.14 lossless .pbip export): keep model.tmdl verbatim when we
+    // have it (it used to be regenerated as a near-empty 2-line file,
+    // dropping culture/version/annotations — see `tmdl_patch` module docs).
     fs::write(
         def_dir.join("model.tmdl"),
-        "model Model\n\tculture: pt-BR\n\tdefaultPowerBIDataSourceVersion: powerBI_V3\n",
+        payload
+            .model_tmdl_raw
+            .clone()
+            .unwrap_or_else(|| "model Model\n\tculture: pt-BR\n\tdefaultPowerBIDataSourceVersion: powerBI_V3\n".to_string()),
     )
     .map_err(|e| format!("Erro ao gravar model.tmdl: {}", e))?;
 
     for tbl in &payload.tables {
+        // Fix (v0.14 lossless .pbip export): patch the original TMDL text
+        // in place when we have it, instead of regenerating from scratch
+        // (see `tmdl_patch` module docs for why and what this fixes).
+        if let Some(raw) = tbl.raw_tmdl.as_deref().filter(|s| !s.trim().is_empty()) {
+            let table_measures: Vec<ExportMeasurePayload> = payload
+                .measures
+                .iter()
+                .filter(|m| m.table_name.eq_ignore_ascii_case(&tbl.name))
+                .cloned()
+                .collect();
+            if let Some(text) = crate::pbi::tmdl_patch::render_table_patched(tbl, &table_measures, raw) {
+                let tfile = tables_dir.join(format!("{}.tmdl", sanitize_fs_name(&tbl.name)));
+                fs::write(&tfile, text).map_err(|e| format!("Erro ao gravar '{}': {}", tfile.display(), e))?;
+                continue;
+            }
+        }
+
         let mut tmdl = String::new();
         tmdl.push_str(&format!("table {}\n", quote_tmdl_ident(&tbl.name)));
         if tbl.is_hidden.unwrap_or(false) {
@@ -535,7 +589,18 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
 
     // Relationships
     if !payload.relationships.is_empty() {
-        let mut rel_tmdl = String::new();
+        // Fix (v0.14 lossless .pbip export): patch relationships.tmdl in
+        // place so editing ONE relationship doesn't rewrite every
+        // relationship's lineageTag.
+        let patched = payload
+            .relationships_tmdl_raw
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|raw| crate::pbi::tmdl_patch::render_relationships_patched(&payload.relationships, raw));
+        let rel_tmdl = if let Some(text) = patched {
+            text
+        } else {
+            let mut rel_tmdl = String::new();
         for (idx, rel) in payload.relationships.iter().enumerate() {
             rel_tmdl.push_str(&format!("relationship rel_{}\n", idx + 1));
             rel_tmdl.push_str(&format!(
@@ -579,6 +644,8 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
             }
             rel_tmdl.push('\n');
         }
+            rel_tmdl
+        };
         fs::write(def_dir.join("relationships.tmdl"), rel_tmdl)
             .map_err(|e| format!("Erro ao gravar relationships.tmdl: {}", e))?;
     }
@@ -948,7 +1015,7 @@ fn build_pbir_filter_config(filters: &[ExportFilterPayload]) -> serde_json::Valu
     json!({ "filters": filter_items })
 }
 
-fn quote_tmdl_ident(name: &str) -> String {
+pub(crate) fn quote_tmdl_ident(name: &str) -> String {
     if name.chars().all(|c| c.is_alphanumeric() || c == '_') && !name.is_empty() {
         name.to_string()
     } else {
@@ -971,7 +1038,7 @@ fn sanitize_fs_name(raw: &str) -> String {
     if t.is_empty() { "VetroProject".to_string() } else { t.to_string() }
 }
 
-fn map_bi_type_to_tmdl(dt: &str) -> &'static str {
+pub(crate) fn map_bi_type_to_tmdl(dt: &str) -> &'static str {
     match dt.to_lowercase().as_str() {
         "number" => "double",
         "currency" => "decimal",
@@ -1463,6 +1530,74 @@ mod tests {
     use crate::pbi::pbip::open_pbip_project;
     use tempfile::tempdir;
 
+    /// Bug REAL (v0.14 lossless .pbip export): regression test against a
+    /// SANITIZED copy of a real Power BI Desktop export (`fLançamentos`
+    /// from the Rhino sample project; personal path replaced with
+    /// `C:\Dados\...`, no real data). Importing it unchanged and exporting
+    /// again must not drop `sourceColumn`, `lineageTag`, `summarizeBy`, the
+    /// exact `decimal` type, the `PBI_FormatHint` currency annotation, or
+    /// rewrite the M partition's file path.
+    #[test]
+    fn test_real_fixture_noop_roundtrip_preserves_everything() {
+        let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pbip_roundtrip/fLancamentos_sanitized.tmdl");
+        let raw = fs::read_to_string(&fixture_path).expect("read sanitized fixture");
+        assert!(raw.contains("\r\n"), "fixture must keep its original CRLF line endings");
+
+        let imported = crate::pbi::tmdl::parse_table_tmdl(&raw).expect("parse sanitized fixture");
+
+        // Mirrors exactly what the frontend sends back for an UNCHANGED
+        // table: same name/columns/types, `raw_tmdl` carried through from
+        // import (see `PbiTableMeta::raw_tmdl`).
+        let payload = ExportTablePayload {
+            name: imported.name.clone(),
+            is_hidden: Some(imported.is_hidden),
+            m_script: None, // unedited query: writer must use the ORIGINAL partition, not regenerate one.
+            columns: imported
+                .columns
+                .iter()
+                .map(|c| ExportColumnPayload {
+                    name: c.name.clone(),
+                    data_type: c.data_type.clone(),
+                    format_string: c.format_string.clone(),
+                    sort_by_column: c.sort_by_column.clone(),
+                    is_hidden: Some(c.is_hidden),
+                    is_calculated: Some(c.is_calculated),
+                    expression: c.expression.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            is_calculated: Some(imported.is_calculated),
+            calculated_expression: None,
+            calculation_group: None,
+            lineage_tag: imported.lineage_tag.clone(),
+            raw_tmdl: imported.raw_tmdl.clone(),
+        };
+
+        let dir = tempdir().unwrap();
+        let export_payload = ExportPbipPayload {
+            project_name: "RoundtripFixture".into(),
+            tables: vec![payload],
+            ..Default::default()
+        };
+        save_pbip_project(dir.path(), &export_payload).expect("save pbip");
+        let out_path = dir
+            .path()
+            .join("RoundtripFixture.SemanticModel")
+            .join("definition")
+            .join("tables")
+            .join("fLançamentos.tmdl");
+        let out = fs::read_to_string(&out_path).expect("read exported tmdl");
+
+        assert_eq!(out, raw, "no-op export of the real fixture must be byte-identical");
+        assert!(out.contains(r"C:\Dados\Fluxo de Caixa Tab. Fato - Rhino.xlsx"), "M path must survive untouched");
+        assert!(out.contains("sourceColumn: Valor"));
+        assert!(out.contains("summarizeBy: sum"));
+        assert!(out.contains("dataType: decimal"), "exact decimal type must not degrade to double");
+        assert!(out.contains(r#"annotation PBI_FormatHint = {"currencyCulture":"pt-BR"}"#));
+        assert!(out.contains("lineageTag: 2169bdbc-1f40-4fab-9e88-455e582ddb87"));
+    }
+
     #[test]
     fn test_pbip_round_trip_calculated_table_partition() {
         // v0.11 Frente C: a calculated table (TMDL `partition ... = calculated`)
@@ -1481,6 +1616,8 @@ mod tests {
                 }],
                 is_calculated: Some(true),
                 calculated_expression: Some("CALENDAR(DATE(2024,1,1), DATE(2024,12,31))".into()),
+                lineage_tag: None,
+                raw_tmdl: None,
             }],
             relationships: vec![],
             measures: vec![],
@@ -1517,24 +1654,19 @@ mod tests {
                     ExportColumnPayload {
                         name: "Categoria".into(),
                         data_type: "text".into(),
-                        format_string: None,
-                        sort_by_column: None,
-                        is_hidden: None,
-                        is_calculated: None,
-                        expression: None,
+                        ..Default::default()
                     },
                     ExportColumnPayload {
                         name: "Valor".into(),
                         data_type: "currency".into(),
                         format_string: Some("\"R$\" #,0.00".into()),
-                        sort_by_column: None,
-                        is_hidden: None,
-                        is_calculated: None,
-                        expression: None,
+                        ..Default::default()
                     },
                 ],
                 is_calculated: None,
                 calculated_expression: None,
+                lineage_tag: None,
+                raw_tmdl: None,
             }],
             relationships: vec![],
             measures: vec![ExportMeasurePayload {
@@ -1544,6 +1676,7 @@ mod tests {
                 format_string: Some("\"R$\" #,0.00".into()),
                 display_folder: Some("KPIs".into()),
                 description: None,
+                lineage_tag: None,
             }],
             pages: vec![ExportPagePayload {
                 id: "pg_1".into(),
@@ -1653,6 +1786,8 @@ mod tests {
                 ],
                 is_calculated: None,
                 calculated_expression: None,
+                lineage_tag: None,
+                raw_tmdl: None,
             }],
             relationships: vec![],
             measures: vec![],
@@ -1826,6 +1961,7 @@ mod tests {
             format_string: None,
             display_folder: None,
             description: None,
+            lineage_tag: None,
         }];
         let mut vis: ExportVisualPayload = serde_json::from_value(serde_json::json!({
             "id": "v", "visualType": "column", "title": "t", "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0,
@@ -1868,24 +2004,18 @@ mod tests {
                     ExportColumnPayload {
                         name: "Regiao".into(),
                         data_type: "text".into(),
-                        format_string: None,
-                        sort_by_column: None,
-                        is_hidden: None,
-                        is_calculated: None,
-                        expression: None,
+                        ..Default::default()
                     },
                     ExportColumnPayload {
                         name: "Valor".into(),
                         data_type: "number".into(),
-                        format_string: None,
-                        sort_by_column: None,
-                        is_hidden: None,
-                        is_calculated: None,
-                        expression: None,
+                        ..Default::default()
                     },
                 ],
                 is_calculated: None,
                 calculated_expression: None,
+                lineage_tag: None,
+                raw_tmdl: None,
             }],
             relationships: vec![],
             measures: vec![ExportMeasurePayload {
@@ -1895,6 +2025,7 @@ mod tests {
                 format_string: None,
                 display_folder: None,
                 description: None,
+                lineage_tag: None,
             }],
             pages: vec![ExportPagePayload {
                 id: "pg_1".into(),
@@ -2021,14 +2152,12 @@ mod tests {
                 columns: vec![ExportColumnPayload {
                     name: "Name".into(),
                     data_type: "text".into(),
-                    format_string: None,
-                    sort_by_column: None,
-                    is_hidden: None,
-                    is_calculated: None,
-                    expression: None,
+                    ..Default::default()
                 }],
                 is_calculated: None,
                 calculated_expression: None,
+                lineage_tag: None,
+                raw_tmdl: None,
             }],
             relationships: vec![],
             measures: vec![],
@@ -2088,12 +2217,14 @@ mod tests {
                     is_hidden: Some(false),
                     m_script: Some(merge_m.into()),
                     columns: vec![
-                        ExportColumnPayload { name: "ID_Cliente".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
-                        ExportColumnPayload { name: "Valor".into(), data_type: "currency".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
-                        ExportColumnPayload { name: "Clientes.Nome".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
+                        ExportColumnPayload { name: "ID_Cliente".into(), data_type: "text".into(), ..Default::default() },
+                        ExportColumnPayload { name: "Valor".into(), data_type: "currency".into(), ..Default::default() },
+                        ExportColumnPayload { name: "Clientes.Nome".into(), data_type: "text".into(), ..Default::default() },
                     ],
                     is_calculated: None,
                     calculated_expression: None,
+                    lineage_tag: None,
+                    raw_tmdl: None,
                 },
                 ExportTablePayload {
                     calculation_group: None,
@@ -2101,11 +2232,13 @@ mod tests {
                     is_hidden: Some(false),
                     m_script: None,
                     columns: vec![
-                        ExportColumnPayload { name: "ID_Cliente".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
-                        ExportColumnPayload { name: "Nome".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
+                        ExportColumnPayload { name: "ID_Cliente".into(), data_type: "text".into(), ..Default::default() },
+                        ExportColumnPayload { name: "Nome".into(), data_type: "text".into(), ..Default::default() },
                     ],
                     is_calculated: None,
                     calculated_expression: None,
+                    lineage_tag: None,
+                    raw_tmdl: None,
                 },
             ],
             // Relacionamento novo: d_Cliente é o lado "1" (valores únicos
@@ -2120,6 +2253,7 @@ mod tests {
                 cross_filter_direction: "single".into(),
                 is_active: true,
                 cardinality: Some("1:N".into()),
+                lineage_tag: None,
             }],
             measures: vec![ExportMeasurePayload {
                 name: "Total Vendas".into(),
@@ -2128,6 +2262,7 @@ mod tests {
                 format_string: None,
                 display_folder: None,
                 description: None,
+                lineage_tag: None,
             }],
             pages: vec![ExportPagePayload {
                 id: "pg_1".into(),
@@ -2206,6 +2341,8 @@ mod tests {
                 ],
                 is_calculated: None,
                 calculated_expression: None,
+                lineage_tag: None,
+                raw_tmdl: None,
             }],
             measures: vec![ExportMeasurePayload {
                 name: "Total Vendas".into(),
@@ -2214,6 +2351,7 @@ mod tests {
                 format_string: None,
                 display_folder: None,
                 description: None,
+                lineage_tag: None,
             }],
             pages: vec![ExportPagePayload {
                 id: "page1".into(),

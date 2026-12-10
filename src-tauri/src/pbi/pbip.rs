@@ -33,6 +33,8 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
     let mut warnings = Vec::new();
     let mut roles = Vec::new();
     let mut functions = Vec::new();
+    let mut model_tmdl_raw: Option<String> = None;
+    let mut relationships_tmdl_raw: Option<String> = None;
 
     if let Some(sem_dir) = &semantic_dir {
         let def_dir = sem_dir.join("definition");
@@ -71,6 +73,7 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
             let rels_file = def_dir.join("relationships.tmdl");
             if rels_file.is_file() {
                 if let Ok(rel_content) = fs::read_to_string(&rels_file) {
+                    relationships_tmdl_raw = Some(rel_content.clone());
                     relationships = tmdl::parse_relationships_tmdl(&rel_content)
                         .into_iter()
                         .filter(|r| {
@@ -105,6 +108,12 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
                 if let Ok(content) = fs::read_to_string(&functions_file) {
                     functions = tmdl::parse_functions_tmdl(&content);
                 }
+            }
+            // Fix (v0.14 lossless .pbip export): keep model.tmdl verbatim
+            // (see `PbiProjectSummary::model_tmdl_raw`).
+            let model_file = def_dir.join("model.tmdl");
+            if model_file.is_file() {
+                model_tmdl_raw = fs::read_to_string(&model_file).ok();
             }
         } else {
             let model_bim = sem_dir.join("model.bim");
@@ -158,6 +167,8 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
         warnings,
         roles,
         functions,
+        model_tmdl_raw,
+        relationships_tmdl_raw,
     })
 }
 
