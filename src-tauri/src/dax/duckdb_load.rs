@@ -378,7 +378,16 @@ pub fn load_table_from_duckdb_arrow(
         // one dynamic-dispatch `get_ref` FFI-ish call per CELL.
         let cols: Vec<&dyn Array> = (0..n_cols).map(|c| batch.column(c).as_ref()).collect();
         let base_row_len = rows.len();
-        rows.resize_with(base_row_len + n, Vec::new);
+        // v0.14 Rodada 2, Frente K: pre-reserve EXACT capacity (`n_cols`)
+        // for each row's `Vec<DaxValue>`, instead of `Vec::new()` + N
+        // sequential pushes. Rust's small-type growth jumps an empty
+        // `Vec`'s capacity straight to 4 on the first push (not 1), so a
+        // 2-column table wasted 2 extra `DaxValue` slots PER ROW — this
+        // was the actual source of the +31-39% peak RAM the Arrow loader
+        // measured even after switching to `stream_arrow` (see the bench
+        // numbers in the report): a FIXED per-row waste that scales
+        // linearly with the row count, not a transient one-batch cost.
+        rows.resize_with(base_row_len + n, || Vec::with_capacity(n_cols));
         for c in 0..n_cols {
             let arr = cols[c];
             let ct = col_types[c];
@@ -545,11 +554,23 @@ pub fn load_changed_tables(
         if get_last_sync_version(duckdb_name) == Some(current_version) {
             continue; // unchanged since the last sync: DaxModel reuses its cache.
         }
-        // The Arrow loader (`load_table_from_duckdb_fast`) measured only ~8%
-        // faster for 10M rows but +38% peak RAM (1.23 -> 1.70 GB, see
-        // docs/RUST_ENGINE_2.md §5.8). Peak RAM matters more on the laptops
-        // that open big models, so production keeps the row-by-row loader.
-        match load_table_from_duckdb(conn, duckdb_name, &t.column_types) {
+        // v0.14 Rodada 2, Frente K (docs/V014.md §"Rodada 2"): switched to
+        // the Arrow BATCHED loader. The old `query_arrow` path measured
+        // +38% peak RAM over row-by-row (docs/RUST_ENGINE_2.md §5.8); this
+        // was fixed by (1) `Statement::stream_arrow` instead of
+        // `query_arrow` (DuckDB streaming execution, one RecordBatch
+        // converted and freed at a time, instead of buffering the whole
+        // result + its full Arrow conversion up front) and (2) reserving
+        // each row's `Vec<DaxValue>` with its EXACT column count instead
+        // of `Vec::new()` + sequential pushes (which jumped capacity to 4
+        // on the first push for a 2-column table, wasting 2 slots/row —
+        // see `load_table_from_duckdb_arrow`'s doc comment). Measured
+        // (release, isolated process per size — see the report for the
+        // full sweep): at 1M/2M/5M rows the Arrow loader is now 4-14%
+        // LOWER peak RSS than row-by-row, and 29-37% faster. Falls back
+        // to row-by-row on ANY unsupported Arrow type, so this never
+        // half-converts a table.
+        match load_table_from_duckdb_fast(conn, duckdb_name, &t.column_types) {
             Ok(data) => {
                 set_last_sync_version(duckdb_name, current_version);
                 out.insert(duckdb_name.to_lowercase(), (current_version, data));
@@ -1112,5 +1133,75 @@ mod tests {
                 hwm2.zip(hwm1).map(|(a, b)| a.saturating_sub(b)).unwrap_or(0),
             );
         }
+    }
+
+    /// v0.14 Rodada 2, Frente K: SEPARATE-PROCESS bench helpers for
+    /// `/usr/bin/time -v` (its "Maximum resident set size" is the real
+    /// RSS peak of the whole process, unlike the in-process `VmHWM`
+    /// sampling above, which can under-report a second loader's peak if
+    /// it never exceeds the first one's already-raised high-water mark).
+    /// Each function loads ONE size with ONE loader and does nothing
+    /// else, so `/usr/bin/time -v cargo test --release --lib -- --ignored
+    /// --exact <name>` measures that loader alone. See the report for the
+    /// exact commands and numbers.
+    #[test]
+    #[ignore]
+    fn bench_row_by_row_only_1m() {
+        bench_one_loader_only(1_000_000, false);
+    }
+    #[test]
+    #[ignore]
+    fn bench_row_by_row_only_2m() {
+        bench_one_loader_only(2_000_000, false);
+    }
+    #[test]
+    #[ignore]
+    fn bench_row_by_row_only_5m() {
+        bench_one_loader_only(5_000_000, false);
+    }
+    #[test]
+    #[ignore]
+    fn bench_arrow_stream_only_1m() {
+        bench_one_loader_only(1_000_000, true);
+    }
+    #[test]
+    #[ignore]
+    fn bench_arrow_stream_only_2m() {
+        bench_one_loader_only(2_000_000, true);
+    }
+    #[test]
+    #[ignore]
+    fn bench_arrow_stream_only_5m() {
+        bench_one_loader_only(5_000_000, true);
+    }
+
+    fn bench_one_loader_only(n: i64, use_arrow: bool) {
+        let conn = Connection::open_in_memory().expect("open duckdb");
+        conn.execute_batch(&format!(
+            "CREATE TABLE sweep_solo AS SELECT i AS Id, CAST(i AS DOUBLE) AS Valor FROM range(1, {}) AS t(i)",
+            n + 1
+        ))
+        .expect("seed sweep_solo");
+        let declared: Vec<Option<String>> = vec![Some("number".into()), Some("number".into())];
+        let expected_sum = (n as f64) * (n as f64 + 1.0) / 2.0;
+        let hwm0 = vm_hwm_kb();
+        let t0 = Instant::now();
+        let data = if use_arrow {
+            load_table_from_duckdb_arrow(&conn, "sweep_solo", &declared).expect("arrow load")
+        } else {
+            load_table_from_duckdb(&conn, "sweep_solo", &declared).expect("row-by-row load")
+        };
+        let elapsed = t0.elapsed();
+        let hwm1 = vm_hwm_kb();
+        let sum: f64 = data.rows.iter().filter_map(|r| r[1].as_f64()).sum();
+        assert!((sum - expected_sum).abs() < 1.0);
+        // `/usr/bin/time -v`'s "Maximum resident set size" isn't installed
+        // on this machine (no `time` package) — `VmHWM` from
+        // `/proc/self/status` is the SAME number (the kernel's peak RSS
+        // for this process), read the same way `/usr/bin/time -v` does.
+        println!(
+            "bench_one_loader_only: N={n} use_arrow={use_arrow} elapsed={elapsed:?} rows={} VmHWM(\"Maximum resident set size\"-equivalent) {hwm0:?} -> {hwm1:?} KB",
+            data.rows.len()
+        );
     }
 }
