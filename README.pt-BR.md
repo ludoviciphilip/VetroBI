@@ -185,5 +185,5 @@ Veja [`docs/CLI.md`](docs/CLI.md) para todos os subcomandos, flags e códigos de
 
 - O VetroBI é um projeto independente, sem afiliação nem endosso da Microsoft. Power BI é marca registrada da Microsoft Corporation.
 - Veja as próximas entregas (`v0.8.0` a `v1.0.0`) em [ROADMAP.md](./ROADMAP.md).
-- **Livre e de código aberto, sob a [licença Zero-Clause BSD (0BSD)](./LICENSE.md):** qualquer pessoa pode usar, estudar, modificar e redistribuir o VetroBI, com ou sem fins comerciais, sem precisar dar crédito. As versões até a v0.13.0 saíram sob a Mutualist License v1.3 e agora também estão disponíveis sob a 0BSD. Os componentes de terceiros incluídos no app mantêm as próprias licenças.
+- **Livre e de código aberto, sob a [licença Zero-Clause BSD (0BSD)](./LICENSE.md):** qualquer pessoa pode usar, estudar, modificar e redistribuir o VetroBI, com ou sem fins comerciais, sem precisar dar crédito. As versões até a v0.13.0 saíram sob a Mutualist License v1.3 e agora também estão disponíveis sob a 0BSD. Os componentes de terceiros incluídos no app mantêm as próprias licenças (ver [docs/LICENSING.md](./docs/LICENSING.md)).
 - Originalmente inspirado na UI e engine DAX do [InsightHub](https://github.com/ludoviciphilip/Insight-Hub).

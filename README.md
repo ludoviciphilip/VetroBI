@@ -185,5 +185,5 @@ See [`docs/CLI.md`](docs/CLI.md) for every subcommand, flags and exit codes.
 
 - Check upcoming milestones (`v0.8.0` to `v1.0.0`) in [ROADMAP.md](./ROADMAP.md).
 - VetroBI is an independent project, not affiliated with or endorsed by Microsoft. Power BI is a trademark of Microsoft Corporation.
-- **Free and open source under the [Zero-Clause BSD license (0BSD)](./LICENSE.md):** anyone may use, study, modify and redistribute VetroBI, commercially or not, with no attribution required. Versions up to v0.13.0 were released under the Mutualist License v1.3 and are now also available under 0BSD. Bundled third-party components keep their own licenses.
+- **Free and open source under the [Zero-Clause BSD license (0BSD)](./LICENSE.md):** anyone may use, study, modify and redistribute VetroBI, commercially or not, with no attribution required. Versions up to v0.13.0 were released under the Mutualist License v1.3 and are now also available under 0BSD. Bundled third-party components keep their own licenses (see [docs/LICENSING.md](./docs/LICENSING.md)).
 - Originally inspired by the UI and DAX engine of [InsightHub](https://github.com/ludoviciphilip/Insight-Hub).
