@@ -11,4 +11,4 @@ export const APP_VERSION: string = pkg.version;
 export const APP_NAME = 'VetroBI';
 export const APP_BUILD_DATE: string =
   typeof __APP_BUILD_DATE__ !== 'undefined' ? __APP_BUILD_DATE__ : new Date().toISOString();
-export const LICENSE_NAME = 'The Mutualist License v1.3';
+export const LICENSE_NAME = 'Zero-Clause BSD (0BSD)';

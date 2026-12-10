@@ -2,7 +2,7 @@
   "name": "vetrobi",
   "private": true,
   "version": "0.13.0",
-  "license": "SEE LICENSE IN LICENSE.md",
+  "license": "0BSD",
   "type": "module",
   "scripts": {
     "dev": "vite",

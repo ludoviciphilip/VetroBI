@@ -1,6 +1,7 @@
 [package]
 name = "vetrobi"
 version = "0.13.0"
+license = "0BSD"
 description = "VetroBI — Native Business Intelligence powered by Rust & DuckDB (Linux & Windows)"
 authors = ["Luis Felipe de Almeida Vieira"]
 edition = "2021"

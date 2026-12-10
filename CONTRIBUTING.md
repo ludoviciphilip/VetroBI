@@ -32,4 +32,4 @@ cd src-tauri && cargo test --lib && cargo check --bins
 1. **Testes obrigatórios:** garanta que `pnpm exec tsc --noEmit`, `pnpm test`, `cargo test --lib` e `cargo check --bins` passem sem warnings.
 2. **Privacidade:** nunca inclua planilhas, arquivos `.pbix`/`.pbip` reais de terceiros ou dados sensíveis em commits ou fixtures de teste.
 3. **Conformidade DAX:** ao adicionar funções em `src/engine/functions/` e `src-tauri/src/dax/`, adicione testes unitários correspondentes e atualize `src/engine/compliance/daxCatalog.generated.ts` (o teste `daxCatalogFreshness.test.ts` valida consistência).
-4. **Licença:** o projeto é distribuído sob [The Mutualist License v1.3](./LICENSE.md).
+4. **Licença:** o projeto é distribuído sob a [Zero-Clause BSD (0BSD)](./LICENSE.md). Ao enviar uma contribuição, você concorda em disponibilizá-la sob essa mesma licença.
