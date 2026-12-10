@@ -37,7 +37,7 @@ use serde_json::Value as JsonValue;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::{Manager, State, Window, WindowEvent};
+use tauri::{Emitter, Manager, State, Window, WindowEvent};
 
 /// v0.14 Frente G: o motor (DuckDB + DaxModel + conexões externas) de UMA
 /// janela. Cada `WebviewWindow` tem o seu próprio `WindowEngine`, criado na
@@ -400,6 +400,25 @@ fn sync_model_to_rust(
             .connection()
             .lock()
             .map_err(|_| "Lock DuckDB corrompido".to_string())?;
+        // v0.14 Rodada 2, Frente K (docs/V014.md §"Rodada 2"): orçamento de
+        // memória ANTES de carregar. Estima (schema + COUNT(*), nunca puxa
+        // linhas) o custo das tabelas que vão ser (re)carregadas agora e
+        // avisa a janela quando passar do limite configurado — nunca
+        // recusa a carga por conta própria (regra "nada de automação
+        // silenciosa"/"sem recusar em silêncio").
+        let pre_estimates = dax::duckdb_load::estimate_tables_memory_from_duckdb(&conn_guard, &payload.tables);
+        let pre_total: u64 = pre_estimates.iter().map(|t| t.estimated_bytes).sum();
+        let limit = dax::duckdb_load::get_memory_limit_bytes();
+        if pre_total > limit {
+            let _ = window.emit(
+                "model-memory-warning",
+                serde_json::json!({
+                    "estimatedBytes": pre_total,
+                    "limitBytes": limit,
+                    "tables": pre_estimates.iter().map(|t| &t.table).collect::<Vec<_>>(),
+                }),
+            );
+        }
         freshly_loaded = dax::duckdb_load::load_changed_tables(&conn_guard, &payload.tables);
         drop(conn_guard);
     }
@@ -964,6 +983,8 @@ pub fn run() {
             export_matrix_xlsx,
             save_binary_file,
             export_report_pdf,
+            model_memory_report,
+            set_model_memory_limit_mb,
         ])
         .run(tauri::generate_context!())
         .expect("Erro ao executar VetroBI");
@@ -1072,4 +1093,33 @@ fn export_matrix_xlsx(
         row_level_column_count,
         &PathBuf::from(path),
     )
+}
+
+// ---------------------------------------------------------------------
+// v0.14 Rodada 2, Frente K (docs/V014.md §"Rodada 2"): orçamento de
+// memória do modelo DAX. Acrescentados aqui no FIM do arquivo, como
+// pedido pelas regras duras da rodada. Ver `dax::duckdb_load` para a
+// estimativa em si (por tabela/coluna, antes e depois de carregar).
+// ---------------------------------------------------------------------
+
+/// Relatório de memória do modelo da JANELA atual: por tabela/coluna,
+/// bytes estimados (exatos, a partir do `DaxTableData` já carregado) e se
+/// o total passa do limite configurado. Mostrado, por exemplo, nas
+/// informações do motor ou num futuro Analisador de Desempenho (ver
+/// `tauriBridge.ts` -> `modelMemoryReport`).
+#[tauri::command]
+fn model_memory_report(window: Window, state: State<'_, AppState>) -> Result<dax::duckdb_load::ModelMemoryReport, String> {
+    let engine = state.engine_for(window.label())?;
+    let guard = engine.dax_model.lock().map_err(|_| "Lock DaxModel corrompido".to_string())?;
+    Ok(dax::duckdb_load::build_model_memory_report(&guard.tables))
+}
+
+/// Ajusta o limite de memória (em MiB) usado para decidir se um aviso
+/// (`model-memory-warning`, emitido em `sync_model_to_rust`) deve disparar
+/// antes de uma carga. Global por processo, não por janela (preferência
+/// da máquina, não do projeto) — ver `dax::duckdb_load::set_memory_limit_bytes`.
+#[tauri::command]
+fn set_model_memory_limit_mb(mb: u64) -> Result<(), String> {
+    dax::duckdb_load::set_memory_limit_bytes(mb.saturating_mul(1024 * 1024));
+    Ok(())
 }
