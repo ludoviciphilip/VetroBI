@@ -1656,3 +1656,62 @@ export async function exportMatrixXlsx(
   return await invoke<number>('export_matrix_xlsx', { columns, rows, headerCells, headerRowCount, rowMeta, rowLevelColumnCount, path });
 }
 
+
+// ---------------------------------------------------------------------
+// v0.14 Rodada 2, Frente K (docs/V014.md §"Rodada 2"): orçamento de
+// memória do modelo DAX. Wrappers finos acrescentados aqui no FIM do
+// arquivo, como pedido pelas regras duras da rodada.
+// ---------------------------------------------------------------------
+
+/** Espelha `ColumnMemoryEstimate` no Rust. */
+export interface ColumnMemoryEstimate {
+  name: string;
+  colType: string;
+  estimatedBytes: number;
+}
+
+/** Espelha `TableMemoryEstimate` no Rust. */
+export interface TableMemoryEstimate {
+  table: string;
+  rowCount: number;
+  columns: ColumnMemoryEstimate[];
+  rowOverheadBytes: number;
+  estimatedBytes: number;
+}
+
+/** Espelha `ModelMemoryReport` no Rust (comando `model_memory_report`). */
+export interface ModelMemoryReport {
+  tables: TableMemoryEstimate[];
+  totalEstimatedBytes: number;
+  limitBytes: number;
+  overLimit: boolean;
+}
+
+/** Relatório de memória do modelo da janela atual: bytes estimados por
+ * tabela/coluna (exatos, a partir dos dados já carregados) e se o total
+ * passa do limite configurado. Mostrado nas informações do motor. */
+export async function modelMemoryReport(): Promise<ModelMemoryReport> {
+  return await invoke<ModelMemoryReport>('model_memory_report');
+}
+
+/** Ajusta o limite (MiB) que decide quando `model-memory-warning` dispara
+ * antes de uma carga (ver `syncModelToRust`). Global por processo. */
+export async function setModelMemoryLimitMb(mb: number): Promise<void> {
+  await invoke<void>('set_model_memory_limit_mb', { mb });
+}
+
+/** Escuta o aviso emitido pelo Rust ANTES de carregar, quando a
+ * estimativa de memória do que vai ser (re)carregado passa do limite
+ * configurado. Nunca é um erro: o carregamento continua; é só um aviso
+ * visível (toast) para o usuário decidir (ver docs/V014.md §"Rodada 2"). */
+export interface ModelMemoryWarningPayload {
+  estimatedBytes: number;
+  limitBytes: number;
+  tables: string[];
+}
+
+export function listenModelMemoryWarning(
+  handler: (payload: ModelMemoryWarningPayload) => void
+): Promise<UnlistenFn> {
+  return listen<ModelMemoryWarningPayload>('model-memory-warning', e => handler(e.payload));
+}
