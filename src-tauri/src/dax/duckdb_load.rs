@@ -748,12 +748,17 @@ pub fn estimate_table_memory_from_duckdb(
     })
 }
 
-/// Estimativa ANTES de carregar para todas as tabelas `duckdb_table`-backed
-/// de um payload de sync — usado por `sync_model_to_rust` para avisar antes
-/// de chamar `load_changed_tables`. Tabelas que ainda não existem no DuckDB
-/// (projeto recém-aberto, antes do primeiro load) são ignoradas em
-/// silêncio: elas simplesmente não entram na estimativa, e o aviso cobre
-/// só o que realmente vai ser carregado agora.
+/// Estimativa ANTES de carregar para as tabelas `duckdb_table`-backed de um
+/// payload de sync que VÃO ser (re)carregadas agora (versão do DuckDB
+/// mudou desde o último sync — mesmo filtro de `load_changed_tables`) —
+/// usado por `sync_model_to_rust` para avisar antes de chamar
+/// `load_changed_tables`. Tabelas já carregadas e sem mudança são puladas
+/// de propósito: elas não vão custar memória NOVA agora, e recalcular a
+/// média de tamanho de texto delas a cada sync (qualquer edição no
+/// projeto chama `sync_model_to_rust`) escanearia colunas de texto de
+/// tabelas enormes sem necessidade. Tabelas que ainda não existem no
+/// DuckDB (projeto recém-aberto, antes do primeiro load) também são
+/// ignoradas em silêncio.
 pub fn estimate_tables_memory_from_duckdb(
     conn: &Connection,
     tables: &[super::DaxTableInput],
@@ -761,6 +766,10 @@ pub fn estimate_tables_memory_from_duckdb(
     tables
         .iter()
         .filter_map(|t| t.duckdb_table.as_deref())
+        .filter(|name| {
+            let current_version = crate::engine::duckdb_store::get_table_version(name);
+            get_last_sync_version(name) != Some(current_version)
+        })
         .filter_map(|name| estimate_table_memory_from_duckdb(conn, name, &[]).ok())
         .collect()
 }
@@ -1088,6 +1097,36 @@ mod tests {
         let report_over = build_model_memory_report(&tables);
         assert!(report_over.over_limit, "any real table must exceed a 10-byte limit");
         set_memory_limit_bytes(saved_limit); // restore: the limit is process-global.
+    }
+
+    /// v0.14 Rodada 2, Frente K: `estimate_tables_memory_from_duckdb`
+    /// (used by `sync_model_to_rust` BEFORE calling `load_changed_tables`)
+    /// must skip tables already at their current DuckDB version — a sync
+    /// with no real changes must not re-scan a huge text column's average
+    /// length on every edit.
+    #[test]
+    fn estimate_tables_memory_from_duckdb_skips_unchanged_tables() {
+        let conn = Connection::open_in_memory().expect("open duckdb");
+        // Unique name: the version maps are process-wide and tests run in parallel.
+        let name = "mem_pre_estimate_skip_unchanged";
+        conn.execute_batch(&format!("CREATE TABLE {name} AS SELECT i FROM range(1, 11) AS t(i)"))
+            .expect("seed table");
+        let inputs = vec![super::super::DaxTableInput {
+            name: "T".to_string(),
+            duckdb_table: Some(name.to_string()),
+            ..Default::default()
+        }];
+
+        // First call: the table was never synced, so it must appear.
+        let before = estimate_tables_memory_from_duckdb(&conn, &inputs);
+        assert_eq!(before.len(), 1, "never-synced table must be estimated");
+
+        // Simulate `load_changed_tables` having already loaded it at the
+        // current version: the next call must skip it.
+        let current_version = crate::engine::duckdb_store::get_table_version(name);
+        set_last_sync_version(name, current_version);
+        let after = estimate_tables_memory_from_duckdb(&conn, &inputs);
+        assert!(after.is_empty(), "unchanged table must be skipped from the pre-load estimate");
     }
 
     /// v0.14 Rodada 2, Frente K: before/after sweep at 1M/2M/5M rows (kept
