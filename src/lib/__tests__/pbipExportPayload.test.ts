@@ -57,4 +57,43 @@ describe('buildExportTables (fix v0.14 lossless .pbip export)', () => {
     expect(payload[0].rawTmdl).toBeNull();
     expect(payload[0].lineageTag).toBeNull();
   });
+
+  /**
+   * Review item 4: a project saved BEFORE this fix (no `lineageTag`/
+   * `rawTmdl`/`modelTmdlRaw`/`relationshipsTmdlRaw` keys at all — this is
+   * Luis's own project today) must still build a full export payload
+   * without throwing. The `?? null` defaulting already in
+   * `projectSlice.ts::loadStateFromProject` (lines 271-273) and
+   * `Ribbon.tsx::handleExportPbip` (lines 447-448) is mirrored here with
+   * a plain object to avoid pulling in the whole zustand store.
+   */
+  it('builds a full export payload from an old saved project with none of the new fields, without throwing', () => {
+    const oldSavedProject: Record<string, unknown> = {
+      projectName: 'Rhino Bip',
+      tables: [
+        { id: 't1', name: 'fLançamentos', originalName: 'fLançamentos', columns: [
+          { id: 'c1', name: 'Valor', originalName: 'Valor', dataType: 'number' },
+        ], rows: [] },
+      ],
+      relationships: [],
+      measures: [],
+      // modelTmdlRaw / relationshipsTmdlRaw intentionally absent, like a
+      // project saved by a version before these fields existed.
+    };
+
+    expect(() => {
+      const modelTmdlRaw = (oldSavedProject.modelTmdlRaw as string | null | undefined) ?? null;
+      const relationshipsTmdlRaw = (oldSavedProject.relationshipsTmdlRaw as string | null | undefined) ?? null;
+      const tables = buildExportTables(oldSavedProject.tables as Table[], new Map());
+      return { projectName: oldSavedProject.projectName, tables, modelTmdlRaw, relationshipsTmdlRaw };
+    }).not.toThrow();
+
+    const modelTmdlRaw = (oldSavedProject.modelTmdlRaw as string | null | undefined) ?? null;
+    const relationshipsTmdlRaw = (oldSavedProject.relationshipsTmdlRaw as string | null | undefined) ?? null;
+    const tables = buildExportTables(oldSavedProject.tables as Table[], new Map());
+    expect(modelTmdlRaw).toBeNull();
+    expect(relationshipsTmdlRaw).toBeNull();
+    expect(tables[0].lineageTag).toBeNull();
+    expect(tables[0].rawTmdl).toBeNull();
+  });
 });

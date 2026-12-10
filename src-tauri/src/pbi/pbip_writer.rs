@@ -1877,6 +1877,107 @@ mod tests {
         assert!(out.contains("lineageTag: 2169bdbc-1f40-4fab-9e88-455e582ddb87"));
     }
 
+    /// Review item 2: a project imported BEFORE this fix has no
+    /// `rawTmdl` in its payload at all (the field didn't exist yet).
+    /// Exporting ON TOP OF an existing `.pbip` folder (the normal re-export
+    /// flow: same target folder as before) must still preserve
+    /// sourceColumn/lineageTag/summarizeBy/exact types by falling back to
+    /// whatever `.tmdl` is ALREADY ON DISK at the target — not just
+    /// regenerate from scratch, which is what the bug did even on a
+    /// "second" export before this on-disk fallback existed.
+    #[test]
+    fn test_export_without_raw_tmdl_falls_back_to_file_already_on_disk() {
+        let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pbip_roundtrip/fLancamentos_sanitized.tmdl");
+        let raw = fs::read_to_string(&fixture_path).expect("read sanitized fixture");
+
+        let dir = tempdir().unwrap();
+        let sem_dir = dir.path().join("Rhino Bip.SemanticModel");
+        let tables_dir = sem_dir.join("definition").join("tables");
+        fs::create_dir_all(&tables_dir).unwrap();
+        // Simulates the ORIGINAL (or a previously-good) export already
+        // sitting at the export target, as the real Rhino project would be.
+        fs::write(tables_dir.join("fLançamentos.tmdl"), &raw).unwrap();
+
+        let imported = crate::pbi::tmdl::parse_table_tmdl(&raw).expect("parse sanitized fixture");
+        // Pre-fix payload: SAME shape as a project imported before this
+        // version — no `rawTmdl`/`lineageTag` field populated at all.
+        let payload = ExportTablePayload {
+            name: imported.name.clone(),
+            is_hidden: Some(imported.is_hidden),
+            m_script: None,
+            columns: imported
+                .columns
+                .iter()
+                .map(|c| ExportColumnPayload {
+                    name: c.name.clone(),
+                    data_type: c.data_type.clone(),
+                    format_string: c.format_string.clone(),
+                    sort_by_column: c.sort_by_column.clone(),
+                    is_hidden: Some(c.is_hidden),
+                    is_calculated: Some(c.is_calculated),
+                    expression: c.expression.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            is_calculated: Some(imported.is_calculated),
+            calculated_expression: None,
+            calculation_group: None,
+            lineage_tag: None, // <- pre-fix project: field never populated
+            raw_tmdl: None,    // <- pre-fix project: field never populated
+        };
+        let export_payload = ExportPbipPayload {
+            project_name: "Rhino Bip".into(),
+            tables: vec![payload],
+            ..Default::default()
+        };
+
+        save_pbip_project(dir.path(), &export_payload).expect("save pbip on top of existing folder");
+        let out = fs::read_to_string(tables_dir.join("fLançamentos.tmdl")).expect("read exported tmdl");
+
+        assert_eq!(out, raw, "export over an existing folder, with no payload.rawTmdl, must still match the on-disk original byte-for-byte");
+        assert!(out.contains("sourceColumn: Valor"), "on-disk fallback must have been used, not a from-scratch regeneration");
+        assert!(out.contains("summarizeBy: sum"));
+        assert!(out.contains("dataType: decimal"));
+        assert!(out.contains("lineageTag: 2169bdbc-1f40-4fab-9e88-455e582ddb87"));
+    }
+
+    /// Review item 2 (model.tmdl/relationships.tmdl side): same on-disk
+    /// fallback when the TOP-LEVEL payload carries no `modelTmdlRaw`/
+    /// `relationshipsTmdlRaw` either.
+    #[test]
+    fn test_export_without_model_or_relationships_raw_falls_back_to_disk() {
+        let dir = tempdir().unwrap();
+        let def_dir = dir.path().join("Proj.SemanticModel").join("definition");
+        fs::create_dir_all(&def_dir).unwrap();
+        let original_model = "model Model\r\n\tculture: pt-BR\r\n\tannotation CustomThing = 1\r\n";
+        let original_rels = "relationship rel_abc\r\n\tfromColumn: fTab.ColA\r\n\ttoColumn: dTab.ColB\r\n\tlineageTag: keep-me\r\n\r\n";
+        fs::write(def_dir.join("model.tmdl"), original_model).unwrap();
+        fs::write(def_dir.join("relationships.tmdl"), original_rels).unwrap();
+
+        let export_payload = ExportPbipPayload {
+            project_name: "Proj".into(),
+            relationships: vec![ExportRelationshipPayload {
+                from_table: "fTab".into(),
+                from_column: "ColA".into(),
+                to_table: "dTab".into(),
+                to_column: "ColB".into(),
+                cross_filter_direction: "single".into(),
+                is_active: true,
+                cardinality: Some("N:1".into()),
+                lineage_tag: None, // pre-fix payload: no lineageTag field either
+            }],
+            // model_tmdl_raw / relationships_tmdl_raw intentionally absent.
+            ..Default::default()
+        };
+        save_pbip_project(dir.path(), &export_payload).expect("save pbip");
+
+        let model_out = fs::read_to_string(def_dir.join("model.tmdl")).unwrap();
+        let rels_out = fs::read_to_string(def_dir.join("relationships.tmdl")).unwrap();
+        assert_eq!(model_out, original_model, "model.tmdl must fall back to the on-disk original");
+        assert!(rels_out.contains("lineageTag: keep-me"), "relationships.tmdl must keep the on-disk lineageTag");
+    }
+
     #[test]
     fn test_pbip_round_trip_calculated_table_partition() {
         // v0.11 Frente C: a calculated table (TMDL `partition ... = calculated`)
@@ -2699,5 +2800,91 @@ mod tests {
         // Grand total left on is not written, so it reads back as unset (= on).
         assert_eq!(v.matrix_row_totals, None);
         assert_eq!(v.matrix_column_totals, Some(false));
+    }
+
+    /// Review item 3: measure the PBIR (Report) side with a REAL page/visual
+    /// from the Rhino project. `page.json` has a `displayArea.verticalAlignment`
+    /// object VetroBI's `Page` type never models; `visual.json` (a card) has
+    /// `objects.referenceLabelLayout`, which VetroBI's `Visual` type also
+    /// never models. Both must survive an unchanged export because
+    /// `save_pbip_project` merges onto `json_object_at(raw_json, ...)`
+    /// instead of starting from an empty map (see `ExportPagePayload::raw_json`/
+    /// `ExportVisualPayload::raw_json` and the `json_object_at` call sites).
+    #[test]
+    fn test_pbir_roundtrip_preserves_properties_vetrobi_does_not_model() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pbir_roundtrip");
+        let page_raw: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(fixtures.join("page_with_display_area.json")).unwrap(),
+        )
+        .unwrap();
+        let visual_raw: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(fixtures.join("visual_card_with_reference_label.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(page_raw["objects"]["displayArea"][0]["properties"]["verticalAlignment"].is_object());
+        assert!(visual_raw["visual"]["objects"]["referenceLabelLayout"].is_array());
+
+        let dir = tempdir().unwrap();
+        let payload = ExportPbipPayload {
+            project_name: "Proj PBIR".into(),
+            pages: vec![ExportPagePayload {
+                id: "4ab2561a78a4c796bbbf".into(),
+                name: "DRE".into(),
+                width: 1920.0,
+                height: 3500.0,
+                filters: vec![],
+                raw_json: Some(page_raw.clone()),
+                visuals: vec![ExportVisualPayload {
+                    id: "0b73e0a4f5f2247b6f4e".into(),
+                    visual_type: "card".into(),
+                    title: String::new(),
+                    table_id: "Medidas".into(),
+                    y_axis_fields: vec!["Imposto Simples".into(), "Comissão".into()],
+                    raw_json: Some(visual_raw.clone()),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        };
+
+        save_pbip_project(dir.path(), &payload).expect("save pbip");
+        let page_out = fs::read_to_string(
+            dir.path()
+                .join("Proj PBIR.Report")
+                .join("definition")
+                .join("pages")
+                .join("4ab2561a78a4c796bbbf")
+                .join("page.json"),
+        )
+        .expect("page.json deve existir");
+        let visual_out = fs::read_to_string(
+            dir.path()
+                .join("Proj PBIR.Report")
+                .join("definition")
+                .join("pages")
+                .join("4ab2561a78a4c796bbbf")
+                .join("visuals")
+                .join("0b73e0a4f5f2247b6f4e")
+                .join("visual.json"),
+        )
+        .expect("visual.json deve existir");
+
+        let page_out_json: serde_json::Value = serde_json::from_str(&page_out).unwrap();
+        let visual_out_json: serde_json::Value = serde_json::from_str(&visual_out).unwrap();
+
+        assert!(
+            page_out_json["objects"]["displayArea"][0]["properties"]["verticalAlignment"]["expr"]["Literal"]
+                ["Value"]
+                == "'Middle'",
+            "page.json perdeu displayArea.verticalAlignment (propriedade que o VetroBI não modela):\n{page_out}"
+        );
+        assert!(
+            visual_out_json["visual"]["objects"]["referenceLabelLayout"][0]["properties"]["position"]["expr"]
+                ["Literal"]["Value"]
+                == "'below'",
+            "visual.json perdeu objects.referenceLabelLayout (propriedade que o VetroBI não modela):\n{visual_out}"
+        );
+        // Também confirma que os campos que o VetroBI SABE editar continuam corretos.
+        assert_eq!(visual_out_json["visual"]["visualType"], "cardVisual");
     }
 }
