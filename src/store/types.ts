@@ -363,6 +363,10 @@ export interface ProjectSlice {
   pendingExternalOpenPath: string | null;
   setPendingExternalOpenPath: (path: string | null) => void;
   sourcePbipPath: string | null;
+  /** Fix (v0.14 lossless .pbip export): raw `model.tmdl`/`relationships.tmdl`
+   * text, as imported — see `Table.rawTmdl`. */
+  modelTmdlRaw?: string | null;
+  relationshipsTmdlRaw?: string | null;
   isRefreshingData: boolean;
   refreshStatus: { type: 'success' | 'warning' | 'error'; message: string; timestamp: string } | null;
   setRefreshStatus: (status: { type: 'success' | 'warning' | 'error'; message: string; timestamp: string } | null) => void;
