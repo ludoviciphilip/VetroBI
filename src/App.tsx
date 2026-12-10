@@ -38,7 +38,8 @@ import { KeyboardShortcutsModal } from './components/modals/KeyboardShortcutsMod
 import { PowerBiImportModal } from './components/modals/PowerBiImportModal';
 import { CommandPalette } from './components/palette/CommandPalette';
 import { useGlobalShortcuts } from './services/shortcuts/useGlobalShortcuts';
-import { isTauriRuntime, checkForUpdatesNative, getStartupFile, listenOpenFile, openNewAppWindow } from './bridge/tauriBridge';
+import { isTauriRuntime, checkForUpdatesNative, getStartupFile, listenOpenFile, openNewAppWindow, listenModelMemoryWarning } from './bridge/tauriBridge';
+import { showShortcutToast } from './services/shortcuts/toastBus';
 import { APP_VERSION } from './version';
 import { useUiPrefs } from './store/useUiPrefs';
 
@@ -93,6 +94,25 @@ export default function App() {
     import('./lib/storage')
       .then(({ cleanupOrphanWindowDatabases }) => cleanupOrphanWindowDatabases())
       .catch(() => {});
+  }, []);
+
+  // v0.14 Rodada 2, Frente K (docs/V014.md §"Rodada 2"): aviso de
+  // orçamento de memória do modelo, emitido pelo Rust ANTES de carregar
+  // quando a estimativa passa do limite configurado. Nunca bloqueia a
+  // carga: é só um toast visível, para não ser "automação silenciosa".
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | undefined;
+    listenModelMemoryWarning(payload => {
+      const mb = (n: number) => Math.round(n / (1024 * 1024));
+      showShortcutToast(
+        `Aviso: carga estimada em ${mb(payload.estimatedBytes)} MB, acima do limite de ${mb(payload.limitBytes)} MB (${payload.tables.join(', ')})`,
+        'error'
+      );
+    }).then(fn => {
+      unlisten = fn;
+    });
+    return () => unlisten?.();
   }, []);
 
   // v0.8.0: migra a chave Gemini de localStorage para o keyring do Linux

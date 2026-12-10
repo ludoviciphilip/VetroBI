@@ -336,6 +336,17 @@ impl DaxModel {
         self.tables.get(&name.trim().to_lowercase())
     }
 
+    /// v0.14 Rodada 2, Frente J: exposes `relationship_from_is_one[rel_idx]`
+    /// (private field) to `query_planner::fast_path`, so the star fast path
+    /// resolves the real "one"/"many" side the same way
+    /// `get_visible_row_indices` does — by the declared cardinality, never
+    /// by `from`/`to` position — instead of silently assuming `to_table` is
+    /// always the dimension (which happened to hold for every existing
+    /// single-relationship test but is not guaranteed in general).
+    pub(crate) fn relationship_from_is_one(&self, rel_idx: usize) -> bool {
+        self.relationship_from_is_one.get(rel_idx).copied().unwrap_or(false)
+    }
+
     /// Inserts a freshly materialized calculated table (`dax::calculated`)
     /// into the model, rebuilding its filter-key cache so later evaluations
     /// (including dependent calculated tables/columns) see it immediately.

@@ -14,9 +14,21 @@ pub struct ExportColumnPayload {
     pub is_hidden: Option<bool>,
     pub is_calculated: Option<bool>,
     pub expression: Option<String>,
+    /// Fix (v0.14 lossless .pbip export): exact TMDL `dataType:` token
+    /// (`int64`, `decimal`, …) when known — see `PbiColumnMeta::exact_data_type`.
+    #[serde(default)]
+    pub exact_data_type: Option<String>,
+    #[serde(default)]
+    pub lineage_tag: Option<String>,
+    #[serde(default)]
+    pub source_column: Option<String>,
+    #[serde(default)]
+    pub summarize_by: Option<String>,
+    #[serde(default)]
+    pub annotations: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportMeasurePayload {
     pub name: String,
@@ -25,6 +37,8 @@ pub struct ExportMeasurePayload {
     pub format_string: Option<String>,
     pub display_folder: Option<String>,
     pub description: Option<String>,
+    #[serde(default)]
+    pub lineage_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,6 +69,14 @@ pub struct ExportTablePayload {
     /// calculation group dimension (round-trips with `pbi::tmdl::parse_table_tmdl`).
     #[serde(default)]
     pub calculation_group: Option<ExportCalcGroupPayload>,
+    /// Fix (v0.14 lossless .pbip export): `lineageTag:` of the table.
+    #[serde(default)]
+    pub lineage_tag: Option<String>,
+    /// Fix (v0.14 lossless .pbip export): original `<Nome>.tmdl` text, as
+    /// imported (see `PbiTableMeta::raw_tmdl`). When present, the writer
+    /// patches it in place instead of regenerating the file from scratch.
+    #[serde(default)]
+    pub raw_tmdl: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,7 +98,7 @@ pub struct ExportCalcGroupPayload {
     pub items: Vec<ExportCalcItemPayload>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportRelationshipPayload {
     pub from_table: String,
@@ -93,6 +115,9 @@ pub struct ExportRelationshipPayload {
     /// (compatível com payloads antigos, mesmo comportamento de antes).
     #[serde(default)]
     pub cardinality: Option<String>,
+    /// Fix (v0.14 lossless .pbip export): `lineageTag:` of the relationship.
+    #[serde(default)]
+    pub lineage_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -188,6 +213,10 @@ pub struct ExportVisualPayload {
     pub matrix_row_totals: Option<bool>,
     #[serde(default)]
     pub matrix_column_totals: Option<bool>,
+    /// Fix (v0.14 lossless .pbip export, item 3): original `visual.json`
+    /// object, as imported. See `PbiVisualMeta::raw_json`.
+    #[serde(default)]
+    pub raw_json: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -281,7 +310,7 @@ pub struct ExportBookmarkPayload {
     pub slicer_selections: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportPagePayload {
     pub id: String,
@@ -291,6 +320,10 @@ pub struct ExportPagePayload {
     pub visuals: Vec<ExportVisualPayload>,
     #[serde(default)]
     pub filters: Vec<ExportFilterPayload>,
+    /// Fix (v0.14 lossless .pbip export, item 3): original `page.json`
+    /// object. See `PbiVisualMeta::raw_json`.
+    #[serde(default)]
+    pub raw_json: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -315,6 +348,22 @@ pub struct ExportPbipPayload {
     /// v0.13 Frente B: UDF library, round-trip with `definition/functions.tmdl`.
     #[serde(default)]
     pub functions: Vec<ExportFunctionPayload>,
+    /// Fix (v0.14 lossless .pbip export): see `PbiProjectSummary::model_tmdl_raw`.
+    #[serde(default)]
+    pub model_tmdl_raw: Option<String>,
+    /// Fix (v0.14 lossless .pbip export): see `PbiProjectSummary::relationships_tmdl_raw`.
+    #[serde(default)]
+    pub relationships_tmdl_raw: Option<String>,
+    /// Fix (v0.14 lossless .pbip export, item 1): see `PbiProjectSummary::database_tmdl_raw`/`expressions_tmdl_raw`/`cultures_raw`.
+    #[serde(default)]
+    pub database_tmdl_raw: Option<String>,
+    #[serde(default)]
+    pub expressions_tmdl_raw: Option<String>,
+    #[serde(default)]
+    pub cultures_raw: Vec<(String, String)>,
+    /// Fix (v0.14 lossless .pbip export, item 1): see `PbiProjectSummary::hidden_tables_raw`.
+    #[serde(default)]
+    pub hidden_tables_raw: Vec<(String, String)>,
 }
 
 /// v0.13 Frente B: one UDF library entry for `.pbip` export
@@ -343,6 +392,19 @@ pub struct ExportRolePayload {
     #[serde(default)]
     pub model_permission: String,
     pub table_permissions: Vec<ExportRoleTablePermissionPayload>,
+}
+
+/// Fix (v0.14 lossless .pbip export, item 3): navigates `original` through
+/// `path` (e.g. `&["visual", "objects"]`) and returns a CLONE of whatever
+/// object sits there, or an empty map. Used as the merge base for PBIR
+/// JSON so unknown properties Power BI Desktop wrote (and VetroBI never
+/// parsed into its own structs) survive a round-trip untouched.
+fn json_object_at(original: Option<&serde_json::Value>, path: &[&str]) -> serde_json::Map<String, serde_json::Value> {
+    let mut cur = original;
+    for p in path {
+        cur = cur.and_then(|v| v.get(p));
+    }
+    cur.and_then(|v| v.as_object()).cloned().unwrap_or_default()
 }
 
 pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Result<String, String> {
@@ -379,13 +441,72 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
     )
     .map_err(|e| format!("Erro ao gravar definition.pbism: {}", e))?;
 
-    fs::write(
-        def_dir.join("model.tmdl"),
-        "model Model\n\tculture: pt-BR\n\tdefaultPowerBIDataSourceVersion: powerBI_V3\n",
-    )
-    .map_err(|e| format!("Erro ao gravar model.tmdl: {}", e))?;
+    // Fix (v0.14 lossless .pbip export): keep model.tmdl verbatim when we
+    // have it (it used to be regenerated as a near-empty 2-line file,
+    // dropping culture/version/annotations — see `tmdl_patch` module docs).
+    // Item 2: when the payload itself carries no `modelTmdlRaw` (a
+    // project imported before this fix), fall back to whatever is
+    // ALREADY on disk at the export target — the first export after
+    // upgrading still has to preserve it, not just the second one.
+    let model_file = def_dir.join("model.tmdl");
+    let model_text = payload
+        .model_tmdl_raw
+        .clone()
+        .or_else(|| fs::read_to_string(&model_file).ok())
+        .unwrap_or_else(|| "model Model\n\tculture: pt-BR\n\tdefaultPowerBIDataSourceVersion: powerBI_V3\n".to_string());
+    fs::write(&model_file, model_text).map_err(|e| format!("Erro ao gravar model.tmdl: {}", e))?;
+
+    // Fix (v0.14 lossless .pbip export, item 1): database.tmdl/expressions.tmdl/
+    // cultures/*.tmdl were never written AT ALL before this fix — they just
+    // vanished from the exported project. Same on-disk fallback as model.tmdl.
+    let database_file = def_dir.join("database.tmdl");
+    let database_text = payload.database_tmdl_raw.clone().or_else(|| fs::read_to_string(&database_file).ok());
+    if let Some(text) = database_text {
+        fs::write(&database_file, text).map_err(|e| format!("Erro ao gravar database.tmdl: {}", e))?;
+    }
+    let expressions_file = def_dir.join("expressions.tmdl");
+    let expressions_text = payload.expressions_tmdl_raw.clone().or_else(|| fs::read_to_string(&expressions_file).ok());
+    if let Some(text) = expressions_text {
+        fs::write(&expressions_file, text).map_err(|e| format!("Erro ao gravar expressions.tmdl: {}", e))?;
+    }
+    let cultures_dir = def_dir.join("cultures");
+    if !payload.cultures_raw.is_empty() {
+        fs::create_dir_all(&cultures_dir).map_err(|e| format!("Erro ao criar pasta cultures: {}", e))?;
+        for (name, content) in &payload.cultures_raw {
+            fs::write(cultures_dir.join(name), content).map_err(|e| format!("Erro ao gravar '{}': {}", name, e))?;
+        }
+    }
+    // Payload with no cultures (pre-fix project, nothing imported) leaves
+    // whatever is already on disk at `cultures_dir` untouched.
 
     for tbl in &payload.tables {
+        // Fix (v0.14 lossless .pbip export): patch the original TMDL text
+        // in place when we have it, instead of regenerating from scratch
+        // (see `tmdl_patch` module docs for why and what this fixes).
+        // Item 2: when the payload has no `rawTmdl` (project imported
+        // before this fix), fall back to the file ALREADY on disk at the
+        // export target, if any — so the FIRST export after upgrading
+        // still preserves sourceColumn/lineageTag/etc., not just the
+        // second one (which would then have `rawTmdl` from re-opening).
+        let tfile = tables_dir.join(format!("{}.tmdl", sanitize_fs_name(&tbl.name)));
+        let raw_candidate = tbl
+            .raw_tmdl
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| fs::read_to_string(&tfile).ok());
+        if let Some(raw) = raw_candidate {
+            let table_measures: Vec<ExportMeasurePayload> = payload
+                .measures
+                .iter()
+                .filter(|m| m.table_name.eq_ignore_ascii_case(&tbl.name))
+                .cloned()
+                .collect();
+            if let Some(text) = crate::pbi::tmdl_patch::render_table_patched(tbl, &table_measures, &raw) {
+                fs::write(&tfile, text).map_err(|e| format!("Erro ao gravar '{}': {}", tfile.display(), e))?;
+                continue;
+            }
+        }
+
         let mut tmdl = String::new();
         tmdl.push_str(&format!("table {}\n", quote_tmdl_ident(&tbl.name)));
         if tbl.is_hidden.unwrap_or(false) {
@@ -490,6 +611,16 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
         fs::write(&tfile, tmdl).map_err(|e| format!("Erro ao gravar '{}': {}", tfile.display(), e))?;
     }
 
+    // Fix (v0.14 lossless .pbip export, item 1): Power BI's own hidden
+    // auto-date tables (`DateTableTemplate_*`/`LocalDateTable_*`) never
+    // appear in `payload.tables` (VetroBI's model doesn't show them), so
+    // without this they'd simply vanish from the exported project —
+    // written back verbatim here (see `PbiProjectSummary::hidden_tables_raw`).
+    for (file_name, content) in &payload.hidden_tables_raw {
+        let hfile = tables_dir.join(file_name);
+        fs::write(&hfile, content).map_err(|e| format!("Erro ao gravar '{}': {}", hfile.display(), e))?;
+    }
+
     // v0.12 Frente A2 (RLS): `definition/roles/<Nome>.tmdl` (standard TMDL,
     // round-trips with `pbi::tmdl::parse_role_tmdl`).
     if !payload.roles.is_empty() {
@@ -535,7 +666,25 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
 
     // Relationships
     if !payload.relationships.is_empty() {
-        let mut rel_tmdl = String::new();
+        // Fix (v0.14 lossless .pbip export): patch relationships.tmdl in
+        // place so editing ONE relationship doesn't rewrite every
+        // relationship's lineageTag. Item 2: fall back to the file
+        // already on disk when the payload carries no raw text (project
+        // imported before this fix, exporting on top of an existing
+        // .pbip folder).
+        let rels_file = def_dir.join("relationships.tmdl");
+        let rels_raw = payload
+            .relationships_tmdl_raw
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| fs::read_to_string(&rels_file).ok());
+        let patched = rels_raw
+            .as_deref()
+            .and_then(|raw| crate::pbi::tmdl_patch::render_relationships_patched(&payload.relationships, raw));
+        let rel_tmdl = if let Some(text) = patched {
+            text
+        } else {
+            let mut rel_tmdl = String::new();
         for (idx, rel) in payload.relationships.iter().enumerate() {
             rel_tmdl.push_str(&format!("relationship rel_{}\n", idx + 1));
             rel_tmdl.push_str(&format!(
@@ -579,6 +728,8 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
             }
             rel_tmdl.push('\n');
         }
+            rel_tmdl
+        };
         fs::write(def_dir.join("relationships.tmdl"), rel_tmdl)
             .map_err(|e| format!("Erro ao gravar relationships.tmdl: {}", e))?;
     }
@@ -653,7 +804,7 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
         let vdir_root = pdir.join("visuals");
         fs::create_dir_all(&vdir_root).map_err(|e| format!("Erro ao criar visuals dir: {}", e))?;
 
-        let mut page_json = serde_json::Map::new();
+        let mut page_json = json_object_at(page.raw_json.as_ref(), &[]);
         page_json.insert("name".into(), json!(pid));
         page_json.insert("displayName".into(), json!(page.name));
         page_json.insert("width".into(), json!(page.width));
@@ -767,7 +918,7 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
                 query_state.insert(role.to_string(), json!({ "projections": projs }));
             }
 
-            let mut visual_inner = serde_json::Map::new();
+            let mut visual_inner = json_object_at(vis.raw_json.as_ref(), &["visual"]);
             visual_inner.insert("visualType".into(), json!(pbi_vtype));
             if !query_state.is_empty() {
                 let mut query_obj = serde_json::Map::new();
@@ -778,7 +929,7 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
                 visual_inner.insert("query".into(), serde_json::Value::Object(query_obj));
             }
 
-            let mut objects_map = serde_json::Map::new();
+            let mut objects_map = json_object_at(vis.raw_json.as_ref(), &["visual", "objects"]);
             if let Some(cc) = vis.card_columns.filter(|&c| c > 0) {
                 objects_map.insert(
                     "layout".into(),
@@ -833,7 +984,7 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
                 visual_inner.insert("objects".into(), serde_json::Value::Object(objects_map));
             }
 
-            let mut container_objects = serde_json::Map::new();
+            let mut container_objects = json_object_at(vis.raw_json.as_ref(), &["visual", "visualContainerObjects"]);
             if !vis.title.trim().is_empty() {
                 let escaped_title = vis.title.replace('\'', "''");
                 container_objects.insert(
@@ -892,7 +1043,7 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
                 visual_inner.insert("visualContainerObjects".into(), serde_json::Value::Object(container_objects));
             }
 
-            let mut vjson_map = serde_json::Map::new();
+            let mut vjson_map = json_object_at(vis.raw_json.as_ref(), &[]);
             vjson_map.insert("name".into(), json!(vid));
             vjson_map.insert("position".into(), json!({ "x": vis.x, "y": vis.y, "width": vis.w, "height": vis.h }));
             vjson_map.insert("visual".into(), serde_json::Value::Object(visual_inner));
@@ -948,7 +1099,7 @@ fn build_pbir_filter_config(filters: &[ExportFilterPayload]) -> serde_json::Valu
     json!({ "filters": filter_items })
 }
 
-fn quote_tmdl_ident(name: &str) -> String {
+pub(crate) fn quote_tmdl_ident(name: &str) -> String {
     if name.chars().all(|c| c.is_alphanumeric() || c == '_') && !name.is_empty() {
         name.to_string()
     } else {
@@ -971,7 +1122,7 @@ fn sanitize_fs_name(raw: &str) -> String {
     if t.is_empty() { "VetroProject".to_string() } else { t.to_string() }
 }
 
-fn map_bi_type_to_tmdl(dt: &str) -> &'static str {
+pub(crate) fn map_bi_type_to_tmdl(dt: &str) -> &'static str {
     match dt.to_lowercase().as_str() {
         "number" => "double",
         "currency" => "decimal",
@@ -1463,6 +1614,370 @@ mod tests {
     use crate::pbi::pbip::open_pbip_project;
     use tempfile::tempdir;
 
+    /// Review item 1: round-trip of the WHOLE real Rhino `.pbip` project
+    /// (read-only copy of `/home/luis/Documents/Power BI/Rhino/Rhino Bip.pbip`
+    /// at `VETROBI_RHINO_ORIGINAL`/`Rhino Bip.pbip`). `#[ignore]` because it
+    /// needs that machine-local path; run with:
+    ///   VETROBI_RHINO_ORIGINAL=/home/luis/.hermes/cache/scratch/rhino_original \
+    ///     cargo test --lib rhino_original_roundtrip -- --ignored --nocapture
+    ///
+    /// The export payload here mirrors EXACTLY what the frontend builds —
+    /// see `src/lib/pbipExportPayload.ts::buildExportTables` (lines 17-37:
+    /// table name/isHidden/mScript/columns/calculationGroup/lineageTag/
+    /// rawTmdl, `mScript` falling back to `sourceConfig.mScript`, which
+    /// `PowerBiImportModal.tsx` always sets to the partition's own raw M
+    /// text — so mirrored here as `partitions.first().expression`) and
+    /// `src/components/layout/Ribbon.tsx::handleExportPbip` (relationships
+    /// map ~lines 356-365, measures map ~lines 372-380, and the top-level
+    /// `modelTmdlRaw`/`relationshipsTmdlRaw` ~lines 464-467). Pages/visuals
+    /// are intentionally left empty: this test's target (per the review) is
+    /// "diferença zero" on the SemanticModel files only — the Report/PBIR
+    /// round-trip has its own test below (item 3).
+    #[test]
+    #[ignore]
+    fn rhino_original_roundtrip() {
+        let root = std::env::var("VETROBI_RHINO_ORIGINAL")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| panic!(
+                "defina VETROBI_RHINO_ORIGINAL apontando para a pasta com 'Rhino Bip.pbip' \
+                 (cópia só-leitura de /home/luis/Documents/Power BI/Rhino/Rhino Bip.pbip)"
+            ));
+        let pbip_file = root.join("Rhino Bip.pbip");
+        assert!(pbip_file.is_file(), "arquivo .pbip não encontrado em {}", pbip_file.display());
+
+        let summary = open_pbip_project(&pbip_file, None).expect("open_pbip_project (Rhino real)");
+        assert!(summary.tables.len() >= 5, "projeto Rhino deve ter pelo menos as 5 tabelas conhecidas");
+        let medidas = summary.tables.iter().find(|t| t.name == "Medidas").expect("tabela Medidas");
+        let formatstring_count = medidas.measures.iter().filter(|m| m.format_string.is_some()).count();
+        assert!(formatstring_count >= 30, "Medidas.tmdl deveria ter várias dezenas de formatString (achou {formatstring_count})");
+
+        // Mirrors src/lib/pbipExportPayload.ts::buildExportTables (lines 17-37).
+        let tables: Vec<ExportTablePayload> = summary
+            .tables
+            .iter()
+            .map(|t| ExportTablePayload {
+                name: t.name.clone(),
+                is_hidden: Some(t.is_hidden),
+                // PowerBiImportModal.tsx always sets sourceConfig.mScript to
+                // the partition's own raw text (Excel/calendar/calculated
+                // branches all do `mScript: mPartition.expression`), and
+                // Ribbon.tsx's `mByTable` is empty with no ETL edits.
+                m_script: t.partitions.first().map(|p| p.expression.clone()),
+                columns: t
+                    .columns
+                    .iter()
+                    .map(|c| ExportColumnPayload {
+                        name: c.name.clone(),
+                        data_type: c.data_type.clone(),
+                        format_string: c.format_string.clone(),
+                        sort_by_column: c.sort_by_column.clone(),
+                        is_hidden: Some(c.is_hidden),
+                        is_calculated: Some(c.is_calculated),
+                        expression: c.expression.clone(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                // Ribbon.tsx's ExportPbipPayload['tables'] has no
+                // isCalculated/calculatedExpression field at all today —
+                // mirrored faithfully as None/None here too.
+                is_calculated: None,
+                calculated_expression: None,
+                calculation_group: t.calculation_group.as_ref().map(|cg| ExportCalcGroupPayload {
+                    precedence: cg.precedence,
+                    items: cg
+                        .items
+                        .iter()
+                        .map(|it| ExportCalcItemPayload {
+                            name: it.name.clone(),
+                            expression: it.expression.clone(),
+                            ordinal: it.ordinal,
+                            format_string_expression: it.format_string_expression.clone(),
+                        })
+                        .collect(),
+                }),
+                lineage_tag: t.lineage_tag.clone(),
+                raw_tmdl: t.raw_tmdl.clone(),
+            })
+            .collect();
+
+        let relationships: Vec<ExportRelationshipPayload> = summary
+            .relationships
+            .iter()
+            .map(|r| ExportRelationshipPayload {
+                from_table: r.from_table.clone(),
+                from_column: r.from_column.clone(),
+                to_table: r.to_table.clone(),
+                to_column: r.to_column.clone(),
+                cross_filter_direction: r.cross_filter_direction.clone(),
+                is_active: r.is_active,
+                cardinality: Some(r.cardinality.clone()),
+                lineage_tag: r.lineage_tag.clone(),
+            })
+            .collect();
+
+        let measures: Vec<ExportMeasurePayload> = summary
+            .tables
+            .iter()
+            .flat_map(|t| t.measures.iter())
+            .map(|m| ExportMeasurePayload {
+                name: m.name.clone(),
+                table_name: m.table_name.clone(),
+                formula: m.expression.clone(),
+                format_string: m.format_string.clone(),
+                display_folder: m.display_folder.clone(),
+                description: m.description.clone(),
+                lineage_tag: m.lineage_tag.clone(),
+            })
+            .collect();
+
+        let roles: Vec<ExportRolePayload> = summary
+            .roles
+            .iter()
+            .map(|r| ExportRolePayload {
+                name: r.name.clone(),
+                model_permission: r.model_permission.clone(),
+                table_permissions: r
+                    .table_permissions
+                    .iter()
+                    .map(|p| ExportRoleTablePermissionPayload {
+                        table: p.table.clone(),
+                        filter_expression: p.filter_expression.clone(),
+                    })
+                    .collect(),
+            })
+            .collect();
+
+        let functions: Vec<ExportFunctionPayload> = summary
+            .functions
+            .iter()
+            .map(|f| ExportFunctionPayload { name: f.name.clone(), params: f.params.clone(), body: f.body.clone() })
+            .collect();
+
+        let export_payload = ExportPbipPayload {
+            project_name: "Rhino Bip".into(),
+            tables,
+            relationships,
+            measures,
+            pages: vec![], // Report round-trip: item 3's own test (below).
+            roles,
+            functions,
+            model_tmdl_raw: summary.model_tmdl_raw.clone(),
+            relationships_tmdl_raw: summary.relationships_tmdl_raw.clone(),
+            database_tmdl_raw: summary.database_tmdl_raw.clone(),
+            expressions_tmdl_raw: summary.expressions_tmdl_raw.clone(),
+            cultures_raw: summary.cultures_raw.clone(),
+            hidden_tables_raw: summary.hidden_tables_raw.clone(),
+            ..Default::default()
+        };
+
+        let out_dir = std::env::temp_dir().join(format!("vetrobi_rhino_roundtrip_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out_dir);
+        save_pbip_project(&out_dir, &export_payload).expect("save pbip (Rhino real)");
+
+        let orig_sem = root.join("Rhino Bip.SemanticModel").join("definition");
+        let out_sem = out_dir.join("Rhino Bip.SemanticModel").join("definition");
+
+        let mut diffs: Vec<String> = Vec::new();
+        let mut compare_file = |rel: &str| {
+            let a = orig_sem.join(rel);
+            let b = out_sem.join(rel);
+            match (fs::read(&a), fs::read(&b)) {
+                (Ok(x), Ok(y)) if x == y => {}
+                (Ok(_), Ok(_)) => diffs.push(format!("{rel}: conteúdo difere")),
+                (Ok(_), Err(e)) => diffs.push(format!("{rel}: faltando no export ({e})")),
+                (Err(_), Ok(_)) => diffs.push(format!("{rel}: não existe no original (ok se novo)")),
+                (Err(e1), Err(e2)) => diffs.push(format!("{rel}: ausente nos dois ({e1} / {e2})")),
+            }
+        };
+
+        compare_file("model.tmdl");
+        compare_file("relationships.tmdl");
+        compare_file("database.tmdl");
+        compare_file("expressions.tmdl");
+        compare_file("cultures/en-US.tmdl");
+        for t in &summary.tables {
+            compare_file(&format!("tables/{}.tmdl", sanitize_fs_name(&t.name)));
+        }
+        for (file_name, _) in &summary.hidden_tables_raw {
+            compare_file(&format!("tables/{file_name}"));
+        }
+
+        if !diffs.is_empty() {
+            panic!("diferenças no round-trip do Rhino real:\n{}", diffs.join("\n"));
+        }
+
+        let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    /// Bug REAL (v0.14 lossless .pbip export): regression test against a
+    /// SANITIZED copy of a real Power BI Desktop export (`fLançamentos`
+    /// from the Rhino sample project; personal path replaced with
+    /// `C:\Dados\...`, no real data). Importing it unchanged and exporting
+    /// again must not drop `sourceColumn`, `lineageTag`, `summarizeBy`, the
+    /// exact `decimal` type, the `PBI_FormatHint` currency annotation, or
+    /// rewrite the M partition's file path.
+    #[test]
+    fn test_real_fixture_noop_roundtrip_preserves_everything() {
+        let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pbip_roundtrip/fLancamentos_sanitized.tmdl");
+        let raw = fs::read_to_string(&fixture_path).expect("read sanitized fixture");
+        assert!(raw.contains("\r\n"), "fixture must keep its original CRLF line endings");
+
+        let imported = crate::pbi::tmdl::parse_table_tmdl(&raw).expect("parse sanitized fixture");
+
+        // Mirrors exactly what the frontend sends back for an UNCHANGED
+        // table: same name/columns/types, `raw_tmdl` carried through from
+        // import (see `PbiTableMeta::raw_tmdl`).
+        let payload = ExportTablePayload {
+            name: imported.name.clone(),
+            is_hidden: Some(imported.is_hidden),
+            m_script: None, // unedited query: writer must use the ORIGINAL partition, not regenerate one.
+            columns: imported
+                .columns
+                .iter()
+                .map(|c| ExportColumnPayload {
+                    name: c.name.clone(),
+                    data_type: c.data_type.clone(),
+                    format_string: c.format_string.clone(),
+                    sort_by_column: c.sort_by_column.clone(),
+                    is_hidden: Some(c.is_hidden),
+                    is_calculated: Some(c.is_calculated),
+                    expression: c.expression.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            is_calculated: Some(imported.is_calculated),
+            calculated_expression: None,
+            calculation_group: None,
+            lineage_tag: imported.lineage_tag.clone(),
+            raw_tmdl: imported.raw_tmdl.clone(),
+        };
+
+        let dir = tempdir().unwrap();
+        let export_payload = ExportPbipPayload {
+            project_name: "RoundtripFixture".into(),
+            tables: vec![payload],
+            ..Default::default()
+        };
+        save_pbip_project(dir.path(), &export_payload).expect("save pbip");
+        let out_path = dir
+            .path()
+            .join("RoundtripFixture.SemanticModel")
+            .join("definition")
+            .join("tables")
+            .join("fLançamentos.tmdl");
+        let out = fs::read_to_string(&out_path).expect("read exported tmdl");
+
+        assert_eq!(out, raw, "no-op export of the real fixture must be byte-identical");
+        assert!(out.contains(r"C:\Dados\Fluxo de Caixa Tab. Fato - Rhino.xlsx"), "M path must survive untouched");
+        assert!(out.contains("sourceColumn: Valor"));
+        assert!(out.contains("summarizeBy: sum"));
+        assert!(out.contains("dataType: decimal"), "exact decimal type must not degrade to double");
+        assert!(out.contains(r#"annotation PBI_FormatHint = {"currencyCulture":"pt-BR"}"#));
+        assert!(out.contains("lineageTag: 2169bdbc-1f40-4fab-9e88-455e582ddb87"));
+    }
+
+    /// Review item 2: a project imported BEFORE this fix has no
+    /// `rawTmdl` in its payload at all (the field didn't exist yet).
+    /// Exporting ON TOP OF an existing `.pbip` folder (the normal re-export
+    /// flow: same target folder as before) must still preserve
+    /// sourceColumn/lineageTag/summarizeBy/exact types by falling back to
+    /// whatever `.tmdl` is ALREADY ON DISK at the target — not just
+    /// regenerate from scratch, which is what the bug did even on a
+    /// "second" export before this on-disk fallback existed.
+    #[test]
+    fn test_export_without_raw_tmdl_falls_back_to_file_already_on_disk() {
+        let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pbip_roundtrip/fLancamentos_sanitized.tmdl");
+        let raw = fs::read_to_string(&fixture_path).expect("read sanitized fixture");
+
+        let dir = tempdir().unwrap();
+        let sem_dir = dir.path().join("Rhino Bip.SemanticModel");
+        let tables_dir = sem_dir.join("definition").join("tables");
+        fs::create_dir_all(&tables_dir).unwrap();
+        // Simulates the ORIGINAL (or a previously-good) export already
+        // sitting at the export target, as the real Rhino project would be.
+        fs::write(tables_dir.join("fLançamentos.tmdl"), &raw).unwrap();
+
+        let imported = crate::pbi::tmdl::parse_table_tmdl(&raw).expect("parse sanitized fixture");
+        // Pre-fix payload: SAME shape as a project imported before this
+        // version — no `rawTmdl`/`lineageTag` field populated at all.
+        let payload = ExportTablePayload {
+            name: imported.name.clone(),
+            is_hidden: Some(imported.is_hidden),
+            m_script: None,
+            columns: imported
+                .columns
+                .iter()
+                .map(|c| ExportColumnPayload {
+                    name: c.name.clone(),
+                    data_type: c.data_type.clone(),
+                    format_string: c.format_string.clone(),
+                    sort_by_column: c.sort_by_column.clone(),
+                    is_hidden: Some(c.is_hidden),
+                    is_calculated: Some(c.is_calculated),
+                    expression: c.expression.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            is_calculated: Some(imported.is_calculated),
+            calculated_expression: None,
+            calculation_group: None,
+            lineage_tag: None, // <- pre-fix project: field never populated
+            raw_tmdl: None,    // <- pre-fix project: field never populated
+        };
+        let export_payload = ExportPbipPayload {
+            project_name: "Rhino Bip".into(),
+            tables: vec![payload],
+            ..Default::default()
+        };
+
+        save_pbip_project(dir.path(), &export_payload).expect("save pbip on top of existing folder");
+        let out = fs::read_to_string(tables_dir.join("fLançamentos.tmdl")).expect("read exported tmdl");
+
+        assert_eq!(out, raw, "export over an existing folder, with no payload.rawTmdl, must still match the on-disk original byte-for-byte");
+        assert!(out.contains("sourceColumn: Valor"), "on-disk fallback must have been used, not a from-scratch regeneration");
+        assert!(out.contains("summarizeBy: sum"));
+        assert!(out.contains("dataType: decimal"));
+        assert!(out.contains("lineageTag: 2169bdbc-1f40-4fab-9e88-455e582ddb87"));
+    }
+
+    /// Review item 2 (model.tmdl/relationships.tmdl side): same on-disk
+    /// fallback when the TOP-LEVEL payload carries no `modelTmdlRaw`/
+    /// `relationshipsTmdlRaw` either.
+    #[test]
+    fn test_export_without_model_or_relationships_raw_falls_back_to_disk() {
+        let dir = tempdir().unwrap();
+        let def_dir = dir.path().join("Proj.SemanticModel").join("definition");
+        fs::create_dir_all(&def_dir).unwrap();
+        let original_model = "model Model\r\n\tculture: pt-BR\r\n\tannotation CustomThing = 1\r\n";
+        let original_rels = "relationship rel_abc\r\n\tfromColumn: fTab.ColA\r\n\ttoColumn: dTab.ColB\r\n\tlineageTag: keep-me\r\n\r\n";
+        fs::write(def_dir.join("model.tmdl"), original_model).unwrap();
+        fs::write(def_dir.join("relationships.tmdl"), original_rels).unwrap();
+
+        let export_payload = ExportPbipPayload {
+            project_name: "Proj".into(),
+            relationships: vec![ExportRelationshipPayload {
+                from_table: "fTab".into(),
+                from_column: "ColA".into(),
+                to_table: "dTab".into(),
+                to_column: "ColB".into(),
+                cross_filter_direction: "single".into(),
+                is_active: true,
+                cardinality: Some("N:1".into()),
+                lineage_tag: None, // pre-fix payload: no lineageTag field either
+            }],
+            // model_tmdl_raw / relationships_tmdl_raw intentionally absent.
+            ..Default::default()
+        };
+        save_pbip_project(dir.path(), &export_payload).expect("save pbip");
+
+        let model_out = fs::read_to_string(def_dir.join("model.tmdl")).unwrap();
+        let rels_out = fs::read_to_string(def_dir.join("relationships.tmdl")).unwrap();
+        assert_eq!(model_out, original_model, "model.tmdl must fall back to the on-disk original");
+        assert!(rels_out.contains("lineageTag: keep-me"), "relationships.tmdl must keep the on-disk lineageTag");
+    }
+
     #[test]
     fn test_pbip_round_trip_calculated_table_partition() {
         // v0.11 Frente C: a calculated table (TMDL `partition ... = calculated`)
@@ -1481,6 +1996,8 @@ mod tests {
                 }],
                 is_calculated: Some(true),
                 calculated_expression: Some("CALENDAR(DATE(2024,1,1), DATE(2024,12,31))".into()),
+                lineage_tag: None,
+                raw_tmdl: None,
             }],
             relationships: vec![],
             measures: vec![],
@@ -1517,24 +2034,19 @@ mod tests {
                     ExportColumnPayload {
                         name: "Categoria".into(),
                         data_type: "text".into(),
-                        format_string: None,
-                        sort_by_column: None,
-                        is_hidden: None,
-                        is_calculated: None,
-                        expression: None,
+                        ..Default::default()
                     },
                     ExportColumnPayload {
                         name: "Valor".into(),
                         data_type: "currency".into(),
                         format_string: Some("\"R$\" #,0.00".into()),
-                        sort_by_column: None,
-                        is_hidden: None,
-                        is_calculated: None,
-                        expression: None,
+                        ..Default::default()
                     },
                 ],
                 is_calculated: None,
                 calculated_expression: None,
+                lineage_tag: None,
+                raw_tmdl: None,
             }],
             relationships: vec![],
             measures: vec![ExportMeasurePayload {
@@ -1544,6 +2056,7 @@ mod tests {
                 format_string: Some("\"R$\" #,0.00".into()),
                 display_folder: Some("KPIs".into()),
                 description: None,
+                lineage_tag: None,
             }],
             pages: vec![ExportPagePayload {
                 id: "pg_1".into(),
@@ -1555,6 +2068,7 @@ mod tests {
                     column: "Categoria".into(),
                     values: vec!["Eletronicos".into()],
                 }],
+                raw_json: None,
                 visuals: vec![
                     ExportVisualPayload {
                         id: "vis_1".into(),
@@ -1653,6 +2167,8 @@ mod tests {
                 ],
                 is_calculated: None,
                 calculated_expression: None,
+                lineage_tag: None,
+                raw_tmdl: None,
             }],
             relationships: vec![],
             measures: vec![],
@@ -1662,6 +2178,7 @@ mod tests {
                 width: 1280.0,
                 height: 720.0,
                 filters: vec![],
+                raw_json: None,
                 visuals: vec![
                     ExportVisualPayload {
                         id: "vis_table".into(),
@@ -1826,6 +2343,7 @@ mod tests {
             format_string: None,
             display_folder: None,
             description: None,
+            lineage_tag: None,
         }];
         let mut vis: ExportVisualPayload = serde_json::from_value(serde_json::json!({
             "id": "v", "visualType": "column", "title": "t", "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0,
@@ -1868,24 +2386,18 @@ mod tests {
                     ExportColumnPayload {
                         name: "Regiao".into(),
                         data_type: "text".into(),
-                        format_string: None,
-                        sort_by_column: None,
-                        is_hidden: None,
-                        is_calculated: None,
-                        expression: None,
+                        ..Default::default()
                     },
                     ExportColumnPayload {
                         name: "Valor".into(),
                         data_type: "number".into(),
-                        format_string: None,
-                        sort_by_column: None,
-                        is_hidden: None,
-                        is_calculated: None,
-                        expression: None,
+                        ..Default::default()
                     },
                 ],
                 is_calculated: None,
                 calculated_expression: None,
+                lineage_tag: None,
+                raw_tmdl: None,
             }],
             relationships: vec![],
             measures: vec![ExportMeasurePayload {
@@ -1895,6 +2407,7 @@ mod tests {
                 format_string: None,
                 display_folder: None,
                 description: None,
+                lineage_tag: None,
             }],
             pages: vec![ExportPagePayload {
                 id: "pg_1".into(),
@@ -1902,6 +2415,7 @@ mod tests {
                 width: 1280.0,
                 height: 720.0,
                 filters: vec![],
+                raw_json: None,
                 visuals: vec![
                     // Gráfico drillável: Categoria -> Produto -> SubProduto (3 níveis).
                     ExportVisualPayload {
@@ -2021,14 +2535,12 @@ mod tests {
                 columns: vec![ExportColumnPayload {
                     name: "Name".into(),
                     data_type: "text".into(),
-                    format_string: None,
-                    sort_by_column: None,
-                    is_hidden: None,
-                    is_calculated: None,
-                    expression: None,
+                    ..Default::default()
                 }],
                 is_calculated: None,
                 calculated_expression: None,
+                lineage_tag: None,
+                raw_tmdl: None,
             }],
             relationships: vec![],
             measures: vec![],
@@ -2088,12 +2600,14 @@ mod tests {
                     is_hidden: Some(false),
                     m_script: Some(merge_m.into()),
                     columns: vec![
-                        ExportColumnPayload { name: "ID_Cliente".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
-                        ExportColumnPayload { name: "Valor".into(), data_type: "currency".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
-                        ExportColumnPayload { name: "Clientes.Nome".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
+                        ExportColumnPayload { name: "ID_Cliente".into(), data_type: "text".into(), ..Default::default() },
+                        ExportColumnPayload { name: "Valor".into(), data_type: "currency".into(), ..Default::default() },
+                        ExportColumnPayload { name: "Clientes.Nome".into(), data_type: "text".into(), ..Default::default() },
                     ],
                     is_calculated: None,
                     calculated_expression: None,
+                    lineage_tag: None,
+                    raw_tmdl: None,
                 },
                 ExportTablePayload {
                     calculation_group: None,
@@ -2101,11 +2615,13 @@ mod tests {
                     is_hidden: Some(false),
                     m_script: None,
                     columns: vec![
-                        ExportColumnPayload { name: "ID_Cliente".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
-                        ExportColumnPayload { name: "Nome".into(), data_type: "text".into(), format_string: None, sort_by_column: None, is_hidden: None, is_calculated: None, expression: None },
+                        ExportColumnPayload { name: "ID_Cliente".into(), data_type: "text".into(), ..Default::default() },
+                        ExportColumnPayload { name: "Nome".into(), data_type: "text".into(), ..Default::default() },
                     ],
                     is_calculated: None,
                     calculated_expression: None,
+                    lineage_tag: None,
+                    raw_tmdl: None,
                 },
             ],
             // Relacionamento novo: d_Cliente é o lado "1" (valores únicos
@@ -2120,6 +2636,7 @@ mod tests {
                 cross_filter_direction: "single".into(),
                 is_active: true,
                 cardinality: Some("1:N".into()),
+                lineage_tag: None,
             }],
             measures: vec![ExportMeasurePayload {
                 name: "Total Vendas".into(),
@@ -2128,6 +2645,7 @@ mod tests {
                 format_string: None,
                 display_folder: None,
                 description: None,
+                lineage_tag: None,
             }],
             pages: vec![ExportPagePayload {
                 id: "pg_1".into(),
@@ -2135,6 +2653,7 @@ mod tests {
                 width: 1280.0,
                 height: 720.0,
                 filters: vec![],
+                raw_json: None,
                 visuals: vec![ExportVisualPayload {
                     id: "vis_1".into(),
                     visual_type: "card".into(),
@@ -2206,6 +2725,8 @@ mod tests {
                 ],
                 is_calculated: None,
                 calculated_expression: None,
+                lineage_tag: None,
+                raw_tmdl: None,
             }],
             measures: vec![ExportMeasurePayload {
                 name: "Total Vendas".into(),
@@ -2214,6 +2735,7 @@ mod tests {
                 format_string: None,
                 display_folder: None,
                 description: None,
+                lineage_tag: None,
             }],
             pages: vec![ExportPagePayload {
                 id: "page1".into(),
@@ -2221,6 +2743,7 @@ mod tests {
                 width: 1280.0,
                 height: 720.0,
                 filters: vec![],
+                raw_json: None,
                 visuals: vec![ExportVisualPayload {
                     id: "mx1".into(),
                     visual_type: "matrix".into(),
@@ -2277,5 +2800,91 @@ mod tests {
         // Grand total left on is not written, so it reads back as unset (= on).
         assert_eq!(v.matrix_row_totals, None);
         assert_eq!(v.matrix_column_totals, Some(false));
+    }
+
+    /// Review item 3: measure the PBIR (Report) side with a REAL page/visual
+    /// from the Rhino project. `page.json` has a `displayArea.verticalAlignment`
+    /// object VetroBI's `Page` type never models; `visual.json` (a card) has
+    /// `objects.referenceLabelLayout`, which VetroBI's `Visual` type also
+    /// never models. Both must survive an unchanged export because
+    /// `save_pbip_project` merges onto `json_object_at(raw_json, ...)`
+    /// instead of starting from an empty map (see `ExportPagePayload::raw_json`/
+    /// `ExportVisualPayload::raw_json` and the `json_object_at` call sites).
+    #[test]
+    fn test_pbir_roundtrip_preserves_properties_vetrobi_does_not_model() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pbir_roundtrip");
+        let page_raw: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(fixtures.join("page_with_display_area.json")).unwrap(),
+        )
+        .unwrap();
+        let visual_raw: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(fixtures.join("visual_card_with_reference_label.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(page_raw["objects"]["displayArea"][0]["properties"]["verticalAlignment"].is_object());
+        assert!(visual_raw["visual"]["objects"]["referenceLabelLayout"].is_array());
+
+        let dir = tempdir().unwrap();
+        let payload = ExportPbipPayload {
+            project_name: "Proj PBIR".into(),
+            pages: vec![ExportPagePayload {
+                id: "4ab2561a78a4c796bbbf".into(),
+                name: "DRE".into(),
+                width: 1920.0,
+                height: 3500.0,
+                filters: vec![],
+                raw_json: Some(page_raw.clone()),
+                visuals: vec![ExportVisualPayload {
+                    id: "0b73e0a4f5f2247b6f4e".into(),
+                    visual_type: "card".into(),
+                    title: String::new(),
+                    table_id: "Medidas".into(),
+                    y_axis_fields: vec!["Imposto Simples".into(), "Comissão".into()],
+                    raw_json: Some(visual_raw.clone()),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        };
+
+        save_pbip_project(dir.path(), &payload).expect("save pbip");
+        let page_out = fs::read_to_string(
+            dir.path()
+                .join("Proj PBIR.Report")
+                .join("definition")
+                .join("pages")
+                .join("4ab2561a78a4c796bbbf")
+                .join("page.json"),
+        )
+        .expect("page.json deve existir");
+        let visual_out = fs::read_to_string(
+            dir.path()
+                .join("Proj PBIR.Report")
+                .join("definition")
+                .join("pages")
+                .join("4ab2561a78a4c796bbbf")
+                .join("visuals")
+                .join("0b73e0a4f5f2247b6f4e")
+                .join("visual.json"),
+        )
+        .expect("visual.json deve existir");
+
+        let page_out_json: serde_json::Value = serde_json::from_str(&page_out).unwrap();
+        let visual_out_json: serde_json::Value = serde_json::from_str(&visual_out).unwrap();
+
+        assert!(
+            page_out_json["objects"]["displayArea"][0]["properties"]["verticalAlignment"]["expr"]["Literal"]
+                ["Value"]
+                == "'Middle'",
+            "page.json perdeu displayArea.verticalAlignment (propriedade que o VetroBI não modela):\n{page_out}"
+        );
+        assert!(
+            visual_out_json["visual"]["objects"]["referenceLabelLayout"][0]["properties"]["position"]["expr"]
+                ["Literal"]["Value"]
+                == "'below'",
+            "visual.json perdeu objects.referenceLabelLayout (propriedade que o VetroBI não modela):\n{visual_out}"
+        );
+        // Também confirma que os campos que o VetroBI SABE editar continuam corretos.
+        assert_eq!(visual_out_json["visual"]["visualType"], "cardVisual");
     }
 }
