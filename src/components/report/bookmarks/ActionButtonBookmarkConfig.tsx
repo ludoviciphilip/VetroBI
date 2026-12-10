@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: 0BSD
  *
  * Seção "Ação do botão" do painel de formato do actionButton: escolhe o
  * actionType (Voltar / Navegação de página / Indicador) e, quando é um

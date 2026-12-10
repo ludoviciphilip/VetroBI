@@ -15,8 +15,8 @@ describe('Version & License Integrity', () => {
     expect(new Date(APP_BUILD_DATE).toString()).not.toBe('Invalid Date');
   });
 
-  it('LICENSE_NAME is configured as The Mutualist License v1.3', () => {
-    expect(LICENSE_NAME).toBe('The Mutualist License v1.3');
+  it('LICENSE_NAME is configured as Zero-Clause BSD (0BSD)', () => {
+    expect(LICENSE_NAME).toBe('Zero-Clause BSD (0BSD)');
   });
 
   it('maintains only LICENSE.md and removes duplicate LICENSE file', () => {
@@ -28,7 +28,9 @@ describe('Version & License Integrity', () => {
     expect(fs.existsSync(duplicateLicensePath)).toBe(false);
 
     const licenseContent = fs.readFileSync(licenseMdPath, 'utf-8');
-    expect(licenseContent).toContain('The Mutualist License');
+    expect(licenseContent).toContain('Zero-Clause BSD');
+    expect(licenseContent).toContain('Permission to use, copy, modify, and/or distribute this software for any\npurpose with or without fee is hereby granted.');
+    expect(pkg.license).toBe('0BSD');
   });
 
   it('README.md references LICENSE.md and does not mention open-source guarantees', () => {

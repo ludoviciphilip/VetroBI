@@ -14,7 +14,7 @@
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
 [![Rust](https://img.shields.io/badge/Rust-Engine_DAX-000000?style=flat-square&logo=rust&logoColor=white)](./src-tauri)
 [![DuckDB](https://img.shields.io/badge/DuckDB-Embarcado-FFF000?style=flat-square&logo=duckdb&logoColor=black)](https://duckdb.org/)
-[![Licença](https://img.shields.io/badge/Licen%C3%A7a-Mutualist_v1.3-10b981?style=flat-square)](./LICENSE.md)
+[![Licença](https://img.shields.io/badge/Licen%C3%A7a-0BSD-10b981?style=flat-square)](./LICENSE.md)
 
 [Funcionalidades](#-principais-funcionalidades) • [Prévia Visual](#-prévia-visual) • [Compatibilidade](./docs/COMPATIBILITY.md) • [Arquitetura](#-arquitetura) • [Como Executar](#-como-executar) • [Contribuindo](./CONTRIBUTING.md) • [Roadmap](./ROADMAP.md)
 
@@ -185,4 +185,5 @@ Veja [`docs/CLI.md`](docs/CLI.md) para todos os subcomandos, flags e códigos de
 
 - O VetroBI é um projeto independente, sem afiliação nem endosso da Microsoft. Power BI é marca registrada da Microsoft Corporation.
 - Veja as próximas entregas (`v0.8.0` a `v1.0.0`) em [ROADMAP.md](./ROADMAP.md).
-- Distribuído sob [The Mutualist License v1.3](./LICENSE.md) — originalmente inspirado na UI e engine DAX do [InsightHub](https://github.com/ludoviciphilip/Insight-Hub).
+- **Livre e de código aberto, sob a [licença Zero-Clause BSD (0BSD)](./LICENSE.md):** qualquer pessoa pode usar, estudar, modificar e redistribuir o VetroBI, com ou sem fins comerciais, sem precisar dar crédito. As versões até a v0.13.0 saíram sob a Mutualist License v1.3 e agora também estão disponíveis sob a 0BSD. Os componentes de terceiros incluídos no app mantêm as próprias licenças.
+- Originalmente inspirado na UI e engine DAX do [InsightHub](https://github.com/ludoviciphilip/Insight-Hub).
