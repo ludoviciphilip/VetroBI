@@ -321,6 +321,16 @@ pub struct PbiVisualMeta {
     pub matrix_row_totals: Option<bool>,
     #[serde(default)]
     pub matrix_column_totals: Option<bool>,
+    /// Fix (v0.14 lossless .pbip export, item 3): the ENTIRE original
+    /// `visual.json` object, as imported. Used as the merge base on
+    /// export (`pbip_writer::save_pbip_project`) so a PBIR property
+    /// VetroBI doesn't model (and so never reads into this struct) still
+    /// survives a round-trip untouched — only the specific
+    /// keys/sub-keys VetroBI actually controls get overwritten.
+    /// `None` for legacy `Report/Layout` imports (different JSON shape;
+    /// not mergeable into PBIR) or projects saved before this fix.
+    #[serde(default)]
+    pub raw_json: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -333,6 +343,10 @@ pub struct PbiPageMeta {
     pub visuals: Vec<PbiVisualMeta>,
     #[serde(default)]
     pub filters: Vec<PbiFilterMeta>,
+    /// Fix (v0.14 lossless .pbip export, item 3): original `page.json`
+    /// object. See `PbiVisualMeta::raw_json`.
+    #[serde(default)]
+    pub raw_json: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -372,6 +386,28 @@ pub struct PbiProjectSummary {
     /// only changes that relationship's lines in the exported file.
     #[serde(default)]
     pub relationships_tmdl_raw: Option<String>,
+    /// Fix (v0.14 lossless .pbip export, item 1): raw `definition/database.tmdl`
+    /// and `definition/expressions.tmdl` text — `save_pbip_project` didn't
+    /// write these files AT ALL before this fix, so they simply vanished
+    /// from the exported project (compatibility level, culture-independent
+    /// shared M expressions/functions like `Query1`).
+    #[serde(default)]
+    pub database_tmdl_raw: Option<String>,
+    #[serde(default)]
+    pub expressions_tmdl_raw: Option<String>,
+    /// Fix (v0.14 lossless .pbip export, item 1): raw `definition/cultures/*.tmdl`
+    /// text, one entry per file (`(file_name, content)`), same bug as above.
+    #[serde(default)]
+    pub cultures_raw: Vec<(String, String)>,
+    /// Fix (v0.14 lossless .pbip export, item 1): raw text of
+    /// `definition/tables/DateTableTemplate_*.tmdl`/`LocalDateTable_*.tmdl`
+    /// — Power BI Desktop's own auto-generated hidden date tables.
+    /// VetroBI deliberately never shows these in its model (filtered out
+    /// of `tables` above), but it still has to write them back verbatim
+    /// on export, or the exported `.pbip` loses them entirely.
+    /// `(file_name, content)` pairs.
+    #[serde(default)]
+    pub hidden_tables_raw: Vec<(String, String)>,
 }
 
 /// Decodes UTF-8 or UTF-16LE/BE (with or without BOM, common in .pbix Report/Layout).
@@ -766,6 +802,9 @@ pub fn parse_legacy_report_json(json_str: &str) -> Result<Vec<PbiPageMeta>, Stri
                     matrix_subtotal_label: None,
                     matrix_row_totals: None,
                     matrix_column_totals: None,
+                    // Legacy `Report/Layout` JSON isn't PBIR-shaped, so it
+                    // can't be used as a merge base on export.
+                    raw_json: None,
                 });
             }
         }
@@ -777,6 +816,7 @@ pub fn parse_legacy_report_json(json_str: &str) -> Result<Vec<PbiPageMeta>, Stri
             height,
             visuals,
             filters: Vec::new(),
+            raw_json: None,
         });
     }
 

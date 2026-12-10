@@ -568,6 +568,23 @@ pub fn render_relationships_patched(rels: &[ExportRelationshipPayload], raw: &st
             if let Some(p) = tmdl::parse_relationships_tmdl(&block_text).into_iter().next() {
                 let k = key(&p.from_table, &p.from_column, &p.to_table, &p.to_column);
                 handled.push(k.clone());
+                // Fix (v0.14 lossless .pbip export, item 1): relationships
+                // touching Power BI's own hidden auto-date tables never
+                // appear in `rels` (VetroBI's model excludes those tables
+                // entirely — see `PbiProjectSummary::hidden_tables_raw`),
+                // so without this they'd look "deleted by the user" and
+                // get dropped on every export.
+                let is_hidden_date_rel = p.from_table.starts_with("LocalDateTable_")
+                    || p.from_table.starts_with("DateTableTemplate_")
+                    || p.to_table.starts_with("LocalDateTable_")
+                    || p.to_table.starts_with("DateTableTemplate_");
+                if is_hidden_date_rel {
+                    for l in &lines[i..end] {
+                        out.push_str(l);
+                    }
+                    i = end;
+                    continue;
+                }
                 if let Some(cur) = rels.iter().find(|r| {
                     key(&r.from_table, &r.from_column, &r.to_table, &r.to_column) == k
                 }) {
