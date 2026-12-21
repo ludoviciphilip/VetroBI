@@ -27,7 +27,7 @@ describe('Version & License Integrity', () => {
     expect(fs.existsSync(licenseMdPath)).toBe(true);
     expect(fs.existsSync(duplicateLicensePath)).toBe(false);
 
-    const licenseContent = fs.readFileSync(licenseMdPath, 'utf-8');
+    const licenseContent = fs.readFileSync(licenseMdPath, 'utf-8').replace(/\r\n/g, '\n'); // Windows checkout may use CRLF
         expect(licenseContent).toContain('Permission to use, copy, modify, and/or distribute this software for any\npurpose with or without fee is hereby granted.');
     expect(pkg.license).toBe('0BSD');
   });
