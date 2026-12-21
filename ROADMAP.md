@@ -161,12 +161,13 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
 
 ---
 
-## `v0.14.0` — Escala 2
-- [ ] **Múltiplas janelas** com o estado do motor (modelo DAX e DuckDB) separado por janela, para abrir dois projetos ao mesmo tempo. Plano em `docs/V013.md`.
-- [ ] **Exportar dados da matriz com todos os níveis** (hoje sai como tabela plana).
-- [ ] **Pushdown** também em matriz, múltiplos eixos, partes de data (Ano/Trimestre/Mês) e medidas compostas, sempre com teste diferencial contra o motor DAX.
-- [ ] **Caminho rápido do motor** para modelos estrela com vários relacionamentos (hoje só um).
-- [ ] **Carga em lotes Arrow** com memória limitada (a carga Arrow inteira gastou +38% de pico de RAM) e orçamento de memória para 10M+ linhas no motor DAX (hoje ~1,6 GB).
+## `v0.14.0` — Escala 2 (Concluído)
+- [x] **Múltiplas janelas** (Ctrl+Shift+N) com o estado do motor (modelo DAX, DuckDB e conexões) separado por janela, liberado ao fechar.
+- [x] **Exportar dados da matriz com todos os níveis** (CSV com cabeçalho "Ano › Mês"; Excel com cabeçalhos mesclados e subtotais em negrito). O agrupamento de linhas do Excel (+/−) depende da biblioteca `rust_xlsxwriter`, que ainda não o oferece.
+- [x] **Pushdown** em legenda (2ª dimensão), partes de data (Ano/Trimestre/Mês/Dia), `sortByColumn`, `between` (data e texto), agrupamento por moeda e medidas compostas, com teste diferencial contra o motor DAX. A matriz com drill continua no motor DAX (subtotal recalculado por nó). Detalhes em `docs/PUSHDOWN.md`.
+- [x] **Caminho rápido do motor** para modelos estrela com várias dimensões (3 dimensões, 1M linhas: 16–22 s → ~55 ms), para agregações de coluna; medidas, relacionamentos "Ambas"/inativos e RLS continuam no caminho genérico.
+- [x] **Carga em lotes Arrow** (5M linhas: −37% de tempo e −14% de pico de RAM) e **orçamento de memória**: aviso antes de carregar quando passa do limite (2 GB) e painel de memória no Performance Analyzer. O dicionário de texto compartilhado fica para depois.
+- [x] **Exportação `.pbip` sem perdas:** o TMDL e o PBIR originais são ajustados, não regerados (`sourceColumn`, `lineageTag`, formatos, tipos exatos, tabelas automáticas de data, caminhos M originais). Testado byte a byte contra um projeto real exportado pelo Power BI Desktop.
 
 ---
 
