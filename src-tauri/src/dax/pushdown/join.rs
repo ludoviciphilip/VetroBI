@@ -34,9 +34,19 @@ pub(super) struct Joiner<'m> {
     fact_key: String,
     base_key: String,
     pub(super) base_duckdb: String,
-    extra: Option<(String, String)>,
-    join_sql: Option<String>,
+    /// (table_key, alias) for every dimension joined so far — `b1`, `b2`,
+    /// ... v0.14 Frente H (item 1): up to 2 (category + legend), vs round
+    /// 1's single extra table (category, or a CALCULATE filter's table).
+    extras: Vec<(String, String)>,
+    join_sql_parts: Vec<String>,
 }
+
+/// v0.14 Frente H (item 1): round 1 allowed exactly one extra (non-fact)
+/// table; a legend axis needs a second, independent one-hop dimension join
+/// (same table as the category is fine too — `col_ref` below reuses the
+/// existing alias). Still a hard cap, not "join anything": a request
+/// needing a third distinct dimension still rejects.
+const MAX_EXTRA_TABLES: usize = 2;
 
 impl<'m> Joiner<'m> {
     pub(super) fn new(model: &'m DaxModel, fact_key: String, fact_duckdb: String) -> Self {
@@ -45,8 +55,8 @@ impl<'m> Joiner<'m> {
             base_key: fact_key.clone(),
             base_duckdb: fact_duckdb,
             fact_key,
-            extra: None,
-            join_sql: None,
+            extras: Vec::new(),
+            join_sql_parts: Vec::new(),
         }
     }
 
@@ -64,7 +74,7 @@ impl<'m> Joiner<'m> {
     }
 
     pub(super) fn join_sql(&self) -> String {
-        self.join_sql.as_ref().map(|j| format!(" {}", j)).unwrap_or_default()
+        self.join_sql_parts.iter().map(|j| format!(" {}", j)).collect()
     }
 
     fn col_type(&self, table_key: &str, column: &str) -> Option<ColumnType> {
@@ -111,13 +121,13 @@ impl<'m> Joiner<'m> {
         if table_key == self.base_key {
             return Ok(format!("b0.{}", quote_ident(column)));
         }
-        if let Some((ek, ea)) = self.extra.clone() {
-            if table_key == ek {
-                return Ok(format!("{}.{}", ea, quote_ident(column)));
-            }
+        if let Some((_, alias)) = self.extras.iter().find(|(k, _)| k == table_key) {
+            return Ok(format!("{}.{}", alias, quote_ident(column)));
+        }
+        if self.extras.len() >= MAX_EXTRA_TABLES {
             return Err(format!(
-                "tabela '{}' não suportada no pushdown junto de '{}'/'{}' (round 1 só junta 2 tabelas)",
-                table_key, self.base_key, ek
+                "tabela '{}' não suportada no pushdown junto das demais já usadas (round 2 junta no máximo {} tabelas extras)",
+                table_key, MAX_EXTRA_TABLES
             ));
         }
         let rel = self.find_rel(&self.fact_key, table_key).ok_or_else(|| {
@@ -147,14 +157,17 @@ impl<'m> Joiner<'m> {
                 self.fact_key, rel.from_column, table_key, rel.to_column
             ));
         }
-        self.join_sql = Some(format!(
-            "LEFT JOIN {} AS b1 ON b0.{} IS NOT DISTINCT FROM b1.{}",
+        let alias = format!("b{}", self.extras.len() + 1);
+        self.join_sql_parts.push(format!(
+            "LEFT JOIN {} AS {} ON b0.{} IS NOT DISTINCT FROM {}.{}",
             quote_ident(&dim_duckdb),
+            alias,
             quote_ident(&rel.from_column),
+            alias,
             quote_ident(&rel.to_column),
         ));
-        self.extra = Some((table_key.to_string(), "b1".to_string()));
-        Ok(format!("b1.{}", quote_ident(column)))
+        self.extras.push((table_key.to_string(), alias.clone()));
+        Ok(format!("{}.{}", alias, quote_ident(column)))
     }
 
     /// The single active, non-bidirectional relationship from `from_key` to

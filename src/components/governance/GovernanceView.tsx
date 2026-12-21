@@ -16,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useBiStore } from '../../store/useBiStore';
+import { ModelMemoryPanel } from './ModelMemoryPanel';
 import { formatCurrency } from '../../lib/formatter';
 import { CalculationGroup, CalculationItem, RlsRole } from '../../types/bi';
 
@@ -622,6 +623,8 @@ export const GovernanceView: React.FC = () => {
                 </div>
               )}
             </div>
+
+            <ModelMemoryPanel />
           </div>
         </div>
       )}

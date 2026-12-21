@@ -1,0 +1,63 @@
+table fLançamentos
+	lineageTag: 33c910b5-ea1c-4b96-a651-d2a37ba8c631
+
+	column Data
+		dataType: dateTime
+		formatString: Long Date
+		lineageTag: 2135160c-ff5d-473e-94b3-247fef22f3e4
+		summarizeBy: none
+		sourceColumn: Data
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation UnderlyingDateTimeDataType = Date
+
+	column Descrição
+		dataType: string
+		lineageTag: 6cd20499-ba69-4cd9-91b0-1130fd9bdb43
+		summarizeBy: none
+		sourceColumn: Descrição
+
+		annotation SummarizationSetBy = Automatic
+
+	column Valor
+		dataType: decimal
+		formatString: "R$"\ #,0.00;-"R$"\ #,0.00;"R$"\ #,0.00
+		lineageTag: 2169bdbc-1f40-4fab-9e88-455e582ddb87
+		summarizeBy: sum
+		sourceColumn: Valor
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"currencyCulture":"pt-BR"}
+
+	column Categoria
+		dataType: string
+		lineageTag: 9e552439-0eee-4e85-a7cb-a15ff5d53eb5
+		summarizeBy: none
+		sourceColumn: Categoria
+
+		annotation SummarizationSetBy = Automatic
+
+	column Tipo
+		dataType: string
+		lineageTag: 85f4bff7-27b0-41f2-81c4-762340c2f96b
+		summarizeBy: none
+		sourceColumn: Tipo
+
+		annotation SummarizationSetBy = Automatic
+
+	partition fLançamentos = m
+		mode: import
+		source =
+				let
+				    Source = Excel.Workbook(File.Contents("C:\Dados\Fluxo de Caixa Tab. Fato - Rhino.xlsx"), null, true),
+				    Fato_Sheet = Source{[Item="Fato",Kind="Sheet"]}[Data],
+				    #"Promoted Headers" = Table.PromoteHeaders(Fato_Sheet, [PromoteAllScalars=true]),
+				    #"Changed Type" = Table.TransformColumnTypes(#"Promoted Headers",{{"Data", type date}, {"Descrição", type text}, {"Valor", Currency.Type}, {"Categoria", type text}, {"Tipo", type text}})
+				in
+				    #"Changed Type"
+
+	annotation PBI_NavigationStepName = Navigation
+
+	annotation PBI_ResultType = Table

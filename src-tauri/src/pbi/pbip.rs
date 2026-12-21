@@ -33,6 +33,12 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
     let mut warnings = Vec::new();
     let mut roles = Vec::new();
     let mut functions = Vec::new();
+    let mut model_tmdl_raw: Option<String> = None;
+    let mut relationships_tmdl_raw: Option<String> = None;
+    let mut database_tmdl_raw: Option<String> = None;
+    let mut expressions_tmdl_raw: Option<String> = None;
+    let mut cultures_raw: Vec<(String, String)> = Vec::new();
+    let mut hidden_tables_raw: Vec<(String, String)> = Vec::new();
 
     if let Some(sem_dir) = &semantic_dir {
         let def_dir = sem_dir.join("definition");
@@ -57,6 +63,12 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
                                     && !tbl.name.starts_with("LocalDateTable_")
                                 {
                                     tables.push(tbl);
+                                } else if let Some(fname) = entry.path().file_name().and_then(|s| s.to_str()) {
+                                    // Fix (v0.14 lossless .pbip export, item 1): keep
+                                    // Power BI's own hidden auto-date table TMDL
+                                    // verbatim, even though VetroBI's model never
+                                    // shows it (see `PbiProjectSummary::hidden_tables_raw`).
+                                    hidden_tables_raw.push((fname.to_string(), content.clone()));
                                 }
                             }
                             Err(err) => warnings.push(format!(
@@ -71,6 +83,7 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
             let rels_file = def_dir.join("relationships.tmdl");
             if rels_file.is_file() {
                 if let Ok(rel_content) = fs::read_to_string(&rels_file) {
+                    relationships_tmdl_raw = Some(rel_content.clone());
                     relationships = tmdl::parse_relationships_tmdl(&rel_content)
                         .into_iter()
                         .filter(|r| {
@@ -104,6 +117,40 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
             if functions_file.is_file() {
                 if let Ok(content) = fs::read_to_string(&functions_file) {
                     functions = tmdl::parse_functions_tmdl(&content);
+                }
+            }
+            // Fix (v0.14 lossless .pbip export): keep model.tmdl verbatim
+            // (see `PbiProjectSummary::model_tmdl_raw`).
+            let model_file = def_dir.join("model.tmdl");
+            if model_file.is_file() {
+                model_tmdl_raw = fs::read_to_string(&model_file).ok();
+            }
+            // Fix (v0.14 lossless .pbip export, item 1): database.tmdl,
+            // expressions.tmdl and cultures/*.tmdl were never written back
+            // at all by `save_pbip_project` — kept verbatim here so the
+            // writer can round-trip them (see `PbiProjectSummary` docs).
+            let database_file = def_dir.join("database.tmdl");
+            if database_file.is_file() {
+                database_tmdl_raw = fs::read_to_string(&database_file).ok();
+            }
+            let expressions_file = def_dir.join("expressions.tmdl");
+            if expressions_file.is_file() {
+                expressions_tmdl_raw = fs::read_to_string(&expressions_file).ok();
+            }
+            let cultures_dir = def_dir.join("cultures");
+            if cultures_dir.is_dir() {
+                if let Ok(entries) = fs::read_dir(&cultures_dir) {
+                    let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+                    files.sort();
+                    for f in files {
+                        if f.extension().and_then(|s| s.to_str()) == Some("tmdl") {
+                            if let Ok(content) = fs::read_to_string(&f) {
+                                if let Some(name) = f.file_name().and_then(|s| s.to_str()) {
+                                    cultures_raw.push((name.to_string(), content));
+                                }
+                            }
+                        }
+                    }
                 }
             }
         } else {
@@ -158,6 +205,12 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
         warnings,
         roles,
         functions,
+        model_tmdl_raw,
+        relationships_tmdl_raw,
+        database_tmdl_raw,
+        expressions_tmdl_raw,
+        cultures_raw,
+        hidden_tables_raw,
     })
 }
 
@@ -323,6 +376,7 @@ fn parse_pbir_pages(pages_dir: &Path) -> Vec<PbiPageMeta> {
             height,
             visuals,
             filters: page_filters,
+            raw_json: Some(pj.clone()),
         });
     }
 
@@ -541,6 +595,7 @@ fn parse_pbir_visual_json(vj: &JsonValue, page_id: &str, v_idx: usize) -> Option
         matrix_subtotal_label: matrix_subtotals.label,
         matrix_row_totals: matrix_totals.0,
         matrix_column_totals: matrix_totals.1,
+        raw_json: Some(vj.clone()),
     })
 }
 

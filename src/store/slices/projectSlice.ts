@@ -53,6 +53,8 @@ export const createProjectSlice: StateCreator<BiState, [], [], ProjectSlice> = (
   pendingExternalOpenPath: null,
   setPendingExternalOpenPath: (path) => set({ pendingExternalOpenPath: path }),
   sourcePbipPath: null,
+  modelTmdlRaw: null,
+  relationshipsTmdlRaw: null,
   isRefreshingData: false,
   refreshStatus: null,
   setRefreshStatus: (refreshStatus) => set({ refreshStatus }),
@@ -170,6 +172,8 @@ export const createProjectSlice: StateCreator<BiState, [], [], ProjectSlice> = (
       projectId,
       projectName: get().projectName,
       sourcePbipPath: get().sourcePbipPath,
+      modelTmdlRaw: get().modelTmdlRaw,
+      relationshipsTmdlRaw: get().relationshipsTmdlRaw,
       tables: get().tables,
       relationships: get().relationships,
       measures: get().measures,
@@ -265,6 +269,8 @@ export const createProjectSlice: StateCreator<BiState, [], [], ProjectSlice> = (
       projectName: state.projectName || 'Projeto InsightHub',
       projectId: state.projectId || s.projectId,
       sourcePbipPath: state.sourcePbipPath ?? null,
+      modelTmdlRaw: state.modelTmdlRaw ?? null,
+      relationshipsTmdlRaw: state.relationshipsTmdlRaw ?? null,
       refreshStatus: deactivatedIds.length > 0
         ? {
             type: 'warning' as const,

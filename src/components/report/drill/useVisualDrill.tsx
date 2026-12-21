@@ -38,6 +38,11 @@ import {
 import { useEngineQuery } from './useEngineQuery';
 import { ChartDrillControls, DrillContextMenu, DrillMenuItem, MatrixDrillControls } from './DrillControls';
 import { HierarchicalMatrix } from './HierarchicalMatrix';
+// v0.14 Rodada 1 (Frente I, docs/V014.md §I): a grade da matriz (pura, em
+// `matrixGrid.ts`) é a MESMA usada pela renderização — ver `buildMatrixExportTable`
+// abaixo — para a exportação CSV/Excel nunca divergir do que a tela mostra.
+import { buildMatrixGrid } from './matrixGrid';
+import { buildExportFromMatrix, MatrixExportTable } from '../../../lib/visualExport';
 
 /** Tipo da coluna de um campo do visual ("Tabela.Coluna" ou só "Coluna"). */
 export function makeColumnTypeLookup(tables: Table[], baseTableId: string) {
@@ -85,6 +90,12 @@ export interface VisualDrill {
         onRowLeave?: () => void
       ) => React.ReactNode)
     | null;
+  /** v0.14 Rodada 1 (Frente I, docs/V014.md §I): monta a tabela de exportação
+   * (CSV/Excel) da matriz — todos os níveis, subtotais e total, como aparece
+   * na tela — usando a MESMA grade (`buildMatrixGrid`) de `renderMatrix`.
+   * null = matriz antiga (1 nível) ou sem consulta ativa; o chamador cai no
+   * caminho de categoria+série de hoje (`buildExportFromCategorySeries`). */
+  buildMatrixExportTable: (() => MatrixExportTable | null) | null;
 }
 
 export interface VisualDrillOptions {
@@ -405,6 +416,45 @@ export function useVisualDrill(visual: Visual, filters: Filter[], opts: VisualDr
     [sortedChart, state, chartLevels, groupLv]
   );
 
+  // v0.14 Rodada 1 (Frente I, docs/V014.md §I): monta a tabela de exportação
+  // da matriz com a MESMA grade (`buildMatrixGrid`) usada por `renderMatrix`
+  // acima — mesmos rótulos/valores/formatos da tela, inclusive membro em
+  // branco, subtotais e total geral.
+  const buildMatrixExportTable = useCallback((): MatrixExportTable | null => {
+    if (!matrixQueryActive || !matrixQuery.data) return null;
+    const localizeHeaderLabel = (node: { key: unknown; label: string }): string => (node.key === null ? t.matrix.blank : node.label);
+    const grid = buildMatrixGrid({
+      visual,
+      levels: matrixLevels,
+      columnLevels: matrixColumnLevels,
+      data: matrixQuery.data,
+      tables,
+      measures,
+      totalLabel: t.matrix.total,
+      blankLabel: t.matrix.blank,
+    });
+    return buildExportFromMatrix({
+      rowLevelCaptions: matrixLevels.map(l => l.caption),
+      rows: grid.rows,
+      columns: grid.columns,
+      columnLeaves: grid.columnLeaves,
+      headerRows: grid.headerRows,
+      hasPivotColumns: grid.hasPivotColumns,
+      rowTotalOf: grid.rowTotalOf,
+      grandTotal: grid.grandTotal,
+      columnTotals: grid.columnTotals,
+      showTotalCol: grid.showTotalCol,
+      columnTotalsOn: grid.columnTotalsOn,
+      totalColLabel: grid.totalColLabel,
+      grandTotalLabel: t.matrix.grandTotal,
+      lastDepth: grid.lastDepth,
+      tables,
+      measures,
+      primaryYField: dc.yAxisFields?.[0] || '',
+      localizeHeaderLabel,
+    });
+  }, [matrixQueryActive, matrixQuery.data, visual, matrixLevels, matrixColumnLevels, tables, measures, t, dc.yAxisFields]);
+
   return {
     chartResult,
     hoverProps: {
@@ -417,6 +467,7 @@ export function useVisualDrill(visual: Visual, filters: Filter[], opts: VisualDr
     handlePointClick,
     handleContextMenu,
     resolveHoverDrillFilters,
+    buildMatrixExportTable: matrixQueryActive ? buildMatrixExportTable : null,
     renderMatrix: matrixQueryActive
       ? (isCurrencyField, onRowHover, onRowLeave) => (
           <HierarchicalMatrix

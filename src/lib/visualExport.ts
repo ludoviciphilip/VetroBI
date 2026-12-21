@@ -8,6 +8,8 @@
 // xlsx com `write_number_with_format`/`write_datetime_with_format`.
 import { Column, DataType, Measure, Table } from '../types/bi';
 import { ExportColumn as BridgeExportColumn } from '../bridge/tauriBridge';
+import { FlatRow, ColumnLeaf, HeaderCell } from '../components/report/drill/matrixGrid';
+import { MatrixNode } from '../components/report/drill/engineQuery';
 
 export type ExportCellType = 'number' | 'date' | 'text' | 'bool';
 
@@ -104,6 +106,147 @@ export function buildExportFromRawRows(
   const columns = fieldOrder.map(f => resolveExportColumn(f, tables, measures));
   const dataRows = rows.map(r => fieldOrder.map(f => r[f] ?? null));
   return { columns, rows: dataRows };
+}
+
+// ---------------------------------------------------------------------------
+// v0.14 Rodada 1, Frente I (docs/V014.md §I): exportação da MATRIZ com
+// todos os níveis, subtotais e total, como aparece na tela. A grade (linhas
+// visíveis, colunas visíveis, cabeçalho multinível) vem de `buildMatrixGrid`
+// (`drill/matrixGrid.ts`) — a MESMA função que `HierarchicalMatrix` usa para
+// desenhar — para a exportação nunca divergir do que o usuário vê.
+// ---------------------------------------------------------------------------
+
+export interface MatrixExportHeaderCell {
+  /** Linha do cabeçalho (0 = topo), relativa às colunas de VALOR (depois das de nível de linha). */
+  rowIdx: number;
+  /** Coluna inicial, relativa às colunas de VALOR (0 = primeira coluna de valor). */
+  colIdx: number;
+  rowSpan: number;
+  colSpan: number;
+  label: string;
+}
+
+export interface MatrixExportRowMeta {
+  /** Profundidade do nível (0 = topo); -1 para a linha de Total geral. */
+  level: number;
+  /** Subtotal/Total geral: negrito no Excel. */
+  bold: boolean;
+}
+
+export interface MatrixExportTable extends ExportTable {
+  /** Quantas colunas, da esquerda, são os NÍVEIS de linha (sempre texto). */
+  rowLevelColumnCount: number;
+  /** Metadado por linha de DADOS (mesma ordem de `rows`, inclusive o Total geral). */
+  rowMeta: MatrixExportRowMeta[];
+  /** Quantas linhas de cabeçalho de coluna (1 quando não há N níveis nas colunas). */
+  headerRowCount: number;
+  /** Células a mesclar no cabeçalho de colunas (xlsx) — vazio quando não há N níveis nas colunas. */
+  headerCells: MatrixExportHeaderCell[];
+}
+
+export interface MatrixExportParams {
+  /** Captions dos níveis de LINHA (`levels.map(l => l.caption)`), uma coluna de texto cada. */
+  rowLevelCaptions: string[];
+  rows: FlatRow[];
+  columns: { label: string; idx: number; path: unknown[] }[];
+  columnLeaves: ColumnLeaf[];
+  headerRows: HeaderCell[][];
+  hasPivotColumns: boolean;
+  rowTotalOf: (n: MatrixNode) => number | null;
+  grandTotal: number | null;
+  columnTotals: (number | null)[];
+  showTotalCol: boolean;
+  columnTotalsOn: boolean;
+  totalColLabel: string;
+  grandTotalLabel: string;
+  lastDepth: number;
+  tables: Table[];
+  measures: Measure[];
+  /** Campo (medida) para resolver tipo/formato das colunas de valor: `primaryYField`
+   * quando há N níveis nas colunas (1 medida só); `col.label` nos outros casos. */
+  primaryYField: string;
+  /** Localiza o rótulo de uma célula de cabeçalho — MESMA função usada no render
+   * (`localizeNodeLabel`), para nunca divergir (inclusive membro em branco). */
+  localizeHeaderLabel: (node: { key: unknown; label: string }) => string;
+}
+
+/**
+ * Monta a tabela de exportação (CSV/Excel) da matriz hierárquica: uma coluna
+ * de texto por NÍVEL de linha, uma coluna numérica por coluna visível (folha
+ * ou subtotal de coluna), a coluna "Total" (quando ligada) e a linha "Total
+ * geral" (quando ligada) — exatamente como `HierarchicalMatrix` desenha,
+ * porque usa a MESMA `rows`/`columns`/`headerRows` (`buildMatrixGrid`).
+ */
+export function buildExportFromMatrix(params: MatrixExportParams): MatrixExportTable {
+  const {
+    rowLevelCaptions,
+    rows,
+    columns,
+    columnLeaves,
+    headerRows,
+    hasPivotColumns,
+    rowTotalOf,
+    grandTotal,
+    columnTotals,
+    showTotalCol,
+    columnTotalsOn,
+    totalColLabel,
+    grandTotalLabel,
+    lastDepth,
+    tables,
+    measures,
+    primaryYField,
+    localizeHeaderLabel,
+  } = params;
+
+  const rowLevelCols: BridgeExportColumn[] = rowLevelCaptions.map(cap => ({ name: cap || 'Nível', dataType: 'text' }));
+
+  const fieldForFormat = (col: { label: string }) => (hasPivotColumns ? primaryYField : col.label);
+  const valueColHeaderText = (idx: number): string =>
+    hasPivotColumns ? columnLeaves[idx].labels.join(' › ') : columns[idx].label;
+  const valueCols: BridgeExportColumn[] = columns.map((col, i) => ({
+    ...resolveExportColumn(fieldForFormat(col), tables, measures),
+    name: valueColHeaderText(i),
+  }));
+  const totalCol: BridgeExportColumn[] = showTotalCol
+    ? [{ ...resolveExportColumn(primaryYField, tables, measures), name: totalColLabel }]
+    : [];
+
+  const dataRows: unknown[][] = rows.map(r => {
+    const levelCells = rowLevelCaptions.map((_, d) => (d <= r.depth ? r.labels[d] ?? null : null));
+    const valueCells = columns.map(col => r.node.values[col.idx] ?? null);
+    const totalCell = showTotalCol ? [rowTotalOf(r.node) ?? null] : [];
+    return [...levelCells, ...valueCells, ...totalCell];
+  });
+  const rowMeta: MatrixExportRowMeta[] = rows.map(r => ({ level: r.depth, bold: r.depth < lastDepth }));
+
+  if (columnTotalsOn) {
+    const levelCells = rowLevelCaptions.map((_, d) => (d === 0 ? grandTotalLabel : null));
+    const valueCells = columns.map(col => columnTotals[col.idx] ?? null);
+    const totalCell = showTotalCol ? [grandTotal ?? null] : [];
+    dataRows.push([...levelCells, ...valueCells, ...totalCell]);
+    rowMeta.push({ level: -1, bold: true });
+  }
+
+  const headerCells: MatrixExportHeaderCell[] = [];
+  if (hasPivotColumns) {
+    headerRows.forEach((cellsRow, rIdx) => {
+      let col = 0;
+      for (const cell of cellsRow) {
+        headerCells.push({ rowIdx: rIdx, colIdx: col, rowSpan: cell.rowSpan, colSpan: cell.colSpan, label: localizeHeaderLabel(cell.node) });
+        col += cell.colSpan;
+      }
+    });
+  }
+
+  return {
+    columns: [...rowLevelCols, ...valueCols, ...totalCol],
+    rows: dataRows,
+    rowLevelColumnCount: rowLevelCols.length,
+    rowMeta,
+    headerRowCount: hasPivotColumns ? headerRows.length : 1,
+    headerCells,
+  };
 }
 
 /** Nome de arquivo seguro a partir do título do visual. */

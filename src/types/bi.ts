@@ -117,6 +117,19 @@ export interface Table {
   /** Total row count in the backing DuckDB table (when known), even though
    * `rows` itself is capped at PREVIEW_ROW_LIMIT. */
   totalRows?: number;
+  /** Fix (v0.14 lossless .pbip export): the table's `lineageTag:` and the
+   * ENTIRE original `<Nome>.tmdl` text, as imported (byte-for-byte,
+   * including CRLF/tabs — see `PbiTableMeta.rawTmdl` in `tauriBridge.ts`).
+   * Carried unchanged through export (`Ribbon.tsx::handleExportPbip`) so
+   * the Rust writer (`pbi::tmdl_patch`) can patch only the lines VetroBI
+   * actually changed instead of regenerating the file from scratch —
+   * that regeneration was the real bug (dropped sourceColumn, lineageTag,
+   * summarizeBy, annotations, exact types). `undefined` for brand-new
+   * tables or projects saved before this fix (falls back to the old
+   * from-scratch generator on export, same as before).
+   */
+  lineageTag?: string;
+  rawTmdl?: string;
 }
 
 export interface Relationship {
@@ -128,6 +141,8 @@ export interface Relationship {
   cardinality: '1:N' | 'N:1' | '1:1' | 'N:N';
   crossFilterDirection: 'single' | 'both';
   isActive: boolean;
+  /** Fix (v0.14 lossless .pbip export): original `lineageTag:` — see `Table.lineageTag`. */
+  lineageTag?: string;
 }
 
 export interface Measure {
@@ -140,6 +155,8 @@ export interface Measure {
   formatString?: string;
   description?: string;
   displayFolder?: string;
+  /** Fix (v0.14 lossless .pbip export): original `lineageTag:` — see `Table.lineageTag`. */
+  lineageTag?: string;
 }
 
 export type VisualType =

@@ -389,35 +389,9 @@ fn star_fast_path_matches_oracle_with_a_fact_filter() {
 }
 
 #[test]
-fn star_fast_path_bails_out_for_two_relationships_bidirectional_or_measures() {
+fn star_fast_path_bails_out_for_bidirectional_inactive_rls_or_measures() {
     let base_ctx = FilterContext::default();
     let y_names = vec!["Valor".to_string()];
-
-    // Two relationships in the model: bail out (narrow, provable scope only).
-    let mut two_rel = star_model_for_fastpath_diff();
-    two_rel.sync_from_payload(DaxModelSyncPayload { functions: vec![],
-        tables: vec![
-            DaxTableInput { calculation_group: None,  column_format_strings: Default::default(), name: "dOutro".into(), columns: vec!["Id".into()], rows: vec![], ..Default::default() },
-        ],
-        relationships: vec![
-            DaxRelationshipInput {
-                from_table: "fFast".into(),
-                from_column: "CatID".into(),
-                to_table: "dCategoria".into(),
-                to_column: "CatID".into(),
-                cross_filter_direction: "single".into(),
-                is_active: true, cardinality: "N:1".into(), },
-            DaxRelationshipInput {
-                from_table: "fFast".into(),
-                from_column: "CatID".into(),
-                to_table: "dOutro".into(),
-                to_column: "Id".into(),
-                cross_filter_direction: "single".into(),
-                is_active: true, cardinality: "N:1".into(), },
-        ],
-        measures: vec![],
-    });
-    assert!(try_vectorized_star_group_agg(&two_rel, &base_ctx, "dCategoria", "Categoria", &y_names, "fFast", "SUM").is_none());
 
     // Bidirectional relationship: bail out (this function never
     // reproduces fact -> dim back-propagation).
@@ -450,19 +424,294 @@ fn star_fast_path_bails_out_for_two_relationships_bidirectional_or_measures() {
     });
     assert!(try_vectorized_star_group_agg(&inactive, &base_ctx, "dCategoria", "Categoria", &y_names, "fFast", "SUM").is_none());
 
-    // y-field is a measure: bail out.
+    // USERELATIONSHIP/CROSSFILTER override present: bail out.
+    let model = star_model_for_fastpath_diff();
+    let mut ctx_with_override = base_ctx.clone();
+    ctx_with_override.rel_overrides.push(crate::dax::RelOverride {
+        from_table: "fFast".into(),
+        from_column: "CatID".into(),
+        to_table: "dCategoria".into(),
+        to_column: "CatID".into(),
+        activate: Some(true),
+        direction: None,
+    });
+    assert!(try_vectorized_star_group_agg(&model, &ctx_with_override, "dCategoria", "Categoria", &y_names, "fFast", "SUM").is_none());
+
+    // Active RLS row mask present: bail out (left to the generic path).
+    let mut ctx_with_rls = base_ctx.clone();
+    ctx_with_rls.rls_row_masks.insert("dcategoria".to_string(), std::sync::Arc::new(vec![true, true, true, true]));
+    assert!(try_vectorized_star_group_agg(&model, &ctx_with_rls, "dCategoria", "Categoria", &y_names, "fFast", "SUM").is_none());
+
+    // y-field is a measure (also covers "medidas com CALCULATE": any
+    // measure bails, CALCULATE or not): bail out.
     let mut with_measure = star_model_for_fastpath_diff();
     with_measure.sync_from_payload(DaxModelSyncPayload { functions: vec![],
         tables: vec![],
         relationships: vec![],
         measures: vec![DaxMeasureInput { name: "TotalValor".into(),
             table_name: "fFast".into(),
-            formula: "SUM(fFast[Valor])".into(), format_string: None }],
+            formula: "CALCULATE(SUM(fFast[Valor]))".into(), format_string: None }],
     });
     assert!(
         try_vectorized_star_group_agg(&with_measure, &base_ctx, "dCategoria", "Categoria", &["TotalValor".to_string()], "fFast", "SUM")
             .is_none()
     );
+}
+
+fn multi_dim_tables() -> Vec<DaxTableInput> {
+    use serde_json::json;
+    let row_map = |pairs: &[(&str, serde_json::Value)]| -> serde_json::Map<String, serde_json::Value> {
+        pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()
+    };
+    vec![
+        DaxTableInput { calculation_group: None, column_format_strings: Default::default(),
+            name: "dCategoria".into(),
+            columns: vec!["CatID".into(), "Categoria".into()],
+            rows: vec![
+                row_map(&[("CatID", json!(1)), ("Categoria", json!("A"))]),
+                row_map(&[("CatID", json!(2)), ("Categoria", json!("B"))]),
+                row_map(&[("CatID", json!(null)), ("Categoria", json!("BlankKeyDim"))]),
+                row_map(&[("CatID", json!(4)), ("Categoria", json!(null))]),
+            ],
+            column_types: vec![Some("number".into()), Some("text".into())],
+            ..Default::default()
+        },
+        DaxTableInput { calculation_group: None, column_format_strings: Default::default(),
+            name: "dCalendario".into(),
+            columns: vec!["DataID".into(), "Ano".into()],
+            rows: vec![
+                row_map(&[("DataID", json!(1)), ("Ano", json!(2026))]),
+                row_map(&[("DataID", json!(2)), ("Ano", json!(2025))]),
+            ],
+            column_types: vec![Some("number".into()), Some("number".into())],
+            ..Default::default()
+        },
+        DaxTableInput { calculation_group: None, column_format_strings: Default::default(),
+            name: "dConta".into(),
+            columns: vec!["ContaID".into(), "Conta".into()],
+            rows: vec![
+                // "conta a" / "CONTA A" / "Conta A" must all group as the
+                // SAME member (case-insensitive text grouping), exactly
+                // like the generic path.
+                row_map(&[("ContaID", json!(1)), ("Conta", json!("Conta A"))]),
+                row_map(&[("ContaID", json!(2)), ("Conta", json!("Conta B"))]),
+            ],
+            column_types: vec![Some("number".into()), Some("text".into())],
+            ..Default::default()
+        },
+        DaxTableInput { calculation_group: None, column_format_strings: Default::default(),
+            name: "fFast".into(),
+            columns: vec!["CatID".into(), "DataID".into(), "ContaID".into(), "Valor".into(), "Qtd".into()],
+            rows: vec![
+                row_map(&[("CatID", json!(1)), ("DataID", json!(1)), ("ContaID", json!(1)), ("Valor", json!(100.0)), ("Qtd", json!(2))]),
+                row_map(&[("CatID", json!(1)), ("DataID", json!(2)), ("ContaID", json!(1)), ("Valor", json!(50.0)), ("Qtd", json!(1))]),
+                row_map(&[("CatID", json!(2)), ("DataID", json!(1)), ("ContaID", json!(2)), ("Valor", json!(200.0)), ("Qtd", json!(5))]),
+                // Orphan FK on dCategoria: no dim row has CatID=999.
+                row_map(&[("CatID", json!(999)), ("DataID", json!(1)), ("ContaID", json!(1)), ("Valor", json!(9.0)), ("Qtd", json!(1))]),
+                // BLANK FK on dCategoria: must match dim row 3 (BLANK key).
+                row_map(&[("CatID", json!(null)), ("DataID", json!(2)), ("ContaID", json!(2)), ("Valor", json!(7.0)), ("Qtd", json!(1))]),
+                // Matches dim row 4 (blank category); Valor itself BLANK.
+                row_map(&[("CatID", json!(4)), ("DataID", json!(1)), ("ContaID", json!(1)), ("Valor", json!(null)), ("Qtd", json!(3))]),
+            ],
+            column_types: vec![Some("number".into()), Some("number".into()), Some("number".into()), Some("number".into()), Some("number".into())],
+            ..Default::default()
+        },
+    ]
+}
+
+fn multi_dim_relationships() -> Vec<DaxRelationshipInput> {
+    vec![
+        DaxRelationshipInput {
+            from_table: "fFast".into(), from_column: "CatID".into(),
+            to_table: "dCategoria".into(), to_column: "CatID".into(),
+            cross_filter_direction: "single".into(), is_active: true, cardinality: "N:1".into(),
+        },
+        DaxRelationshipInput {
+            from_table: "fFast".into(), from_column: "DataID".into(),
+            to_table: "dCalendario".into(), to_column: "DataID".into(),
+            cross_filter_direction: "single".into(), is_active: true, cardinality: "N:1".into(),
+        },
+        DaxRelationshipInput {
+            from_table: "fFast".into(), from_column: "ContaID".into(),
+            to_table: "dConta".into(), to_column: "ContaID".into(),
+            cross_filter_direction: "single".into(), is_active: true, cardinality: "N:1".into(),
+        },
+    ]
+}
+
+/// v0.14 Rodada 2, Frente J: fact table with THREE dimensions
+/// (`dCalendario`, `dCategoria`, `dConta`), the shape the task brief calls
+/// "o caso típico dos modelos do Luis" (`fLançamentos` + calendar +
+/// category + account). Every relationship is N:1, single-direction,
+/// active, straight from `fFast` to each dimension — no snowflake.
+///
+/// Reuses the same blank-member/orphan/case corners as
+/// `star_model_for_fastpath_diff` on the `dCategoria` axis (rows 0..3,
+/// columns `CatID`/`Categoria` kept identical), and adds `dCalendario`
+/// (`DataID`/`Ano`) and `dConta` (`ContaID`/`Conta`, with a text value in
+/// mixed case to exercise the brief's "agrupamento de texto sem
+/// diferenciar maiúsculas" requirement end to end through the fast path)
+/// purely as FILTER dimensions for the differential tests below.
+///
+/// NOTE: `sync_from_payload` REBUILDS `tables` from scratch out of
+/// `payload.tables` (any table not listed there is dropped) — so every
+/// follow-up `sync_from_payload` call in this file's tests must re-send
+/// the FULL table/relationship set via `multi_dim_tables()` /
+/// `multi_dim_relationships()`, not just the delta, or a later lookup
+/// silently fails for the wrong reason (missing table, not the bail-out
+/// condition the test claims to exercise).
+fn star_model_multi_dim_for_fastpath_diff() -> DaxModel {
+    let mut model = DaxModel::new();
+    model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
+        tables: multi_dim_tables(),
+        relationships: multi_dim_relationships(),
+        measures: vec![],
+    });
+    model
+}
+
+#[test]
+fn star_fast_path_fires_for_a_fact_with_three_dimensions() {
+    let model = star_model_multi_dim_for_fastpath_diff();
+    let base_ctx = FilterContext::default();
+    let y_names = vec!["Valor".to_string(), "Qtd".to_string()];
+    for agg in ["SUM", "COUNT", "MIN", "MAX", "AVG", "AVERAGE", "DISTINCTCOUNT"] {
+        let fast = try_vectorized_star_group_agg(&model, &base_ctx, "dCategoria", "Categoria", &y_names, "fFast", agg)
+            .unwrap_or_else(|| panic!("star fast path must fire for a fact with 3 dimensions, agg {agg}"));
+        let oracle = oracle_star_group_agg(&model, &base_ctx, "dCategoria", "CatID", "Categoria", "fFast", "CatID", &y_names, agg);
+        assert_eq!(sort_by_label(fast.0, fast.2), sort_by_label(oracle.0, oracle.1), "mismatch for agg {agg}");
+    }
+}
+
+/// Differential: axis on `dCategoria`, a filter on a DIFFERENT dimension
+/// (`dCalendario.Ano = 2026`) must be honored exactly like the generic
+/// path — the brief's "eixo numa dimensão e filtros em outras dimensões".
+#[test]
+fn star_fast_path_matches_generic_path_with_a_filter_on_another_dimension() {
+    let model = star_model_multi_dim_for_fastpath_diff();
+    let filters = vec![NativeFilterInput {
+        table_id: "dCalendario".into(),
+        column: "Ano".into(),
+        values: vec![serde_json::json!(2026)],
+        operator: None,
+    }];
+    let base_ctx = build_filter_context(&filters, &model);
+    let y_names = vec!["Valor".to_string(), "Qtd".to_string()];
+    for agg in ["SUM", "COUNT", "MIN", "MAX", "AVG", "AVERAGE", "DISTINCTCOUNT"] {
+        let fast = try_vectorized_star_group_agg(&model, &base_ctx, "dCategoria", "Categoria", &y_names, "fFast", agg)
+            .unwrap_or_else(|| panic!("fast path must fire with a filter on another dimension, agg {agg}"));
+        let generic = generic_group_agg(&model, &base_ctx, "dCategoria", "Categoria", &y_names, "fFast", agg);
+        assert_eq!(sort_by_label(fast.0.clone(), fast.2.clone()), sort_by_label(generic.0, generic.2), "mismatch (vs generic) for agg {agg}");
+        let oracle = oracle_star_group_agg(&model, &base_ctx, "dCategoria", "CatID", "Categoria", "fFast", "CatID", &y_names, agg);
+        assert_eq!(sort_by_label(fast.0, fast.2), sort_by_label(oracle.0, oracle.1), "mismatch (vs oracle) for agg {agg}");
+    }
+}
+
+/// Differential: a filter directly on the fact table (`fFast.Qtd`... here a
+/// category-independent fact filter) alongside the 3-dimension model.
+#[test]
+fn star_fast_path_matches_generic_path_with_a_fact_filter_and_three_dims() {
+    let model = star_model_multi_dim_for_fastpath_diff();
+    let filters = vec![NativeFilterInput {
+        table_id: "fFast".into(),
+        column: "ContaID".into(),
+        values: vec![serde_json::json!(1)],
+        operator: None,
+    }];
+    let base_ctx = build_filter_context(&filters, &model);
+    let y_names = vec!["Valor".to_string()];
+    for agg in ["SUM", "COUNT", "MIN", "MAX", "AVERAGE", "DISTINCTCOUNT"] {
+        let fast = try_vectorized_star_group_agg(&model, &base_ctx, "dCategoria", "Categoria", &y_names, "fFast", agg).unwrap();
+        let generic = generic_group_agg(&model, &base_ctx, "dCategoria", "Categoria", &y_names, "fFast", agg);
+        assert_eq!(sort_by_label(fast.0, fast.2), sort_by_label(generic.0, generic.2), "mismatch for agg {agg}");
+    }
+}
+
+/// The brief's "membro em branco" and "agrupamento de texto sem
+/// diferenciar maiúsculas" on a DIFFERENT dimension than the axis: grouping
+/// by `dConta.Conta` (case-insensitive) while `dCategoria` supplies an
+/// unrelated filter, still through the fast path.
+#[test]
+fn star_fast_path_groups_text_case_insensitively_on_a_non_axis_dimension_too() {
+    let mut model = star_model_multi_dim_for_fastpath_diff();
+    // Add a fact row whose account matches "Conta A" only by case, keeping
+    // every other table/relationship unchanged (see the note on
+    // `star_model_multi_dim_for_fastpath_diff` about `sync_from_payload`
+    // dropping anything not re-sent).
+    let mut tables = multi_dim_tables();
+    let ffast = tables.iter_mut().find(|t| t.name == "fFast").expect("fFast present");
+    ffast.rows = {
+        use serde_json::json;
+        let row_map = |pairs: &[(&str, serde_json::Value)]| -> serde_json::Map<String, serde_json::Value> {
+            pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()
+        };
+        vec![
+            row_map(&[("CatID", json!(1)), ("DataID", json!(1)), ("ContaID", json!(1)), ("Valor", json!(100.0)), ("Qtd", json!(2))]),
+            row_map(&[("CatID", json!(1)), ("DataID", json!(2)), ("ContaID", json!(1)), ("Valor", json!(50.0)), ("Qtd", json!(1))]),
+            row_map(&[("CatID", json!(2)), ("DataID", json!(1)), ("ContaID", json!(2)), ("Valor", json!(200.0)), ("Qtd", json!(5))]),
+        ]
+    };
+    model.sync_from_payload(DaxModelSyncPayload { functions: vec![],
+        tables,
+        relationships: multi_dim_relationships(),
+        measures: vec![],
+    });
+    let base_ctx = FilterContext::default();
+    let y_names = vec!["Valor".to_string()];
+    let fast = try_vectorized_star_group_agg(&model, &base_ctx, "dConta", "Conta", &y_names, "fFast", "SUM")
+        .expect("fast path must fire grouping by a non-category dimension's own column");
+    // Both fFast rows for ContaID=1 land in the SAME "Conta A" group.
+    let idx = fast.0.iter().position(|c| c.eq_ignore_ascii_case("conta a")).expect("Conta A group present");
+    assert_eq!(fast.2[idx][0], Some(150.0));
+    let generic = generic_group_agg(&model, &base_ctx, "dConta", "Conta", &y_names, "fFast", "SUM");
+    assert_eq!(sort_by_label(fast.0, fast.2), sort_by_label(generic.0, generic.2));
+}
+
+/// Snowflake (dimension of a dimension): `dSubCategoria -> dCategoria`
+/// makes `dCategoria` the "many" side of ANOTHER relationship, which isn't
+/// the established fact table — bail out per the brief ("snowflake...
+/// se não der para garantir").
+#[test]
+fn star_fast_path_bails_out_for_a_snowflake_dimension() {
+    let mut model = star_model_multi_dim_for_fastpath_diff();
+    let mut tables = multi_dim_tables();
+    tables.push(DaxTableInput { calculation_group: None, column_format_strings: Default::default(),
+        name: "dSubCategoria".into(),
+        columns: vec!["SubCatID".into(), "Nome".into()],
+        rows: vec![],
+        column_types: vec![Some("number".into()), Some("text".into())],
+        ..Default::default()
+    });
+    let mut relationships = multi_dim_relationships();
+    relationships.push(DaxRelationshipInput {
+        from_table: "dCategoria".into(), from_column: "SubCatID".into(),
+        to_table: "dSubCategoria".into(), to_column: "SubCatID".into(),
+        cross_filter_direction: "single".into(), is_active: true, cardinality: "N:1".into(),
+    });
+    model.sync_from_payload(DaxModelSyncPayload { functions: vec![], tables, relationships, measures: vec![] });
+    let base_ctx = FilterContext::default();
+    let y_names = vec!["Valor".to_string()];
+    assert!(try_vectorized_star_group_agg(&model, &base_ctx, "dCategoria", "Categoria", &y_names, "fFast", "SUM").is_none());
+}
+
+/// A second, unrelated fact table in the model (two "many" sides that
+/// disagree) must also bail, for the same `validate_star_shape` reason.
+#[test]
+fn star_fast_path_bails_out_for_a_second_unrelated_fact_table() {
+    let mut model = star_model_multi_dim_for_fastpath_diff();
+    let mut tables = multi_dim_tables();
+    tables.push(DaxTableInput { calculation_group: None, column_format_strings: Default::default(), name: "dOutraDim".into(), columns: vec!["Id".into()], rows: vec![], ..Default::default() });
+    tables.push(DaxTableInput { calculation_group: None, column_format_strings: Default::default(), name: "fOutroFato".into(), columns: vec!["Id".into()], rows: vec![], ..Default::default() });
+    let mut relationships = multi_dim_relationships();
+    relationships.push(DaxRelationshipInput {
+        from_table: "fOutroFato".into(), from_column: "Id".into(),
+        to_table: "dOutraDim".into(), to_column: "Id".into(),
+        cross_filter_direction: "single".into(), is_active: true, cardinality: "N:1".into(),
+    });
+    model.sync_from_payload(DaxModelSyncPayload { functions: vec![], tables, relationships, measures: vec![] });
+    let base_ctx = FilterContext::default();
+    let y_names = vec!["Valor".to_string()];
+    assert!(try_vectorized_star_group_agg(&model, &base_ctx, "dCategoria", "Categoria", &y_names, "fFast", "SUM").is_none());
 }
 
 /// v0.11 Frente G (Rodada 2): run the star differential ~64 times with a

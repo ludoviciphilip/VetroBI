@@ -5,7 +5,7 @@
 # é antigo e deixa o canvas visivelmente mais lento em distros atuais.
 # Atualize pkgver/sha256sums com scripts/update-aur-pkgbuild.sh <versão>.
 pkgname=vetrobi-bin
-pkgver=0.12.1
+pkgver=0.13.0
 pkgrel=1
 pkgdesc="Open-source Power BI alternative: native BI desktop app that opens .pbip/.pbix, with a Rust DAX engine, Power Query editor and DuckDB"
 arch=('x86_64')
@@ -25,7 +25,7 @@ install=vetrobi-bin.install
 _deb="VetroBI_${pkgver}_amd64.deb"
 source=("${_deb}::${url}/releases/download/v${pkgver}/${_deb}"
         "LICENSE.md::https://raw.githubusercontent.com/ludoviciphilip/VetroBI/v${pkgver}/LICENSE.md")
-sha256sums=('64c215be1b14fa05d86e82e6837afd6fad500576c6d5730210f833bf44b5547e'
+sha256sums=('2238de284e0fc2782feca78b452ff71db89b78abc1ab4c18c59a9242166c545d'
             '82c96d8e5199361f90098229b3374d96666c3edb17fcc74e9a6e81859dd428ef')
 noextract=("${_deb}")
 

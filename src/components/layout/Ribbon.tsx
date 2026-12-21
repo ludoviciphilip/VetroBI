@@ -49,6 +49,7 @@ import { PowerBiImportModal } from '../modals/PowerBiImportModal';
 import { ReportPdfExportModal } from '../report/ReportPdfExportModal';
 import { etlToM } from '../../services/etl/etlClient';
 import { conditionalFormatsToExportPayload } from '../../lib/conditionalFormat';
+import { buildExportTables } from '../../lib/pbipExportPayload';
 import {
   isTauriRuntime,
   pickFolderDialog,
@@ -337,22 +338,7 @@ export const Ribbon: React.FC<{
     try {
       const savedPath = await savePbipProject(folder, {
         projectName: state.projectName || projectName || 'VetroBI',
-        tables: state.tables.map(t => ({
-          name: t.name,
-          isHidden: t.isHidden,
-          mScript: mByTable.get(t.id) ?? t.sourceConfig?.mScript ?? null,
-          columns: t.columns.map(c => ({
-            name: c.name,
-            dataType: c.dataType,
-            formatString: c.format,
-            sortByColumn: c.sortByColumn,
-            isHidden: c.isHidden,
-            isCalculated: c.isCalculated,
-            expression: c.expression,
-          })),
-          // v0.12 Frente A2: grupo de cálculo (round-trip com o .pbip real).
-          calculationGroup: t.calculationGroup,
-        })),
+        tables: buildExportTables(state.tables, mByTable),
         relationships: state.relationships.map(r => ({
           fromTable: r.fromTable,
           fromColumn: r.fromColumn,
@@ -361,6 +347,7 @@ export const Ribbon: React.FC<{
           cardinality: r.cardinality,
           crossFilterDirection: r.crossFilterDirection,
           isActive: r.isActive,
+          lineageTag: r.lineageTag ?? null,
         })),
         measures: state.measures.map(m => ({
           name: m.name,
@@ -369,6 +356,7 @@ export const Ribbon: React.FC<{
           formatString: m.formatString,
           displayFolder: m.displayFolder,
           description: m.description,
+          lineageTag: m.lineageTag ?? null,
         })),
         pages: state.pages.map(p => ({
           id: p.id,
@@ -453,6 +441,11 @@ export const Ribbon: React.FC<{
           params: f.parameters.join(', '),
           body: f.body,
         })),
+        // Fix (v0.14 lossless .pbip export): model.tmdl/relationships.tmdl
+        // originais; sem eles, o escritor volta ao comportamento anterior
+        // (gera do zero) — defensivo para projetos salvos antes desta correção.
+        modelTmdlRaw: state.modelTmdlRaw ?? null,
+        relationshipsTmdlRaw: state.relationshipsTmdlRaw ?? null,
       });
       alert(`Projeto .pbip exportado com sucesso em:\n${savedPath}`);
     } catch (err: any) {

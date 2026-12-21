@@ -178,20 +178,51 @@ pub(crate) fn try_vectorized_group_agg(
 /// through its FK via that map (instead of calling
 /// `get_visible_row_indices` once per distinct category).
 ///
+/// v0.14 Rodada 2, Frente J: extended from exactly one relationship to a
+/// fact table with SEVERAL dimensions (`fLançamentos` + `dCalendario` +
+/// `dCategoria` + `dConta`, Luis's typical shape) — the axis on one
+/// dimension, filters on any of the others or on the fact itself. The hot
+/// loop below is UNCHANGED from the single-relationship version: it still
+/// only builds a key map for the category's own dimension and does one pass
+/// over `get_visible_row_indices(fact, base_ctx)`. That function already
+/// propagates filters correctly for any number of relationships (it is the
+/// generic engine's own propagation, not re-derived here) — the only thing
+/// that actually had to change is `validate_star_shape` below, which widens
+/// the ACCEPTED model shapes while keeping every unsafe one a bail-out.
+///
 /// Scope, kept deliberately narrow so correctness stays provable without
 /// re-deriving `get_visible_row_indices`'s general N-relationship
 /// propagation:
-/// - The model has EXACTLY one relationship, period (no other dimension to
-///   reason about).
-/// - It is active, single-direction (`cross_filter_direction == "single"`;
-///   "both" would also let the fact's own filters propagate back onto the
-///   dimension, which this function doesn't attempt to reproduce), with the
-///   category's table as the "to" (one) side and the y-fields' table as the
-///   "from" (many) side.
+/// - EVERY relationship in the model (not just the ones touching the
+///   category) must be active and single-direction
+///   (`cross_filter_direction == "single"`; "both" would also let the
+///   fact's own filters propagate back onto a dimension, which this
+///   function doesn't attempt to reproduce, and an unrelated bidirectional
+///   edge elsewhere in the model is simplest to treat as "don't know" too).
+/// - Every relationship's "many" (FK) side must be the SAME single fact
+///   table — resolved via `DaxModel::relationship_from_is_one` (the
+///   user-declared cardinality), exactly like `get_visible_row_indices`,
+///   never by `from`/`to` position. A relationship whose "many" side is a
+///   DIFFERENT table means either a second, unrelated fact table or a
+///   snowflake (a dimension that is itself the "many" side of another
+///   relationship, e.g. `dSubCategoria -> dCategoria`) — both bail out,
+///   because this function reasons about one fact and its direct
+///   dimensions only.
+/// - The category column's table must be one of those dimensions (and
+///   distinct from the fact table), and every y-field must resolve to the
+///   fact table.
 /// - `base_ctx` carries no `rel_overrides` (USERELATIONSHIP/CROSSFILTER):
 ///   those would need the *effective* relationship state, not the static
 ///   one read here.
-/// - y-fields are plain columns (not measures) on the fact table.
+/// - `base_ctx.rls_row_masks` must be empty: RLS predicates are plain
+///   per-row DAX, correctly folded into `get_visible_row_indices`'s row
+///   masks already, but a role could restrict rows on a dimension OTHER
+///   than the category's own — safest to let the generic path (which
+///   already handles RLS) own that combination rather than re-prove it
+///   here.
+/// - y-fields are plain columns (not measures) on the fact table: this
+///   also covers "medidas com CALCULATE" — ANY measure as a y-field bails,
+///   CALCULATE or not, because this function never evaluates DAX.
 ///
 /// Semantics preserved (see `docs/RUST_ENGINE_2.md` §5 Rodada 2):
 /// - Key matching uses the normalized `ValueKey` (`value_key()`), same as
@@ -234,6 +265,56 @@ pub(crate) fn try_vectorized_group_agg(
 ///
 /// Returns `None` (falls back to the generic per-category loop) for
 /// anything outside this shape; never silently approximates.
+///
+/// Validates the model shape this fast path accepts (see the function's
+/// doc comment above `try_vectorized_star_group_agg`): every relationship
+/// active + single-direction, all sharing the SAME "many" (fact) table, no
+/// snowflake. Returns `(fact_table_name, dim_table -> (dim_key_col,
+/// fact_fk_col))` on success.
+type StarShape = (String, HashMap<String, (String, String)>);
+
+fn validate_star_shape(model: &DaxModel) -> Option<StarShape> {
+    if model.relationships.is_empty() {
+        return None;
+    }
+    let mut fact_name: Option<String> = None;
+    let mut dims: HashMap<String, (String, String)> = HashMap::new();
+    for (rel_idx, rel) in model.relationships.iter().enumerate() {
+        if !rel.is_active || !rel.cross_filter_direction.eq_ignore_ascii_case("single") {
+            return None;
+        }
+        let swapped = model.relationship_from_is_one(rel_idx);
+        let (one_tbl, one_col, many_tbl, many_col) = if swapped {
+            (rel.from_table.clone(), rel.from_column.clone(), rel.to_table.clone(), rel.to_column.clone())
+        } else {
+            (rel.to_table.clone(), rel.to_column.clone(), rel.from_table.clone(), rel.from_column.clone())
+        };
+        match &fact_name {
+            None => fact_name = Some(many_tbl.clone()),
+            Some(f) if f.eq_ignore_ascii_case(&many_tbl) => {}
+            // A relationship whose "many" side isn't the already-established
+            // fact table: either a second fact table, or a snowflake (this
+            // dimension is itself the "many"/FK side of another edge) — out
+            // of this function's narrow, provably-correct scope.
+            Some(_) => return None,
+        }
+        // Two relationships landing on the same dimension (e.g. a saved
+        // project with a duplicate) would silently pick the last one; bail
+        // instead, since that shape is unusual enough to not need a fast
+        // path and the generic engine already handles it.
+        if dims.insert(one_tbl.to_ascii_lowercase(), (one_col, many_col)).is_some() {
+            return None;
+        }
+    }
+    let fact_name = fact_name?;
+    // The fact table must never also appear as a dimension (a relationship
+    // directly on the fact itself, e.g. a self-join) — not a star shape.
+    if dims.contains_key(&fact_name.to_ascii_lowercase()) {
+        return None;
+    }
+    Some((fact_name, dims))
+}
+
 pub(crate) fn try_vectorized_star_group_agg(
     model: &DaxModel,
     base_ctx: &FilterContext,
@@ -250,28 +331,25 @@ pub(crate) fn try_vectorized_star_group_agg(
     if !base_ctx.rel_overrides.is_empty() {
         return None;
     }
-    if model.relationships.len() != 1 {
+    // v0.14 Rodada 2, Frente J: RLS active -> bail, see the function's doc
+    // comment for why this stays out of scope rather than being reproduced.
+    if !base_ctx.rls_row_masks.is_empty() {
         return None;
     }
-    let rel = &model.relationships[0];
-    if !rel.is_active || !rel.cross_filter_direction.eq_ignore_ascii_case("single") {
-        return None;
-    }
-    if !rel.to_table.eq_ignore_ascii_case(cat_tbl_name) {
-        return None;
-    }
+    let (fact_name, dims) = validate_star_shape(model)?;
+    let (dim_key_col, fact_fk_col) = dims.get(&cat_tbl_name.to_ascii_lowercase())?.clone();
 
     let dim_tbl = model.get_table(cat_tbl_name)?;
     let cat_cidx = dim_tbl.get_col_idx(cat_col)?;
-    let dim_key_cidx = dim_tbl.get_col_idx(&rel.to_column)?;
+    let dim_key_cidx = dim_tbl.get_col_idx(&dim_key_col)?;
 
-    let fact_tbl = model.get_table(&rel.from_table)?;
+    let fact_tbl = model.get_table(&fact_name)?;
     // Fact and category table must be distinct: that's the no-relationship
     // fast path's job (`try_vectorized_group_agg`), not this one.
     if fact_tbl.name.eq_ignore_ascii_case(&dim_tbl.name) {
         return None;
     }
-    let fact_fk_cidx = fact_tbl.get_col_idx(&rel.from_column)?;
+    let fact_fk_cidx = fact_tbl.get_col_idx(&fact_fk_col)?;
 
     let mut y_cidx: Vec<usize> = Vec::with_capacity(y_names.len());
     for y in y_names {

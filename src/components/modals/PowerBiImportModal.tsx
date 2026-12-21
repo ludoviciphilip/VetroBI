@@ -174,6 +174,13 @@ export const PowerBiImportModal: React.FC<PowerBiImportModalProps> = ({
         duckdbTable: loaded?.tableName,
         rowsTruncated: loaded?.truncated,
         totalRows: loaded?.totalRows,
+        // Fix (v0.14 lossless .pbip export): keep the original TMDL text
+        // + lineageTag so "Exportar .pbip" can patch it in place instead
+        // of regenerating from scratch (see pbi::tmdl_patch on the Rust
+        // side). `undefined` for .pbix/model.bim imports, which don't
+        // carry per-table TMDL text.
+        lineageTag: t.lineageTag || undefined,
+        rawTmdl: t.rawTmdl || undefined,
         // v0.12 Frente A2: grupo de cálculo real do .pbip (TMDL padrão do
         // Power BI -- ver docs/TS_ONLY_INVENTORY.md §1, corrigido: isto
         // NÃO é algo exclusivo do projeto do Luis).
@@ -209,6 +216,7 @@ export const PowerBiImportModal: React.FC<PowerBiImportModalProps> = ({
           formatString: m.formatString || undefined,
           displayFolder: m.displayFolder || undefined,
           description: m.description || undefined,
+          lineageTag: m.lineageTag || undefined,
         };
       })
     );
@@ -222,6 +230,7 @@ export const PowerBiImportModal: React.FC<PowerBiImportModalProps> = ({
       cardinality: (r.cardinality as Relationship['cardinality']) || 'N:1',
       crossFilterDirection: r.crossFilterDirection === 'both' ? 'both' : 'single',
       isActive: r.isActive,
+      lineageTag: r.lineageTag || undefined,
     }));
 
     const mappedPages: Page[] =
@@ -325,6 +334,8 @@ export const PowerBiImportModal: React.FC<PowerBiImportModalProps> = ({
       version: String(CURRENT_ENGINE_VERSION),
       projectName: summary.projectName || projectName,
       sourcePbipPath: manualPath.trim() || summary.rootPath || null,
+      modelTmdlRaw: summary.modelTmdlRaw || null,
+      relationshipsTmdlRaw: summary.relationshipsTmdlRaw || null,
       tables: mappedTables,
       relationships: mappedRelationships,
       measures: mappedMeasures,
