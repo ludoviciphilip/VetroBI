@@ -1,4 +1,4 @@
-# Matriz de Compatibilidade DAX, Visuais e Fontes (VetroBI `v0.14.0`)
+# Matriz de Compatibilidade DAX, Visuais e Fontes (VetroBI `v0.15`, em desenvolvimento)
 
 Este documento resume o nível atual de compatibilidade do **VetroBI** com projetos do Microsoft Power BI (`.pbip` / `.pbix`) e a especificação pública **DAX**.
 
@@ -6,7 +6,7 @@ Este documento resume o nível atual de compatibilidade do **VetroBI** com proje
 
 ## 1. Compatibilidade DAX
 
-> **Número de conformidade que vale:** [`DAX_CONFORMANCE.md`](./DAX_CONFORMANCE.md), medido no corpus de 440 casos com resultado esperado verificado de forma independente: **Rust 440/440 (100%)**. Desde a `v0.12.0` o Rust é o único motor DAX do app (o motor TypeScript saiu — ver `docs/V012.md`); a tabela abaixo é o inventário de funções reconhecidas.
+> **Número de conformidade que vale:** [`DAX_CONFORMANCE.md`](./DAX_CONFORMANCE.md), medido no corpus com resultado esperado verificado de forma independente (o total de casos e o placar ficam só naquele arquivo, que é gerado). Desde a `v0.12.0` o Rust é o único motor DAX do app (o motor TypeScript saiu — ver `docs/V012.md`); a tabela abaixo é o inventário de funções reconhecidas.
 
 | Categoria | Motor Rust Nativo (único) | Observações |
 | :--- | :--- | :--- |
@@ -16,30 +16,41 @@ Este documento resume o nível atual de compatibilidade do **VetroBI** com proje
 | **Estatística & Ranking** | `MEDIAN`, `MEDIANX`, `PERCENTILE.INC/EXC`, `PERCENTILEX.INC/EXC`, `STDEV.S/P`, `STDEVX.S/P`, `VAR.S/P`, `VARX.S/P`, `GEOMEAN`, `GEOMEANX`, `RANKX`, `GENERATESERIES`, `WINDOW`, `OFFSET`, `INDEX`, `RANK`, `ROWNUMBER` | `WINDOW`/`OFFSET`/`INDEX`/`RANK`/`ROWNUMBER` migraram para Rust na `v0.11.0` |
 | **Matemática, Texto, Data, Info, Financeira & Parent-Child** | `ROUND*`, `MROUND`, `GCD`, `LCM`, `FACT`, `COMBIN*`, `PERMUT`, `SIN/COS/TAN/ASIN/ACOS/ATAN`, `*H`, `BITAND/OR/XOR/LSHIFT/RSHIFT`, `FORMAT`, `MID`, `FIND`, `SEARCH`, `SUBSTITUTE`, `CONTAINSSTRING*`, `DATE`, `EDATE`, `EOMONTH`, `DATEDIFF`, `NETWORKDAYS`, `PMT`, `PV`, `FV`, `NPER`, `NPV`, `IPMT`, `PPMT`, `SLN`, `SYD`, `DB`, `DDB`, `EFFECT`, `NOMINAL`, `RATE`, `PATH*`, `ISBOOLEAN`, `ISINT64`, `ISDOUBLE`, `ISNUMERIC`, `ISSTRING`, `ISCURRENCY`, `ISDATETIME`, `COALESCE`, `CONVERT` | Alinhado à referência `dax.guide` |
 | **DMVs de Metadados (`INFO.*`)** | — | **Não suportado:** `INFO.TABLES`, `INFO.COLUMNS`, `INFO.MEASURES`, `INFO.RELATIONSHIPS`, `INFO.CULTURES`, `INFO.PERSPECTIVES`, `INFO.VIEW.*` e as demais 60+ DMVs só existiam no motor TS; sem porte para Rust, saíram do app na `v0.12.0` |
-| **UDFs (`DEFINE FUNCTION`)** | Parcial | A biblioteca de UDFs cria, importa e exporta a definição; **chamar uma UDF dentro de uma medida ainda dá erro** no motor Rust (item aberto, ver `ROADMAP.md`) |
+| **UDFs (`DEFINE FUNCTION`)** | Total (desde a `v0.13`) | Chamadas em medidas, colunas e na DAX Query View, parâmetros `VAL`/`EXPR`, recursão recusada com erro claro, leitura e gravação de `functions.tmdl` |
 | **Grupos de Cálculo (`SELECTEDMEASURE`), RLS (papéis) & `NAMEOF`** | Total | Portados do motor TS para o Rust na Rodada 1 da `v0.12.0`: `SELECTEDMEASURE`/`SELECTEDMEASURENAME`/`ISSELECTEDMEASURE`/`SELECTEDMEASUREFORMATSTRING` (grupos de cálculo, com precedência e guarda contra recursão), papéis de RLS importados do TMDL (`definition/roles/*.tmdl`) ou definidos na UI e aplicados como "visualizar como papel" sem precisar ressincronizar o modelo, e `NAMEOF` (parâmetros de campo) |
 
 ---
 
 ## 2. Catálogo de Visuais
 
-| Visual Power BI | Status no VetroBI | Recursos Preservados |
+| Visual Power BI (`visualType`) | Status no VetroBI | Observações |
 | :--- | :--- | :--- |
-| **Cartão (`card`) / Multi-Card (`cardVisual`) / KPI** | Total | `columnCount`, unidades compactas (`Mil`/`Mi`/`Bi`), cores por sinal positivo/negativo |
-| **Colunas, Barras, Linhas, Área, Combinado** | Total | Eixos múltiplos, legenda, rótulos de dados e cross-filtering |
-| **Pizza & Rosca (`pie` / `donut`)** | Total | Total formatado central na rosca + valor e `%` |
-| **Funil (`funnel`) & Cascata (`waterfall`)** | Total | `minSize` + taxa de conversão no funil; barras flutuantes e coluna Total na cascata |
-| **Treemap, Dispersão (`scatter`), Medidor (`gauge`)** | Total | Renderização Apache ECharts responsiva (claro/escuro) |
-| **Tabela & Matriz (`tableEx` / `pivotTable`)** | Total | Hierarquia expansível em **N níveis** (linhas e colunas) e rodapé fixo `Total Geral` |
-| **Segmentador (`slicer` / `advancedSlicerVisual`)** | Total | Modo lista, dropdown e botões em blocos (`tiles`) |
-| **Caixa de Texto (`textbox`) & Botão (`actionButton`)** | Total | Navegação entre páginas e botão Voltar |
+| Cartão (`card`, `cardVisual`), Multi-Card (`multiRowCard`), `kpi` | Total | `columnCount`, unidades compactas (`Mil`/`Mi`/`Bi`), cores por sinal |
+| Colunas e barras agrupadas (`clusteredColumnChart`, `clusteredBarChart`) e empilhadas (`columnChart`, `barChart`), linhas, área, combinado | Total | Legenda, rótulos de dados e cross-filtering |
+| 100% empilhado (`hundredPercentStackedColumnChart`, `hundredPercentStackedBarChart`) | Desenhado | Eixo em %, tooltip com valor real e fatia; negativos entram pelo valor absoluto no total |
+| Faixa de opções (`ribbonChart`) | Desenhado | Maior valor no topo de cada categoria, faixas entre categorias; com valor negativo mostra colunas agrupadas |
+| Pizza e rosca, funil, cascata, treemap, dispersão, medidor | Total | |
+| Tabela e matriz (`tableEx`, `pivotTable`) | Total | Hierarquia em N níveis (linhas e colunas) e `Total Geral` |
+| Segmentador (`slicer`, `advancedSlicerVisual`) | Total | Lista, dropdown e blocos |
+| Caixa de texto e botão (`textbox`, `actionButton`) | Total | Navegação entre páginas e botão Voltar |
+| Forma (`shape`, `basicShape`) | Estático | Retângulo/elipse, cor literal e texto; outras geometrias aparecem como retângulo, cor de tema como cinza |
+| Imagem (`image`) | Estático | Imagem registrada em `StaticResources/RegisteredResources` (até 5 MB); imagem por URL ou ligada a dados mostra um marcador |
+| Qualquer outro (mapas, árvore de decomposição, visuais personalizados...) | Não desenhado | Marcador com o nome do tipo, mesma posição e tamanho; aviso na importação; volta intacto na exportação |
+
+### Exportação `.pbip` do relatório
+
+- Visual e página importados e não editados voltam **byte a byte**; numa edição, só o que mudou é reescrito sobre o original.
+- `report.json`, `definition.pbir` e `.pbip` existentes não são regenerados. Por isso, a troca de tema feita no VetroBI **não** é gravada num relatório que já tem `report.json`.
+- Exportar para outra pasta copia a `.Report` de origem (imagens, visuais personalizados, grupos) e os arquivos do modelo que o app não gera. Se o projeto de origem foi movido ou apagado, essa cópia não acontece.
+- **Projetos salvos antes da 0.15:** não guardam o original. Exportando **por cima** da pasta original, o tipo dos visuais não suportados é reconhecido no disco e preservado.
+- **`.pbix`:** visuais não suportados levam o tipo e os campos para o `.pbip`; a formatação deles, das formas e das imagens não é convertida. O `.pbix` nunca é alterado.
 
 ---
 
 ## 3. Formatos de Arquivo e Fontes de Dados
 
 - **Projetos Power BI:** `.pbip` (leitura e round-trip `v0.7.0` com TMDL + PBIR) e `.pbix` (leitura de `DataModelSchema`, `Report/Layout` UTF-16LE e `DataMashup` multi-query).
-- **Exportação:** `.pbip` (round-trip completo, incluindo grupos de cálculo, papéis de RLS, hierarquias de drill e relacionamentos) e snapshots `.insight` (modelo + layout do relatório, para abrir depois sem precisar reimportar).
+- **Exportação:** `.pbip` (modelo e relatório, incluindo grupos de cálculo, papéis de RLS, hierarquias de drill e relacionamentos; ver limites na seção 2) e snapshots `.insight` (modelo + layout do relatório, para abrir depois sem precisar reimportar).
 - **Arquivos Locais via DuckDB Nativo:** Excel (`.xlsx` / `.xls`), CSV / TSV, Parquet, JSON / NDJSON e snapshots `.insight`.
 - **APIs & Fontes Externas:** REST JSON (atualizável via botão **Atualizar Dados**).
 - **Conectores Nativos de Banco de Dados (`v0.8.0`, via `ATTACH` do DuckDB):**
