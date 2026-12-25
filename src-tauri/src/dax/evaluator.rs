@@ -2,6 +2,7 @@ use crate::dax::ast::{BinaryOp, Expr, UnaryOp};
 use crate::dax::functions;
 use crate::dax::functions::try_eval_scalar_fn;
 use crate::dax::parser::parse_dax;
+use crate::dax::registry;
 use crate::dax::{CalcGroupRuntime, DaxCalcItemInput, DaxModel, DaxTableData, DaxValue, FilterContext, RelOverride, ValueKey, ColumnType};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -432,6 +433,21 @@ fn eval_call(
     if let Some(def) = model.udfs.get(&fname) {
         return crate::dax::udf::call_udf(def, args, model, ctx, row_stack, vars);
     }
+    let Some(function) = registry::lookup(&fname) else {
+        return Err(not_implemented(&fname));
+    };
+    registry::check_args(function, args.len())?;
+    if function.kind & registry::SCALAR == 0 {
+        if function.kind & registry::TABLE != 0 {
+            let call = Expr::Call { name: fname, args: args.to_vec() };
+            return table::scalar_from_table(&call, model, ctx, row_stack, vars);
+        }
+        return Err(match function.kind {
+            registry::VISUAL => format!("{fname} só existe em cálculos visuais."),
+            registry::CLAUSE => format!("{fname} só pode ser usada dentro da função que a declara."),
+            _ => format!("{fname} só pode ser usada como filtro de CALCULATE/CALCULATETABLE."),
+        });
+    }
     match fname.as_str() {
         "BLANK" => Ok(DaxValue::Blank),
         "TRUE" => Ok(DaxValue::Boolean(true)),
@@ -548,10 +564,14 @@ fn eval_call(
             if let Some(value) = try_eval_scalar_fn(&fname, &eval_args)? {
                 Ok(value)
             } else {
-                Err(format!("Função DAX '{}' ainda não implementada no motor nativo.", fname))
+                Err(not_implemented(&fname))
             }
         }
     }
+}
+
+fn not_implemented(fname: &str) -> String {
+    format!("Função DAX '{}' ainda não implementada no motor nativo.", fname)
 }
 
 fn eval_arg(

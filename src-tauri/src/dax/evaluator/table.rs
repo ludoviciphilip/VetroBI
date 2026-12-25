@@ -1,6 +1,7 @@
 //! Table expressions (physical, synthetic and row-filtering) and synthetic-table column lineage.
 
 use super::*;
+use crate::dax::registry;
 
 pub(super) fn extract_table_name(expr: Option<&Expr>) -> Result<String, String> {
     match expr {
@@ -31,7 +32,27 @@ pub(super) fn eval_table_expr<'a>(
     vars: &HashMap<String, DaxValue>,
 ) -> Result<(TableEval<'a>, Vec<usize>, FilterContext), String> {
     if let Expr::Call { name, args } = expr {
-        let upper = name.to_uppercase();
+        let upper = name.trim().to_uppercase();
+        if let Some(def) = model.udfs.get(&upper) {
+            let expanded = crate::dax::udf::expand_call(def, args)?;
+            return eval_table_expr(&expanded, model, ctx, row_stack, vars);
+        }
+        let Some(function) = registry::lookup(&upper) else {
+            return Err(super::not_implemented(&upper));
+        };
+        if function.kind & registry::TABLE == 0 {
+            return Err(format!("{upper} não retorna uma tabela."));
+        }
+        registry::check_args(function, args.len())?;
+        // Variadic set functions fold left: f(a, b, c) = f(f(a, b), c).
+        if matches!(upper.as_str(), "UNION" | "CROSSJOIN") && args.len() > 2 {
+            let head = Expr::Call { name: upper.clone(), args: args[..args.len() - 1].to_vec() };
+            let folded = Expr::Call { name: upper, args: vec![head, args[args.len() - 1].clone()] };
+            return eval_table_expr(&folded, model, ctx, row_stack, vars);
+        }
+        if is_date_table_function(&upper) {
+            return eval_date_table(expr, args, model, ctx, row_stack, vars);
+        }
         if matches!(upper.as_str(), "VALUES" | "DISTINCT" | "ALL" | "ALLSELECTED") {
             if args.len() >= 2 && args.iter().all(|a| matches!(a, Expr::TableColRef { .. })) {
                 return eval_multicol_table_fn(&upper, args, model, ctx);
@@ -112,6 +133,9 @@ pub(super) fn eval_table_expr<'a>(
             let (t2, i2, _) = eval_table_expr(&args[1], model, ctx, row_stack, vars)?;
             let t1 = t1.as_ref();
             let t2 = t2.as_ref();
+            if t1.columns.len() != t2.columns.len() {
+                return Err(format!("{upper}: as tabelas precisam ter o mesmo número de colunas"));
+            }
             let row_key = |t: &DaxTableData, idx: usize| -> String {
                 t.rows[idx].iter().map(|v| v.canonical_key()).collect::<Vec<_>>().join("\u{1}")
             };
@@ -247,6 +271,61 @@ pub(super) fn eval_table_expr<'a>(
         }
     }
     eval_base_table_expr(expr, model, ctx, row_stack, vars)
+}
+
+/// A 1x1 table used where a scalar is expected (`IF(x, VALUES(t[c]))`).
+pub(super) fn scalar_from_table(
+    expr: &Expr,
+    model: &DaxModel,
+    ctx: &FilterContext,
+    row_stack: &[RowContext<'_>],
+    vars: &HashMap<String, DaxValue>,
+) -> Result<DaxValue, String> {
+    let (table, indices, _) = eval_table_expr(expr, model, ctx, row_stack, vars)?;
+    let table = table.as_ref();
+    if table.columns.len() != 1 || indices.len() > 1 {
+        return Err("Uma tabela com vários valores foi fornecida onde um único valor era esperado.".to_string());
+    }
+    Ok(indices.first().map_or(DaxValue::Blank, |&i| table.rows[i][0].clone()))
+}
+
+pub(super) fn is_date_table_function(name: &str) -> bool {
+    registry::lookup(name).is_some_and(|f| f.kind & registry::TABLE != 0 && f.kind & registry::MODIFIER != 0)
+        && !matches!(name, "ALL" | "ALLSELECTED")
+}
+
+/// A time-intelligence function used as a table: the dates of the column that
+/// survive the filter it would apply inside CALCULATE.
+fn eval_date_table<'a>(
+    expr: &Expr,
+    args: &[Expr],
+    model: &'a DaxModel,
+    ctx: &FilterContext,
+    row_stack: &[RowContext<'_>],
+    vars: &HashMap<String, DaxValue>,
+) -> Result<(TableEval<'a>, Vec<usize>, FilterContext), String> {
+    let Some(Expr::TableColRef { table, column }) = args.first() else {
+        return Err("Funções de inteligência de tempo requerem Tabela[Data]".to_string());
+    };
+    let mut filtered = ctx.clone();
+    apply_calculate_filters(std::slice::from_ref(expr), model, ctx, &mut filtered, row_stack, vars)?;
+    let tbl = model.get_table(table).ok_or_else(|| format!("Tabela '{}' não encontrada", table))?;
+    let cidx = tbl.get_col_idx(column).ok_or_else(|| format!("Coluna '{}[{}]' não encontrada", table, column))?;
+    let mut seen = HashSet::new();
+    let mut values: Vec<DaxValue> = model
+        .get_visible_row_indices(table, &filtered)
+        .into_iter()
+        .map(|i| tbl.rows[i][cidx].clone())
+        .filter(|v| !v.is_blank() && seen.insert(v.canonical_key()))
+        .collect();
+    values.sort_by(|a, b| compare_dax_values(a, b).cmp(&0));
+    let rows: Vec<Vec<DaxValue>> = values.into_iter().map(|v| vec![v]).collect();
+    let n = rows.len();
+    let mut synth = synth_table(tbl.name.clone(), vec![tbl.columns[cidx].clone()], rows);
+    synth.col_types = vec![tbl.col_types[cidx]];
+    let mut base_ctx = ctx.clone();
+    base_ctx.clear_table(&tbl.name);
+    Ok((TableEval::Owned(synth), (0..n).collect(), base_ctx))
 }
 
 /// Builds an in-memory (synthetic) table, indexing column names case-insensitively.
@@ -499,9 +578,7 @@ pub(super) fn eval_base_table_expr<'a>(
                 return Err("CALCULATETABLE requer ao menos 1 argumento".to_string());
             }
             let mut next_ctx = apply_context_transition(model, ctx, row_stack);
-            for filter_expr in &args[1..] {
-                apply_calculate_modifier(filter_expr, model, ctx, &mut next_ctx, row_stack, vars)?;
-            }
+            apply_calculate_filters(&args[1..], model, ctx, &mut next_ctx, row_stack, vars)?;
             eval_table_expr(&args[0], model, &next_ctx, &[], vars)
         }
         // ALL/VALUES/DISTINCT over a single column are materialized in `eval_table_expr`;
@@ -528,11 +605,8 @@ pub(super) fn eval_base_table_expr<'a>(
                 return Ok((TableEval::Borrowed(tbl), (0..tbl.rows.len()).collect(), restored));
             }
             let mut cleared_ctx = ctx.clone();
-            cleared_ctx.clear_table(&tbl.name);
-            for rel in &model.relationships {
-                if rel.is_active && rel.from_table.eq_ignore_ascii_case(&tbl.name) {
-                    cleared_ctx.clear_table(&rel.to_table);
-                }
+            for table in expanded_tables(model, &tbl.name) {
+                cleared_ctx.clear_table(&table);
             }
             Ok((TableEval::Borrowed(tbl), (0..tbl.rows.len()).collect(), cleared_ctx))
         }
@@ -577,35 +651,52 @@ pub(super) fn eval_base_table_expr<'a>(
             if top_n == 0 {
                 return Ok((tbl, Vec::new(), base_ctx));
             }
-            let ascending = args.get(3).is_some_and(|e| matches!(e, Expr::Ident(s) if s.eq_ignore_ascii_case("ASC")));
-            let Some(ord_expr) = args.get(2) else {
+            if args.len() < 3 {
                 return Ok((tbl, indices.into_iter().take(top_n).collect(), base_ctx));
-            };
-            let mut scored: Vec<(usize, DaxValue)> = Vec::with_capacity(indices.len());
+            }
+            let orders: Vec<(&Expr, bool)> = args[2..]
+                .chunks(2)
+                .map(|pair| {
+                    let ascending = pair.get(1).is_some_and(|e| match e {
+                        Expr::Ident(s) => s.eq_ignore_ascii_case("ASC"),
+                        Expr::Boolean(b) => *b,
+                        Expr::Number(n) => *n != 0.0,
+                        _ => false,
+                    });
+                    (&pair[0], ascending)
+                })
+                .collect();
+            let mut scored: Vec<(usize, Vec<DaxValue>)> = Vec::with_capacity(indices.len());
             for r_idx in indices {
                 let mut next_stack = row_stack.to_vec();
                 next_stack.push(RowContext { table: tbl.as_ref(), row_idx: r_idx });
-                let val = evaluate_ast(ord_expr, model, &base_ctx, &next_stack, vars)?;
-                scored.push((r_idx, val));
+                let mut keys = Vec::with_capacity(orders.len());
+                for (ord_expr, _) in &orders {
+                    keys.push(evaluate_ast(ord_expr, model, &base_ctx, &next_stack, vars)?);
+                }
+                scored.push((r_idx, keys));
             }
-            scored.sort_by(|a, b| {
-                let ord = compare_dax_values(&a.1, &b.1).cmp(&0);
-                if ascending { ord } else { ord.reverse() }
-            });
+            let compare = |a: &[DaxValue], b: &[DaxValue]| {
+                for (i, (_, ascending)) in orders.iter().enumerate() {
+                    let ord = compare_dax_values(&a[i], &b[i]).cmp(&0);
+                    if ord != std::cmp::Ordering::Equal {
+                        return if *ascending { ord } else { ord.reverse() };
+                    }
+                }
+                std::cmp::Ordering::Equal
+            };
+            scored.sort_by(|a, b| compare(&a.1, &b.1));
             // TOPN includes ties at the N-th boundary value, so the result can have
             // more than N rows (per the official TOPN semantics).
-            let kept: Vec<usize> = if scored.len() > top_n {
+            if scored.len() > top_n {
                 let boundary = scored[top_n - 1].1.clone();
-                scored
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(i, (_, v))| *i < top_n || v.dax_equals(&boundary))
-                    .map(|(_, (idx, _))| idx)
-                    .collect()
-            } else {
-                scored.into_iter().map(|(i, _)| i).collect()
-            };
-            Ok((tbl, kept, base_ctx))
+                let mut keep = top_n;
+                while keep < scored.len() && compare(&scored[keep].1, &boundary) == std::cmp::Ordering::Equal {
+                    keep += 1;
+                }
+                scored.truncate(keep);
+            }
+            Ok((tbl, scored.into_iter().map(|(i, _)| i).collect(), base_ctx))
         }
         Expr::Call { name, args } if name.eq_ignore_ascii_case("FILTER") => {
             if args.len() < 2 {
@@ -875,9 +966,7 @@ fn eval_summarizecolumns<'a>(
     let extensions = parse_name_expr_pairs("SUMMARIZECOLUMNS", &args[ext_start..])?;
 
     let mut eval_ctx = ctx.clone();
-    for f in filter_args {
-        apply_calculate_modifier(f, model, ctx, &mut eval_ctx, row_stack, vars)?;
-    }
+    apply_calculate_filters(filter_args, model, ctx, &mut eval_ctx, row_stack, vars)?;
 
     if group_cols.is_empty() {
         let col_names: Vec<String> = extensions.iter().map(|(n, _)| n.clone()).collect();
