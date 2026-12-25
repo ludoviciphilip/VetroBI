@@ -6,6 +6,8 @@ pub mod pbix;
 pub mod tmdl;
 pub mod tmdl_patch;
 #[cfg(test)]
+mod tests_refresh;
+#[cfg(test)]
 mod tests_report_preserve;
 #[cfg(test)]
 mod tests_tmdl_patch;

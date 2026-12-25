@@ -496,8 +496,9 @@ fn generate_and_load_calendar(
     expr: &str,
     db: &DuckDbStore,
 ) -> Result<ImportedTablePayload, String> {
+    // Sem data inicial legível não há calendário: inventar um mudaria totais.
     let (start_year, start_month, start_day, count) = parse_calendar_params(expr)
-        .unwrap_or((2026, 1, 1, 365));
+        .ok_or_else(|| "data inicial #date(ano, mês, dia) não reconhecida no M".to_string())?;
 
     let start_epoch_days = civil_to_days(start_year, start_month, start_day);
 
@@ -675,7 +676,9 @@ fn parse_and_load_datatable(
                     for (c_idx, (cname, bi_type)) in columns.iter().enumerate() {
                         let raw_val = vals.get(c_idx).map(|s| s.trim()).unwrap_or("");
                         let jv = if raw_val.starts_with('"') && raw_val.ends_with('"') && raw_val.len() >= 2 {
-                            JsonValue::String(raw_val[1..raw_val.len() - 1].to_string())
+                            JsonValue::String(raw_val[1..raw_val.len() - 1].replace("\"\"", "\""))
+                        } else if raw_val.replace(' ', "").eq_ignore_ascii_case("BLANK()") {
+                            JsonValue::Null
                         } else if bi_type == "number" {
                             raw_val
                                 .parse::<f64>()
@@ -981,7 +984,7 @@ fn passes_row_filters(row: &Map<String, JsonValue>, rules: &[RowFilterRule]) -> 
                     Some(JsonValue::Bool(b)) => b.to_string(),
                     _ => String::new(),
                 };
-                if !actual.eq_ignore_ascii_case(expected) {
+                if actual != *expected {
                     return false;
                 }
             }
@@ -992,7 +995,7 @@ fn passes_row_filters(row: &Map<String, JsonValue>, rules: &[RowFilterRule]) -> 
                     Some(JsonValue::Bool(b)) => b.to_string(),
                     _ => String::new(),
                 };
-                if actual.eq_ignore_ascii_case(forbidden) {
+                if actual == *forbidden {
                     return false;
                 }
             }
@@ -1149,6 +1152,17 @@ in
         let mut row_bad = Map::new();
         row_bad.insert("Status".into(), JsonValue::String("Cancelado".into()));
         assert!(!passes_row_filters(&row_bad, &filters));
+    }
+
+    #[test]
+    fn m_text_comparisons_are_case_sensitive() {
+        // Power Query compara texto com Comparer.Ordinal.
+        let filters = extract_row_filters(r#"Table.SelectRows(S, each [Tipo] = "Entrada")"#);
+        let row = |v: &str| Map::from_iter([("Tipo".to_string(), JsonValue::String(v.into()))]);
+        assert!(passes_row_filters(&row("Entrada"), &filters));
+        assert!(!passes_row_filters(&row("ENTRADA"), &filters));
+        let filters = extract_row_filters(r#"Table.SelectRows(S, each [Tipo] <> "Entrada")"#);
+        assert!(passes_row_filters(&row("ENTRADA"), &filters));
     }
 
     #[test]
