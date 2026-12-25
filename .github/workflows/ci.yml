@@ -115,5 +115,10 @@ jobs:
         run: cargo test --lib --test dax_corpus
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
+      # v0.15: the frontend suite also runs on Windows (CRLF checkout, `\\` paths).
+      # Without this, a Windows-only test failure only showed up in release.yml,
+      # after the tag (v0.14.0).
+      - name: Run frontend tests (vitest)
+        run: pnpm test
       - name: Build Tauri release binary + MSI bundle
         run: pnpm tauri build --bundles msi

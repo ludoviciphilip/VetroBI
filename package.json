@@ -12,6 +12,7 @@
     "lint": "tsc --noEmit",
     "lint:strict": "tsc --project tsconfig.strict.json --noEmit",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage.enabled --coverage.provider=v8 --coverage.include=src/**/*.{ts,tsx} --coverage.exclude=src/**/__tests__/** --coverage.reporter=text-summary --coverage.reporter=json-summary",
     "dax:report": "node scripts/dax-conformance-report.mjs"
   },
   "dependencies": {
@@ -37,6 +38,7 @@
     "@types/node": "^22.20.5",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@vitest/coverage-v8": "5.1.1",
     "autoprefixer": "^10.4.21",
     "jsdom": "^31.0.1",
     "tailwindcss": "^4.3.3",
