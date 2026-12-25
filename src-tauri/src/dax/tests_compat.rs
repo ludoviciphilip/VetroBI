@@ -92,7 +92,7 @@ fn no_registered_function_panics_or_is_missing() {
     let model = model();
     let mut failures = Vec::new();
     for function in registry::FUNCTIONS {
-        if function.kind & (registry::VISUAL | registry::CLAUSE) != 0 {
+        if function.kind & (registry::VISUAL | registry::CLAUSE | registry::QUERY) != 0 {
             continue;
         }
         for args in ARGS {
@@ -199,4 +199,38 @@ fn set_functions_use_every_argument() {
 fn single_value_tables_work_as_scalars() {
     num("CALCULATE(VALUES(p[ProdID]), p[Cat] = \"B\")", 3.0);
     refused("VALUES(p[ProdID])");
+}
+
+/// The UI catalog is generated from the registry; `UPDATE_DAX_CATALOG=1
+/// cargo test --lib ui_catalog` rewrites it.
+#[test]
+fn ui_catalog_matches_registry() {
+    let mut functions: Vec<_> = registry::FUNCTIONS.iter().collect();
+    functions.sort_by_key(|f| f.name);
+    let kinds = [
+        (registry::SCALAR, "scalar"),
+        (registry::TABLE, "table"),
+        (registry::MODIFIER, "modifier"),
+        (registry::CLAUSE, "clause"),
+        (registry::VISUAL, "visual"),
+        (registry::QUERY, "query"),
+    ];
+    let entries: Vec<String> = functions
+        .iter()
+        .map(|f| {
+            json!({
+                "name": f.name,
+                "kinds": kinds.iter().filter(|(bit, _)| f.kind & bit != 0).map(|(_, k)| *k).collect::<Vec<_>>(),
+                "limitation": f.limitation,
+            })
+            .to_string()
+        })
+        .collect();
+    let expected = format!("[\n{}\n]\n", entries.join(",\n"));
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/data/daxEngineFunctions.json");
+    if std::env::var("UPDATE_DAX_CATALOG").as_deref() == Ok("1") {
+        std::fs::write(&path, &expected).unwrap();
+    }
+    let actual = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+    assert!(actual == expected, "src/data/daxEngineFunctions.json diverge do motor; rode com UPDATE_DAX_CATALOG=1");
 }
