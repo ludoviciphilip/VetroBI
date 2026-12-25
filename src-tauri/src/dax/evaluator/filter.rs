@@ -724,7 +724,7 @@ fn predicate_columns(expr: &Expr, model: &DaxModel, out: &mut Vec<(String, Strin
 }
 
 /// Scalar functions that only look at the values of their arguments.
-fn is_row_function(name: &str) -> bool {
+pub(super) fn is_row_function(name: &str) -> bool {
     const CONTEXT_FUNCTIONS: &[&str] = &[
         "SUM", "AVERAGE", "AVERAGEA", "MIN", "MINA", "MAX", "MAXA", "COUNT", "COUNTA", "COUNTBLANK", "COUNTROWS",
         "DISTINCTCOUNT", "DISTINCTCOUNTNOBLANK", "MEDIAN", "PRODUCT", "GEOMEAN", "STDEV.S", "STDEV.P", "VAR.S",

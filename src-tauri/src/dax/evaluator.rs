@@ -12,15 +12,20 @@ use std::collections::{HashMap, HashSet};
 // context transition, ...) and the sibling modules' `pub(super)` items are all in scope.
 mod aggregate;
 mod filter;
+mod group;
+mod info;
 mod row;
 mod scalar;
 mod table;
+mod tablefns;
 mod time;
 pub(crate) mod window;
 
 use filter::*;
+use group::*;
 use row::*;
 use table::*;
+use tablefns::*;
 use time::*;
 
 #[derive(Debug, Clone)]
@@ -343,6 +348,10 @@ fn eval_binary(op: &BinaryOp, l: &DaxValue, r: &DaxValue) -> Result<DaxValue, St
                 let delta = l.as_f64().unwrap_or(0.0);
                 return Ok(wrap(rs + delta, r_is_dt));
             }
+            (Some(ls), Some(rs)) if matches!(op, BinaryOp::Add) && (l_is_dt || r_is_dt) => {
+                // DATE(...) + TIME(...): serials add up to a date/time.
+                return Ok(DaxValue::DateTime(ls + rs));
+            }
             (Some(ls), Some(rs)) if matches!(op, BinaryOp::Sub) => {
                 // DateTime - DateTime -> Decimal days (DAX: pure number of days).
                 return Ok(DaxValue::Decimal(ls - rs));
@@ -433,6 +442,10 @@ fn eval_call(
     if let Some(def) = model.udfs.get(&fname) {
         return crate::dax::udf::call_udf(def, args, model, ctx, row_stack, vars);
     }
+    if fname == "{}" {
+        let call = Expr::Call { name: fname, args: args.to_vec() };
+        return table::scalar_from_table(&call, model, ctx, row_stack, vars);
+    }
     let Some(function) = registry::lookup(&fname) else {
         return Err(not_implemented(&fname));
     };
@@ -444,6 +457,7 @@ fn eval_call(
         }
         return Err(match function.kind {
             registry::VISUAL => format!("{fname} só existe em cálculos visuais."),
+            registry::QUERY => format!("{fname} só é aceita em consultas DAX (EVALUATE/DEFINE)."),
             registry::CLAUSE => format!("{fname} só pode ser usada dentro da função que a declara."),
             _ => format!("{fname} só pode ser usada como filtro de CALCULATE/CALCULATETABLE."),
         });
@@ -540,7 +554,17 @@ fn eval_call(
         "ISFILTERED" => filter::eval_isfiltered(args, ctx),
         "ISCROSSFILTERED" => filter::eval_iscrossfiltered(args, model, ctx),
         "ISINSCOPE" | "ISATLEVEL" => filter::eval_isinscope(args, model, ctx),
-        "ISSUBTOTAL" => Ok(DaxValue::Boolean(false)),
+        "ISSUBTOTAL" => group::eval_issubtotal(args),
+        "CONTAINS" => tablefns::eval_contains(args, model, ctx, row_stack, vars),
+        "ISAFTER" | "ISONORAFTER" => {
+            tablefns::eval_is_after(fname == "ISONORAFTER", args, model, ctx, row_stack, vars)
+        }
+        "FIRSTNONBLANKVALUE" | "LASTNONBLANKVALUE" => {
+            tablefns::eval_nonblank_value(fname == "LASTNONBLANKVALUE", args, model, ctx, row_stack, vars)
+        }
+        "RANK.EQ" => tablefns::eval_rank_eq(args, model, ctx, row_stack, vars),
+        "EVALUATEANDLOG" => eval_arg(args, 0, model, ctx, row_stack, vars),
+        "CUSTOMDATA" => Ok(DaxValue::Blank),
         "FIRSTNONBLANK" | "LASTNONBLANK" => {
             filter::eval_first_last_nonblank(&fname, args, model, ctx, row_stack, vars)
         }
@@ -561,7 +585,9 @@ fn eval_call(
             for a in args {
                 eval_args.push(evaluate_ast(a, model, ctx, row_stack, vars)?);
             }
-            if let Some(value) = try_eval_scalar_fn(&fname, &eval_args)? {
+            if let Some(value) = crate::dax::scalar_ext::try_eval(&fname, &eval_args)? {
+                Ok(value)
+            } else if let Some(value) = try_eval_scalar_fn(&fname, &eval_args)? {
                 Ok(value)
             } else {
                 Err(not_implemented(&fname))

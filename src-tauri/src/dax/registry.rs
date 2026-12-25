@@ -15,6 +15,9 @@ pub const CLAUSE: u8 = 8;
 /// Visual calculation (`dax::visual_calcs`).
 pub const VISUAL: u8 = 16;
 
+/// Statement or clause of a DAX query (DEFINE/EVALUATE, DATATABLE).
+pub const QUERY: u8 = 32;
+
 /// Unbounded maximum argument count.
 pub const N: usize = usize::MAX;
 
@@ -41,6 +44,7 @@ const T: u8 = TABLE;
 const M: u8 = MODIFIER;
 const C: u8 = CLAUSE;
 const V: u8 = VISUAL;
+const Q: u8 = QUERY;
 
 pub const FUNCTIONS: &[Function] = &[
     // Logical
@@ -95,6 +99,20 @@ pub const FUNCTIONS: &[Function] = &[
     f("SELECTEDVALUE", S, 1, 2),
     f("USERNAME", S, 0, 0),
     f("USERPRINCIPALNAME", S, 0, 0),
+    f("CONTAINS", S, 3, N),
+    f("CUSTOMDATA", S, 0, 0),
+    f("EVALUATEANDLOG", S | T, 1, 3),
+    f("ISAFTER", S, 2, N),
+    f("ISONORAFTER", S, 2, N),
+    f("RANK.EQ", S, 2, 3),
+    partial("INFO.COLUMNS", T, 0, 0, "colunas ID, TableID, ExplicitName"),
+    partial("INFO.MEASURES", T, 0, 0, "colunas ID, TableID, Name, Expression, FormatString"),
+    partial("INFO.RELATIONSHIPS", T, 0, 0, "colunas ID, From/To TableID e ColumnID, IsActive"),
+    partial("INFO.TABLES", T, 0, 0, "colunas ID, Name"),
+    partial("INFO.VIEW.COLUMNS", T, 0, 0, "colunas ID, Name, Table"),
+    partial("INFO.VIEW.MEASURES", T, 0, 0, "colunas ID, Name, Table, Expression, FormatString"),
+    partial("INFO.VIEW.RELATIONSHIPS", T, 0, 0, "colunas ID, From/To Table e Column, IsActive"),
+    partial("INFO.VIEW.TABLES", T, 0, 0, "colunas ID, Name"),
     // Aggregation
     f("AVERAGE", S, 1, 1),
     f("AVERAGEA", S, 1, 1),
@@ -148,6 +166,11 @@ pub const FUNCTIONS: &[Function] = &[
     f("REMOVEFILTERS", M, 0, N),
     f("USERELATIONSHIP", M, 2, 2),
     f("CROSSFILTER", M, 3, 3),
+    f("ALLNOBLANKROW", T | M, 1, N),
+    f("ALLCROSSFILTERED", M, 1, 1),
+    f("FILTERS", T, 1, 1),
+    f("FIRSTNONBLANKVALUE", S, 2, 2),
+    f("LASTNONBLANKVALUE", S, 2, 2),
     // Relationship
     f("RELATED", S, 1, 1),
     f("RELATEDTABLE", T, 1, 1),
@@ -167,6 +190,17 @@ pub const FUNCTIONS: &[Function] = &[
     f("TOPN", T, 2, N),
     f("UNION", T, 2, N),
     f("VALUES", T, 1, N),
+    f("CURRENTGROUP", T, 0, 0),
+    f("GENERATE", T, 2, 2),
+    f("GENERATEALL", T, 2, 2),
+    f("GROUPBY", T, 1, N),
+    f("IGNORE", C, 1, 1),
+    partial("NATURALINNERJOIN", T, 2, 2, "junta por colunas em comum; não por relacionamento"),
+    partial("NATURALLEFTOUTERJOIN", T, 2, 2, "junta por colunas em comum; não por relacionamento"),
+    f("ROLLUP", C, 1, N),
+    partial("ROLLUPADDISSUBTOTAL", C, 2, N, "sem filtros de total/nível"),
+    f("ROLLUPGROUP", C, 1, N),
+    f("ROW", T, 2, N),
     // Time intelligence
     f("CLOSINGBALANCEMONTH", S, 2, 3),
     f("CLOSINGBALANCEQUARTER", S, 2, 3),
@@ -213,7 +247,31 @@ pub const FUNCTIONS: &[Function] = &[
     f("RANKX", S, 2, 5),
     f("ROWNUMBER", S, 0, N),
     f("WINDOW", T, 1, N),
+    // Statistical distributions
+    f("BETA.DIST", S, 4, 6),
+    f("BETA.INV", S, 3, 5),
+    f("CHISQ.DIST", S, 3, 3),
+    f("CHISQ.DIST.RT", S, 2, 2),
+    f("CHISQ.INV", S, 2, 2),
+    f("CHISQ.INV.RT", S, 2, 2),
+    f("CONFIDENCE.NORM", S, 3, 3),
+    f("CONFIDENCE.T", S, 3, 3),
+    f("EXPON.DIST", S, 3, 3),
+    f("NORM.DIST", S, 4, 4),
+    f("NORM.INV", S, 3, 3),
+    f("NORM.S.DIST", S, 2, 2),
+    f("NORM.S.INV", S, 1, 1),
+    f("POISSON.DIST", S, 3, 3),
+    f("T.DIST", S, 3, 3),
+    f("T.DIST.2T", S, 2, 2),
+    f("T.DIST.RT", S, 2, 2),
+    f("T.INV", S, 2, 2),
+    f("T.INV.2T", S, 2, 2),
     // Math and trig
+    f("ACOT", S, 1, 1),
+    f("ACOTH", S, 1, 1),
+    f("COT", S, 1, 1),
+    f("COTH", S, 1, 1),
     f("ABS", S, 1, 1),
     f("ACOS", S, 1, 1),
     f("ACOSH", S, 1, 1),
@@ -304,7 +362,19 @@ pub const FUNCTIONS: &[Function] = &[
     f("WEEKNUM", S, 1, 2),
     f("YEAR", S, 1, 1),
     f("YEARFRAC", S, 2, 3),
+    f("HOUR", S, 1, 1),
+    f("MINUTE", S, 1, 1),
+    f("SECOND", S, 1, 1),
+    f("TIME", S, 3, 3),
+    f("TIMEVALUE", S, 1, 1),
+    f("UTCNOW", S, 0, 0),
+    f("UTCTODAY", S, 0, 0),
     // Financial
+    f("CUMIPMT", S, 6, 6),
+    f("CUMPRINC", S, 6, 6),
+    f("ISPMT", S, 4, 4),
+    f("PDURATION", S, 3, 3),
+    f("RRI", S, 3, 3),
     f("DB", S, 4, 5),
     f("DDB", S, 4, 5),
     f("EFFECT", S, 2, 2),
@@ -320,6 +390,15 @@ pub const FUNCTIONS: &[Function] = &[
     f("SYD", S, 4, 4),
     f("XIRR", S, 3, 5),
     f("XNPV", S, 4, 4),
+    // Queries
+    f("COLUMN", Q, 0, N),
+    partial("DATATABLE", Q, 3, N, "só em EVALUATE, DEFINE TABLE e tabelas calculadas"),
+    f("DEFINE", Q, 0, N),
+    f("EVALUATE", Q, 0, N),
+    f("MEASURE", Q, 0, N),
+    f("ORDER BY", Q, 0, N),
+    f("START AT", Q, 0, N),
+    f("VAR", Q, 0, N),
     // Visual calculations
     f("COLLAPSE", V, 1, N),
     f("COLLAPSEALL", V, 1, N),
