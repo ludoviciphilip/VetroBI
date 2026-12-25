@@ -66,6 +66,13 @@ pub fn open_pbix_file(path: &Path) -> Result<PbiProjectSummary, String> {
         }
     }
 
+    warnings.extend(crate::pbi::pbip::unsupported_visual_warnings(&pages));
+    if pages.iter().flat_map(|p| &p.visuals).any(|v| matches!(v.visual_type.as_str(), "shape" | "image")) {
+        warnings.push(
+            "Formas e imagens de um .pbix entram como marcadores: a formatação e o arquivo da imagem não são importados (o .pbix original não é alterado).".to_string(),
+        );
+    }
+
     if has_data_model_bin && !has_data_model_schema {
         warnings.push(
             "Este .pbix usa modelo VertiPaq binário compactado (DataModel sem DataModelSchema). O layout das páginas/visuais e scripts Power Query (M) foram extraídos; para importar tabelas, relacionamentos e medidas DAX completos, salve o projeto como .pbip (TMDL) no Power BI Desktop."

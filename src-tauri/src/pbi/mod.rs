@@ -1,9 +1,12 @@
 pub mod m_loader;
 pub mod pbip;
 pub mod pbip_writer;
+pub(crate) mod pbir_preserve;
 pub mod pbix;
 pub mod tmdl;
 pub mod tmdl_patch;
+#[cfg(test)]
+mod tests_report_preserve;
 
 use crate::engine::ImportedTablePayload;
 use encoding_rs::{UTF_16BE, UTF_16LE};
@@ -329,8 +332,32 @@ pub struct PbiVisualMeta {
     /// keys/sub-keys VetroBI actually controls get overwritten.
     /// `None` for legacy `Report/Layout` imports (different JSON shape;
     /// not mergeable into PBIR) or projects saved before this fix.
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub raw_json: Option<serde_json::Value>,
+    /// v0.15: o texto original do `visual.json` (CRLF incluído). O app o
+    /// guarda no projeto e devolve na exportação (`ExportVisualPayload::raw_text`).
+    #[serde(default)]
+    pub raw_text: Option<String>,
+    /// v0.15: só `.pbix` (`Report/Layout`) e só visuais que o VetroBI não
+    /// desenha: os campos por papel (`Category`, `Size`...), para a exportação
+    /// `.pbip` não perder os dados do visual.
+    #[serde(default)]
+    pub projections: Vec<PbiRoleProjections>,
+    /// v0.15: forma estática (`objects.shape[].properties.tileShape`).
+    #[serde(default)]
+    pub shape_kind: Option<String>,
+    #[serde(default)]
+    pub shape_fill: Option<String>,
+    /// Imagem registrada no relatório, como `data:` URL.
+    #[serde(default)]
+    pub image_data_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PbiRoleProjections {
+    pub role: String,
+    pub query_refs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -345,8 +372,11 @@ pub struct PbiPageMeta {
     pub filters: Vec<PbiFilterMeta>,
     /// Fix (v0.14 lossless .pbip export, item 3): original `page.json`
     /// object. See `PbiVisualMeta::raw_json`.
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub raw_json: Option<serde_json::Value>,
+    /// v0.15: texto original do `page.json` (ver `PbiVisualMeta::raw_text`).
+    #[serde(default)]
+    pub raw_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -438,13 +468,22 @@ pub fn decode_utf8_or_utf16(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).to_string()
 }
 
+/// Nomes de `visualType` conforme a documentação de temas do Microsoft Learn
+/// (`power-bi/create-reports/report-themes-json-examples`): `columnChart` e
+/// `barChart` são os EMPILHADOS; os agrupados levam o prefixo `clustered`.
+/// O que o VetroBI não desenha vira `"unsupported"` (marcador que volta
+/// intacto na exportação) — nunca um gráfico de colunas.
 pub fn map_pbi_visual_type(raw: &str) -> &'static str {
     let lower = raw.trim().to_lowercase();
     match lower.as_str() {
-        "clusteredcolumnchart" | "columnchart" => "column",
-        "stackedcolumnchart" | "hundredpercentstackedcolumnchart" => "stacked-column",
-        "clusteredbarChart" | "clustered-barchart" | "clusteredbarchart" | "barchart" => "bar",
-        "stackedbarchart" | "hundredpercentstackedbarchart" => "stacked-bar",
+        "clusteredcolumnchart" => "column",
+        // `stackedColumnChart`/`stackedBarChart`: gravados pelo VetroBI <= 0.14.
+        "columnchart" | "stackedcolumnchart" => "stacked-column",
+        "hundredpercentstackedcolumnchart" => "hundred-stacked-column",
+        "clusteredbarchart" => "bar",
+        "barchart" | "stackedbarchart" => "stacked-bar",
+        "hundredpercentstackedbarchart" => "hundred-stacked-bar",
+        "ribbonchart" => "ribbon",
         "linechart" => "line",
         "areachart" | "stackedareachart" => "area",
         "lineclusteredcolumncombochart" | "linestackedcolumncombochart" => "combo",
@@ -463,7 +502,27 @@ pub fn map_pbi_visual_type(raw: &str) -> &'static str {
         "slicer" | "advancedslicervisual" => "slicer",
         "actionbutton" => "action-button",
         "textbox" => "textbox",
-        _ => "column",
+        "shape" | "basicshape" => "shape",
+        "image" => "image",
+        _ => "unsupported",
+    }
+}
+
+/// O mapeamento do VetroBI <= 0.14 (tudo que era desconhecido virava
+/// `"column"`, 100% virava empilhado). Serve para reconhecer, num projeto
+/// salvo antes, que o tipo gravado é só o fallback antigo do visual que está
+/// no disco — e então não sobrescrevê-lo na exportação.
+pub fn map_pbi_visual_type_v014(raw: &str) -> &'static str {
+    match raw.trim().to_lowercase().as_str() {
+        "columnchart" => "column",
+        "barchart" => "bar",
+        "hundredpercentstackedcolumnchart" => "stacked-column",
+        "hundredpercentstackedbarchart" => "stacked-bar",
+        "ribbonchart" | "shape" | "basicshape" | "image" => "column",
+        _ => match map_pbi_visual_type(raw) {
+            "unsupported" => "column",
+            other => other,
+        },
     }
 }
 
@@ -715,11 +774,22 @@ pub fn parse_legacy_report_json(json_str: &str) -> Result<Vec<PbiPageMeta>, Stri
                 let mut legend_field: Option<String> = None;
                 let mut value_fields = Vec::new();
                 let mut drill_fields: Vec<String> = Vec::new();
+                let mut projections: Vec<PbiRoleProjections> = Vec::new();
 
                 if let Some(projs) = sv.get("projections").and_then(|p| p.as_object()) {
                     for (role, items) in projs {
                         let role_l = role.to_lowercase();
                         let Some(arr) = items.as_array() else { continue };
+                        if matches!(mapped_type.as_str(), "unsupported" | "ribbon") {
+                            projections.push(PbiRoleProjections {
+                                role: role.clone(),
+                                query_refs: arr
+                                    .iter()
+                                    .filter_map(|i| i.get("queryRef").and_then(|v| v.as_str()))
+                                    .map(str::to_string)
+                                    .collect(),
+                            });
+                        }
                         for item in arr {
                             let Some(qref) = item.get("queryRef").and_then(|v| v.as_str()) else {
                                 continue;
@@ -805,6 +875,11 @@ pub fn parse_legacy_report_json(json_str: &str) -> Result<Vec<PbiPageMeta>, Stri
                     // Legacy `Report/Layout` JSON isn't PBIR-shaped, so it
                     // can't be used as a merge base on export.
                     raw_json: None,
+                    raw_text: None,
+                    projections,
+                    shape_kind: None,
+                    shape_fill: None,
+                    image_data_url: None,
                 });
             }
         }
@@ -817,6 +892,7 @@ pub fn parse_legacy_report_json(json_str: &str) -> Result<Vec<PbiPageMeta>, Stri
             visuals,
             filters: Vec::new(),
             raw_json: None,
+            raw_text: None,
         });
     }
 

@@ -187,6 +187,8 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
         warnings.push("Pasta .Report não encontrada ao lado do arquivo .pbip.".to_string());
     }
 
+    warnings.extend(unsupported_visual_warnings(&pages));
+
     let loaded_tables = if let Some(store) = db {
         m_loader::materialize_pbip_tables(&tables, root_dir, store, &mut warnings)
     } else {
@@ -212,6 +214,42 @@ pub fn open_pbip_project(input_path: &Path, db: Option<&DuckDbStore>) -> Result<
         cultures_raw,
         hidden_tables_raw,
     })
+}
+
+/// Lista, por página, o que o VetroBI não desenha (aparece como marcador e
+/// volta intacto na exportação).
+pub(crate) fn unsupported_visual_warnings(pages: &[PbiPageMeta]) -> Vec<String> {
+    pages
+        .iter()
+        .flat_map(|p| {
+            p.visuals.iter().filter(|v| v.visual_type == "unsupported").map(move |v| {
+                format!(
+                    "Página '{}': o visual '{}' não é suportado; aparece como marcador e volta intacto na exportação .pbip.",
+                    p.name, v.original_visual_type
+                )
+            })
+        })
+        .collect()
+}
+
+fn pbip_folders_of(pbip: &Path) -> Option<(Option<PathBuf>, Option<PathBuf>)> {
+    if !pbip.extension().is_none_or(|e| e.eq_ignore_ascii_case("pbip")) {
+        return None;
+    }
+    let file = resolve_pbip_file(pbip).ok()?;
+    let root = file.parent()?;
+    let json: JsonValue = serde_json::from_str(&fs::read_to_string(&file).ok()?).unwrap_or(JsonValue::Null);
+    Some(discover_pbip_folders(root, file.file_stem()?.to_str()?, &json))
+}
+
+/// Pasta `.Report` de um `.pbip` existente.
+pub(crate) fn report_dir_of(pbip: &Path) -> Option<PathBuf> {
+    pbip_folders_of(pbip)?.0
+}
+
+/// Pasta `.SemanticModel` de um `.pbip` existente.
+pub(crate) fn semantic_dir_of(pbip: &Path) -> Option<PathBuf> {
+    pbip_folders_of(pbip)?.1
 }
 
 fn resolve_pbip_file(path: &Path) -> Result<PathBuf, String> {
@@ -360,7 +398,16 @@ fn parse_pbir_pages(pages_dir: &Path) -> Vec<PbiPageMeta> {
                     let vj_path = vdir.join("visual.json");
                     if let Ok(vraw) = fs::read_to_string(&vj_path) {
                         if let Ok(vj) = serde_json::from_str::<JsonValue>(&vraw) {
-                            if let Some(vmeta) = parse_pbir_visual_json(&vj, &id, v_idx) {
+                            if let Some(mut vmeta) = parse_pbir_visual_json(&vj, &id, v_idx) {
+                                vmeta.raw_text = Some(vraw.clone());
+                                if vmeta.visual_type == "image" {
+                                    // pages_dir = <Report>/definition/pages
+                                    if let (Some(rep), Some(obj)) =
+                                        (pages_dir.parent().and_then(Path::parent), vj.get("visual"))
+                                    {
+                                        vmeta.image_data_url = load_pbir_image(obj, rep);
+                                    }
+                                }
                                 visuals.push(vmeta);
                             }
                         }
@@ -377,6 +424,7 @@ fn parse_pbir_pages(pages_dir: &Path) -> Vec<PbiPageMeta> {
             visuals,
             filters: page_filters,
             raw_json: Some(pj.clone()),
+            raw_text: Some(raw.clone()),
         });
     }
 
@@ -392,13 +440,6 @@ fn parse_pbir_visual_json(vj: &JsonValue, page_id: &str, v_idx: usize) -> Option
         .to_string();
 
     let orig_lower = orig_type.to_lowercase();
-    if matches!(
-        orig_lower.as_str(),
-        "shape" | "image" | "basicshape"
-    ) {
-        return None;
-    }
-
     let mut mapped_type = map_pbi_visual_type(&orig_type).to_string();
 
     let pos = vj.get("position");
@@ -505,6 +546,15 @@ fn parse_pbir_visual_json(vj: &JsonValue, page_id: &str, v_idx: usize) -> Option
     } else {
         None
     };
+    let shape_kind = (mapped_type == "shape")
+        .then(|| extract_pbir_object_literal(visual_obj, "shape", "tileShape"))
+        .flatten();
+    let shape_fill = (mapped_type == "shape").then(|| extract_pbir_shape_fill(visual_obj)).flatten();
+    let text_content = if mapped_type == "shape" {
+        extract_pbir_object_literal(visual_obj, "text", "text")
+    } else {
+        text_content
+    };
     let filters = extract_pbir_filters(vj);
     let (sort_field, sort_order) =
         extract_pbir_sort_definition(visual_obj, category_field.as_deref(), &value_fields);
@@ -596,7 +646,81 @@ fn parse_pbir_visual_json(vj: &JsonValue, page_id: &str, v_idx: usize) -> Option
         matrix_row_totals: matrix_totals.0,
         matrix_column_totals: matrix_totals.1,
         raw_json: Some(vj.clone()),
+        raw_text: None,
+        projections: Vec::new(),
+        shape_kind,
+        shape_fill,
+        image_data_url: None,
     })
+}
+
+/// Primeiro literal `objects.<card>[*].properties.<prop>` (sem as aspas).
+fn extract_pbir_object_literal(visual_obj: &JsonValue, card: &str, prop: &str) -> Option<String> {
+    visual_obj
+        .get("objects")?
+        .get(card)?
+        .as_array()?
+        .iter()
+        .find_map(|c| c.get("properties")?.get(prop)?.get("expr")?.get("Literal")?.get("Value")?.as_str())
+        .map(strip_pbir_literal)
+}
+
+/// Cor de preenchimento de uma forma quando é um literal `'#RRGGBB'`; cor de
+/// tema (`ThemeDataColor`) fica `None` e a UI usa a cor neutra.
+fn extract_pbir_shape_fill(visual_obj: &JsonValue) -> Option<String> {
+    visual_obj.get("objects")?.get("fill")?.as_array()?.iter().find_map(|c| {
+        c.get("properties")?
+            .get("fillColor")?
+            .get("solid")?
+            .get("color")?
+            .get("expr")?
+            .get("Literal")?
+            .get("Value")?
+            .as_str()
+            .map(strip_pbir_literal)
+    })
+}
+
+/// Imagem local de um visual `image` (`ResourcePackageItem` em
+/// `objects.general[].properties.imageUrl`, arquivo em
+/// `StaticResources/RegisteredResources`), como `data:` URL.
+fn load_pbir_image(visual_obj: &JsonValue, report_dir: &Path) -> Option<String> {
+    let item = visual_obj.get("objects")?.get("general")?.as_array()?.iter().find_map(|c| {
+        c.get("properties")?.get("imageUrl")?.get("expr")?.get("ResourcePackageItem")?.get("ItemName")?.as_str()
+    })?;
+    // Só um nome de arquivo: nada de caminhos vindos do projeto.
+    if item.contains(['/', '\\']) || item.contains("..") {
+        return None;
+    }
+    let mime = match item.rsplit('.').next()?.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    let path = report_dir.join("StaticResources").join("RegisteredResources").join(item);
+    // ponytail: a imagem vai embutida no projeto salvo; acima de 5 MB fica só o marcador.
+    if fs::metadata(&path).ok()?.len() > 5 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    Some(format!("data:{mime};base64,{}", base64_encode(&bytes)))
+}
+
+/// Base64 padrão (RFC 4648), para não acrescentar uma dependência só por isto.
+pub(crate) fn base64_encode(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { ABC[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
 }
 
 /// Reads the first entry of PBIR `visual.query.sortDefinition.sort` into a
