@@ -19,8 +19,11 @@ import { useBiStore } from '../../store/useBiStore';
 import { ModelMemoryPanel } from './ModelMemoryPanel';
 import { formatCurrency } from '../../lib/formatter';
 import { CalculationGroup, CalculationItem, RlsRole } from '../../types/bi';
+import { useTranslation } from '../../i18n';
+import { queryPath } from '../report/visuals/queryMetric';
 
 export const GovernanceView: React.FC = () => {
+  const { t } = useTranslation();
   const {
     rlsRoles,
     activeRole,
@@ -606,18 +609,28 @@ export const GovernanceView: React.FC = () => {
                 </div>
               ) : (
                 <div className="space-y-2">
-                  <div className="grid grid-cols-4 font-bold text-slate-500 text-[10px] border-b pb-2">
+                  <div className="grid grid-cols-5 font-bold text-slate-500 text-[10px] border-b pb-2">
                     <span>Visual</span>
                     <span>Tempo de Consulta (DAX)</span>
                     <span>Tempo de Render</span>
                     <span>Linhas Retornadas</span>
+                    <span>{t.performance.path}</span>
                   </div>
                   {performanceMetrics.map((metric, idx) => (
-                    <div key={idx} className="grid grid-cols-4 items-center text-slate-700 py-1.5 border-b border-slate-100 last:border-none">
+                    <div key={idx} className="grid grid-cols-5 items-center text-slate-700 py-1.5 border-b border-slate-100 last:border-none">
                       <span className="font-bold text-slate-900 truncate">{metric.visualTitle}</span>
                       <span className="font-mono text-emerald-600 font-bold">{metric.queryTimeMs} ms</span>
                       <span className="font-mono text-blue-600">{metric.renderTimeMs} ms</span>
                       <span className="text-slate-500">{metric.rowCount}</span>
+                      <span className="font-bold text-slate-700">
+                        {metric.engine &&
+                          (metric.engine === 'duckdb' && metric.diagnostic
+                            ? t.performance.partial
+                            : t.performance[queryPath(metric.engine, metric.diagnostic)])}
+                      </span>
+                      {metric.diagnostic && (
+                        <span className="col-span-5 text-[10px] text-slate-500 break-words">{metric.diagnostic}</span>
+                      )}
                     </div>
                   ))}
                 </div>

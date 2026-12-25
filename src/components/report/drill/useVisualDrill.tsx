@@ -43,6 +43,7 @@ import { HierarchicalMatrix } from './HierarchicalMatrix';
 // abaixo — para a exportação CSV/Excel nunca divergir do que a tela mostra.
 import { buildMatrixGrid } from './matrixGrid';
 import { buildExportFromMatrix, MatrixExportTable } from '../../../lib/visualExport';
+import { recordQueryMetric } from '../visuals/queryMetric';
 
 /** Tipo da coluna de um campo do visual ("Tabela.Coluna" ou só "Coluna"). */
 export function makeColumnTypeLookup(tables: Table[], baseTableId: string) {
@@ -197,7 +198,10 @@ export function useVisualDrill(visual: Visual, filters: Filter[], opts: VisualDr
         ...baseNativeRequest(visual, filters),
         categoryLevels: toNativeLevels(groupLv),
         drillFilters: toNativeDrillFilters(drillFilters),
-      }).then(r => levelsFromNative(r, groupLv))
+      }).then(r => {
+        recordQueryMetric(visual, r);
+        return levelsFromNative(r, groupLv);
+      })
   );
 
   const sortedChart = useMemo(() => {
@@ -354,7 +358,10 @@ export function useVisualDrill(visual: Visual, filters: Filter[], opts: VisualDr
               matrixColumnSubtotalsEnabled: dc.matrixFormat?.columnSubtotalsEnabled,
             }
           : {}),
-      }).then(r => matrixFromNativeWithColumns(r, matrixLevels, matrixColumnLevels))
+      }).then(r => {
+        recordQueryMetric(visual, r);
+        return matrixFromNativeWithColumns(r, matrixLevels, matrixColumnLevels);
+      })
   );
 
   const canExpandMatrix = expansion.depth < matrixLevels.length - 1 || expansion.collapsed.length > 0;

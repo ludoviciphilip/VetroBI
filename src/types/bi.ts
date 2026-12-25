@@ -607,6 +607,10 @@ export interface PerformanceMetric {
   queryTimeMs: number;
   renderTimeMs: number;
   rowCount: number;
+  /** `'duckdb'` (SQL pushdown) ou `'rust-native'` (motor DAX). */
+  engine?: string;
+  /** Qual caminho rápido respondeu, ou por que o DuckDB recusou. */
+  diagnostic?: string;
 }
 
 export type ActiveView = 'report' | 'data' | 'model' | 'query' | 'metabase' | 'dashboard' | 'governance' | 'daxquery' | 'daxcompliance';

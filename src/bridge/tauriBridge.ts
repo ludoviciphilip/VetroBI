@@ -898,6 +898,9 @@ export interface NativeVisualQueryResult {
    * consulta ou falha). Mostrado pelo Performance Analyzer.
    */
   engine: 'duckdb' | 'rust-native' | string;
+  /** Qual caminho rápido respondeu, ou por que o DuckDB recusou (todo o
+   * visual ou parte dele). */
+  diagnostic?: string;
   /** v0.10 Frente G: chave de cada nível por categoria (alinhado com `categories`). */
   categoryKeys?: unknown[][];
   /** v0.12 (blank-protocol): chave TIPADA de cada série de legenda (alinhado
