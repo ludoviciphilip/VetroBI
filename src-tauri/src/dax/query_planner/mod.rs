@@ -163,6 +163,10 @@ pub struct NativeVisualQueryResult {
     pub legend_keys: Vec<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matrix: Option<NativeMatrixResult>,
+    /// Why the SQL pushdown didn't answer (all or part of) this visual, or
+    /// which fast path did: shown by the Performance Analyzer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<String>,
 }
 
 pub fn execute_visual_query(
@@ -194,7 +198,13 @@ pub fn execute_visual_query_with_conn(
                         "pushdown: fallback para o motor DAX (visual '{}'): {}",
                         req.visual_id, reason
                     );
-                    execute_visual_query_dax(model, req, t0)
+                    execute_visual_query_dax(model, req, t0).map(|mut r| {
+                        r.diagnostic = Some(match r.diagnostic.take() {
+                            Some(fast) => format!("{fast}; {reason}"),
+                            None => reason,
+                        });
+                        r
+                    })
                 }
             }
         } else {
@@ -241,6 +251,7 @@ fn execute_visual_query_dax(
             category_keys: Vec::new(),
             legend_keys: Vec::new(),
             matrix: None,
+            diagnostic: None,
         });
     }
 
@@ -270,6 +281,7 @@ fn execute_visual_query_dax(
             category_keys: Vec::new(),
             legend_keys: Vec::new(),
             matrix: None,
+            diagnostic: None,
         });
     }
 
@@ -308,6 +320,7 @@ fn execute_visual_query_dax(
             category_keys: cat_keys,
             legend_keys: Vec::new(),
             matrix: None,
+            diagnostic: None,
         });
     }
 
@@ -390,6 +403,7 @@ fn execute_visual_query_dax(
             category_keys: kept_cat_keys.into_iter().map(|k| vec![k]).collect(),
             legend_keys: kept_leg_keys,
             matrix: None,
+            diagnostic: None,
         });
     }
 
@@ -399,13 +413,16 @@ fn execute_visual_query_dax(
         .iter()
         .map(|yf| yf.trim().trim_start_matches('Σ').trim().to_string())
         .collect();
+    let mut fast_path = None;
     let (kept_cats, kept_cat_keys, grid) = if let Some(fast) =
         try_vectorized_group_agg(model, &base_ctx, &cat_tbl_name, &cat_col, &y_names, &req.table_id, agg)
     {
+        fast_path = Some("caminho rápido (tabela única)");
         fast
     } else if let Some(fast) =
         try_vectorized_star_group_agg(model, &base_ctx, &cat_tbl_name, &cat_col, &y_names, &req.table_id, agg)
     {
+        fast_path = Some("caminho rápido (estrela)");
         fast
     } else {
         // v0.12 Frente B: `cat_entries` (and its `relationship_orphans_exist`
@@ -454,6 +471,7 @@ fn execute_visual_query_dax(
         category_keys: kept_cat_keys.into_iter().map(|k| vec![k]).collect(),
         legend_keys: Vec::new(),
         matrix: None,
+        diagnostic: fast_path.map(str::to_string),
     })
 }
 

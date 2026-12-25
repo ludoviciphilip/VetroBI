@@ -102,11 +102,19 @@ pub(crate) fn eval_field_opt(
             if nums.is_empty() {
                 return None;
             }
+            let sum = || {
+                let s: f64 = nums.iter().sum();
+                if tbl.col_types[cidx] == crate::dax::ColumnType::Currency {
+                    crate::dax::value::snap_currency(s)
+                } else {
+                    s
+                }
+            };
             Some(match agg.to_uppercase().as_str() {
-                "AVG" | "AVERAGE" => nums.iter().sum::<f64>() / nums.len() as f64,
+                "AVG" | "AVERAGE" => sum() / nums.len() as f64,
                 "MIN" => nums.iter().copied().fold(f64::INFINITY, f64::min),
                 "MAX" => nums.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-                _ => nums.iter().sum(),
+                _ => sum(),
             })
         }
     }

@@ -221,6 +221,7 @@ pub(super) fn eval_x_aggregate(
     }
     let mut vals = Vec::new();
     let mut all_datetime = true;
+    let mut all_currency = true;
     for r_idx in row_indices {
         let mut next_stack = row_stack.to_vec();
         next_stack.push(RowContext { table: table_data, row_idx: r_idx });
@@ -229,6 +230,7 @@ pub(super) fn eval_x_aggregate(
             if !matches!(v, DaxValue::DateTime(_)) {
                 all_datetime = false;
             }
+            all_currency &= matches!(v, DaxValue::Currency(_));
             if let Some(n) = v.as_f64() {
                 vals.push(n);
             }
@@ -237,9 +239,17 @@ pub(super) fn eval_x_aggregate(
     if vals.is_empty() {
         return Ok(DaxValue::Blank);
     }
+    let sum = || {
+        let s: f64 = vals.iter().sum();
+        if all_currency {
+            crate::dax::value::snap_currency(s)
+        } else {
+            s
+        }
+    };
     let res = match fname {
-        "SUMX" => Some(vals.iter().sum()),
-        "AVERAGEX" => Some(vals.iter().sum::<f64>() / vals.len() as f64),
+        "SUMX" => Some(sum()),
+        "AVERAGEX" => Some(sum() / vals.len() as f64),
         "MINX" => Some(vals.iter().copied().fold(f64::INFINITY, f64::min)),
         "MAXX" => Some(vals.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
         "COUNTX" => Some(vals.len() as f64),
@@ -514,9 +524,17 @@ pub(super) fn eval_column_agg(
     if nums.is_empty() {
         return Ok(DaxValue::Blank);
     }
+    let sum = || {
+        let s: f64 = nums.iter().sum();
+        if tbl.col_types[cidx] == crate::dax::ColumnType::Currency {
+            crate::dax::value::snap_currency(s)
+        } else {
+            s
+        }
+    };
     let out = match func {
-        "SUM" => Some(nums.iter().sum()),
-        "AVERAGE" | "AVERAGEA" => Some(nums.iter().sum::<f64>() / nums.len() as f64),
+        "SUM" => Some(sum()),
+        "AVERAGE" | "AVERAGEA" => Some(sum() / nums.len() as f64),
         "MINA" => Some(nums.iter().copied().fold(f64::INFINITY, f64::min)),
         "MAXA" => Some(nums.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
         "MEDIAN" => calc_median(&nums),

@@ -15,7 +15,7 @@ use crate::dax::{DaxMeasureInput, DaxModelSyncPayload, DaxRelationshipInput, Dax
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-fn open_mem() -> Connection {
+pub(super) fn open_mem() -> Connection {
     Connection::open_in_memory().expect("open duckdb in-memory")
 }
 
@@ -273,7 +273,7 @@ fn calculate_simple_column_filter_measure_matches_dax() {
 }
 
 #[test]
-fn inactive_relationship_rejects_pushdown_and_dax_fallback_stays_correct() {
+fn inactive_relationship_does_not_propagate_in_pushdown_either() {
     let conn = open_mem();
     conn.execute_batch(
         "CREATE TABLE dCategoria (Id INTEGER, Nome VARCHAR);
@@ -300,14 +300,8 @@ fn inactive_relationship_rejects_pushdown_and_dax_fallback_stays_correct() {
         vec![],
     );
     let r = req("column", Some("dCategoria.Nome"), &["Valor"], Some("SUM"));
-    let rejected = try_pushdown(&model, &conn, &r, "SUM", Instant::now());
-    assert!(rejected.is_err(), "pushdown must reject an inactive relationship, not approximate it");
-
-    let via_conn = execute_visual_query_with_conn(&model, &r, Some(&conn)).unwrap();
-    let direct_dax = execute_visual_query(&model, &r).unwrap();
-    assert_eq!(via_conn.engine, "rust-native");
-    assert_eq!(via_conn.categories, direct_dax.categories);
-    assert_eq!(via_conn.series[0].data, direct_dax.series[0].data);
+    // An inactive relationship filters nothing: every member gets the total.
+    assert_parity(&model, &conn, &r, "SUM");
 }
 
 #[test]
@@ -540,7 +534,7 @@ fn distinctcount_counts_blank_as_a_value() {
 /// on that column. Pushdown's shared `WHERE` can't express a per-series
 /// override, so it must reject and fall back to the (correct) DAX engine.
 #[test]
-fn calculate_filter_overriding_outer_filter_falls_back_to_dax() {
+fn calculate_filter_replaces_the_outer_filter_on_the_same_column() {
     let conn = open_mem();
     conn.execute_batch(
         "CREATE TABLE dCategoria (Id INTEGER, Nome VARCHAR);
@@ -577,15 +571,9 @@ fn calculate_filter_overriding_outer_filter_falls_back_to_dax() {
         values: vec![serde_json::json!("Norte")],
         operator: None,
     });
-    assert!(
-        try_pushdown(&model, &conn, &r, "SUM", Instant::now()).is_err(),
-        "pushdown must refuse to intersect a CALCULATE filter with an outer filter on the same column"
-    );
-    let via_conn = execute_visual_query_with_conn(&model, &r, Some(&conn)).unwrap();
-    let direct_dax = execute_visual_query(&model, &r).unwrap();
-    assert_eq!(via_conn.engine, "rust-native");
-    assert_eq!(via_conn.series[0].data, direct_dax.series[0].data);
+    assert_parity(&model, &conn, &r, "SUM");
     // Sul total per category, unaffected by the outer Norte filter.
+    let direct_dax = execute_visual_query(&model, &r).unwrap();
     assert_eq!(direct_dax.series[0].data, vec![Some(50.0), Some(10.0)]);
 }
 
@@ -695,7 +683,7 @@ fn circular_measure_reference_errors_instead_of_overflowing_stack() {
 /// and `pushdown::try_pushdown`'s guard) and fall back to the DAX engine,
 /// never approximate with e.g. `MIN()`.
 #[test]
-fn case_insensitive_grouping_folds_to_one_member_and_pushdown_falls_back() {
+fn case_insensitive_grouping_folds_to_one_member() {
     let conn = open_mem();
     conn.execute_batch(
         "CREATE TABLE dRegiao (Id INTEGER, Nome VARCHAR);
@@ -721,18 +709,10 @@ fn case_insensitive_grouping_folds_to_one_member_and_pushdown_falls_back() {
     );
     let r = req("column", Some("dRegiao.Nome"), &["Valor"], Some("SUM"));
 
-    // Pushdown must refuse (case collision on the grouping column) rather
-    // than silently pick the wrong label.
-    assert!(
-        try_pushdown(&model, &conn, &r, "SUM", Instant::now()).is_err(),
-        "pushdown must reject a grouping column with case-folded duplicates"
-    );
-
-    // The DAX engine folds Id 1/2/4 (Norte/norte/NORTE) into one member,
-    // labelled "Norte" (the first loaded, Id=1), summing 10+20+40=70; Sul
-    // stays separate at 5.
+    // Id 1/2/4 (Norte/norte/NORTE) fold into one member, labelled "Norte"
+    // (the first loaded, Id=1), summing 10+20+40=70; Sul stays separate at 5.
+    assert_parity(&model, &conn, &r, "SUM");
     let via_conn = execute_visual_query_with_conn(&model, &r, Some(&conn)).unwrap();
-    assert_eq!(via_conn.engine, "rust-native", "falls back to the DAX engine");
     assert_eq!(via_conn.categories, vec!["Norte", "Sul"]);
     assert_eq!(via_conn.series[0].data, vec![Some(70.0), Some(5.0)]);
 }
@@ -771,10 +751,8 @@ fn relationship_key_matches_case_insensitively_but_not_accent_insensitively() {
     );
     let r = req("column", Some("dCategoria.Nome"), &["Valor"], Some("SUM"));
 
-    // The fact table's own "Codigo" column has both "ABC" and "abc" — a
-    // real per-table case collision on the join key — so pushdown's own
-    // guard correctly rejects this one too (consistent with the fallback
-    // tests above); the DAX engine is what's actually under test here.
+    // The fact table's own "Codigo" column has both "ABC" and "abc": the SQL
+    // join normalizes both sides like `value_key()`.
     let dax = execute_visual_query(&model, &r).unwrap();
     // "Alfa" sums the ABC + abc fact rows (10+5=15, case-insensitive FK
     // match); "Zeta" sums XYZ + xyz (7.0); 'é' matches NO dimension key at
@@ -785,7 +763,7 @@ fn relationship_key_matches_case_insensitively_but_not_accent_insensitively() {
     assert_eq!(dax.categories, vec!["Sem dados", "Alfa", "Zeta"]);
     assert_eq!(dax.series[0].data, vec![Some(3.0), Some(15.0), Some(7.0)]);
     let via_conn = execute_visual_query_with_conn(&model, &r, Some(&conn)).unwrap();
-    assert_eq!(via_conn.engine, "rust-native", "pushdown must reject the case-colliding join key");
+    assert_eq!(via_conn.engine, "duckdb");
     assert_eq!(via_conn.categories, dax.categories);
     assert_eq!(via_conn.series[0].data, dax.series[0].data);
 }
@@ -1063,7 +1041,7 @@ fn legend_field_blank_legend_excluded_entirely_not_folded_into_sem_dados() {
 /// Item 1: legend_field combined with a declared `sortByColumn` on the
 /// category rejects (round 2 keeps the two features independent).
 #[test]
-fn legend_field_with_category_sort_by_column_rejects() {
+fn legend_field_with_category_sort_by_column_matches_dax() {
     let conn = open_mem();
     conn.execute_batch(
         "CREATE TABLE dMes (Id INTEGER, Nome VARCHAR, Numero INTEGER);
@@ -1105,11 +1083,7 @@ fn legend_field_with_category_sort_by_column_rejects() {
         vec![],
     );
     let r = legend_req("dMes.Nome", "dRegiao.Nome", "Valor", "SUM");
-    assert!(try_pushdown(&model, &conn, &r, "SUM", Instant::now()).is_err());
-    let via_conn = execute_visual_query_with_conn(&model, &r, Some(&conn)).unwrap();
-    let direct_dax = execute_visual_query(&model, &r).unwrap();
-    assert_eq!(via_conn.engine, "rust-native");
-    assert_eq!(via_conn.categories, direct_dax.categories);
+    assert_parity_legend(&model, &conn, &r, "SUM");
 }
 
 /// Item 3: `sortByColumn` — a text category ("Nome do mês") ordered by a
@@ -1157,7 +1131,7 @@ fn sort_by_column_orders_category_by_declared_column() {
 /// be expressed by a single SQL `ORDER BY`, so pushdown must reject rather
 /// than risk a silently wrong order.
 #[test]
-fn sort_by_column_with_blank_value_for_nonblank_category_rejects() {
+fn sort_by_column_with_blank_value_for_nonblank_category_matches_dax() {
     let conn = open_mem();
     conn.execute_batch(
         "CREATE TABLE dMes (Id INTEGER, Nome VARCHAR, Numero INTEGER);
@@ -1185,15 +1159,8 @@ fn sort_by_column_with_blank_value_for_nonblank_category_rejects() {
         vec![],
     );
     let r = req("column", Some("dMes.Nome"), &["Valor"], Some("SUM"));
-    assert!(
-        try_pushdown(&model, &conn, &r, "SUM", Instant::now()).is_err(),
-        "pushdown must refuse a sortByColumn with a blank value on a non-blank category"
-    );
-    let via_conn = execute_visual_query_with_conn(&model, &r, Some(&conn)).unwrap();
-    let direct_dax = execute_visual_query(&model, &r).unwrap();
-    assert_eq!(via_conn.engine, "rust-native");
-    assert_eq!(via_conn.categories, direct_dax.categories);
-    assert_eq!(via_conn.series[0].data, direct_dax.series[0].data);
+    // The engine itself lists and orders the members.
+    assert_parity(&model, &conn, &r, "SUM");
 }
 
 /// Item 5: a composite measure using `DIVIDE` between two simple

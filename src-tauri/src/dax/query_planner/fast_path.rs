@@ -150,13 +150,21 @@ pub(crate) fn try_vectorized_group_agg(
     for gi in order {
         let row: Vec<Option<f64>> = accs[gi]
             .iter()
-            .map(|a| match agg_u.as_str() {
+            .zip(&y_cidx)
+            .map(|(a, &cidx)| {
+                let sum = if tbl.col_types[cidx] == crate::dax::ColumnType::Currency {
+                    crate::dax::value::snap_currency(a.sum)
+                } else {
+                    a.sum
+                };
+                match agg_u.as_str() {
                 "COUNT" => (a.count > 0).then_some(a.count as f64),
                 "DISTINCTCOUNT" => (!a.distinct.is_empty()).then_some(a.distinct.len() as f64),
-                "AVG" | "AVERAGE" => (a.count > 0).then_some(a.sum / a.count as f64),
+                "AVG" | "AVERAGE" => (a.count > 0).then_some(sum / a.count as f64),
                 "MIN" => (a.count > 0).then_some(a.min),
                 "MAX" => (a.count > 0).then_some(a.max),
-                _ => (a.count > 0).then_some(a.sum),
+                _ => (a.count > 0).then_some(sum),
+                }
             })
             .collect();
         if row.iter().any(Option::is_some) {
@@ -486,13 +494,21 @@ pub(crate) fn try_vectorized_star_group_agg(
     for gi in order {
         let row: Vec<Option<f64>> = accs[gi]
             .iter()
-            .map(|a| match agg_u.as_str() {
+            .zip(&y_cidx)
+            .map(|(a, &cidx)| {
+                let sum = if fact_tbl.col_types[cidx] == crate::dax::ColumnType::Currency {
+                    crate::dax::value::snap_currency(a.sum)
+                } else {
+                    a.sum
+                };
+                match agg_u.as_str() {
                 "COUNT" => (a.count > 0).then_some(a.count as f64),
                 "DISTINCTCOUNT" => (!a.distinct.is_empty()).then_some(a.distinct.len() as f64),
-                "AVG" | "AVERAGE" => (a.count > 0).then_some(a.sum / a.count as f64),
+                "AVG" | "AVERAGE" => (a.count > 0).then_some(sum / a.count as f64),
                 "MIN" => (a.count > 0).then_some(a.min),
                 "MAX" => (a.count > 0).then_some(a.max),
-                _ => (a.count > 0).then_some(a.sum),
+                _ => (a.count > 0).then_some(sum),
+                }
             })
             .collect();
         if row.iter().any(Option::is_some) {
