@@ -42,18 +42,26 @@ fn simple_aggregation(e: &Expr) -> bool {
     }
 }
 
-/// A plain column, or a measure that is one aggregation, optionally inside a
-/// `CALCULATE` with literal filters: the shapes v0.14 already sent to DuckDB.
-fn simple_field(model: &DaxModel, field: &str) -> bool {
-    let clean = field.trim().trim_start_matches('Σ').trim();
-    let Some(measure) = model.get_measure(clean) else { return true };
-    let Ok(ast) = parser::parse_dax(&measure.formula) else { return false };
-    match &ast {
+/// One aggregation, optionally inside a `CALCULATE` with literal filters, or
+/// arithmetic / `DIVIDE` over those and numbers.
+fn simple_expr(e: &Expr) -> bool {
+    match e {
+        Expr::Blank | Expr::Number(_) => true,
+        Expr::Unary { expr, .. } => simple_expr(expr),
+        Expr::Binary { left, right, .. } => simple_expr(left) && simple_expr(right),
+        Expr::Call { name, args } if name.eq_ignore_ascii_case("DIVIDE") => args.iter().all(simple_expr),
         Expr::Call { name, args } if name.eq_ignore_ascii_case("CALCULATE") => {
             args.first().is_some_and(simple_aggregation) && args[1..].iter().all(simple_predicate)
         }
         other => simple_aggregation(other),
     }
+}
+
+/// A plain column, or a measure of the shapes v0.14 already sent to DuckDB.
+fn simple_field(model: &DaxModel, field: &str) -> bool {
+    let clean = field.trim().trim_start_matches('Σ').trim();
+    let Some(measure) = model.get_measure(clean) else { return true };
+    parser::parse_dax(&measure.formula).is_ok_and(|ast| simple_expr(&ast))
 }
 
 pub(super) fn simple(model: &DaxModel, req: &NativeVisualQueryRequest) -> bool {
@@ -85,5 +93,21 @@ pub(super) fn choose(rows: usize, cells: usize, per_context: bool, simple: bool)
         Ok(())
     } else {
         Err(SMALL_MODEL.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v014_shapes_are_simple_and_the_new_ones_are_not() {
+        let simple = |f: &str| simple_expr(&parser::parse_dax(f).expect("parse"));
+        assert!(simple("SUM(f[v])"));
+        assert!(simple("CALCULATE(COUNTROWS(f), d[c] = \"a\", d[n] IN {1, 2})"));
+        assert!(simple("DIVIDE(SUM(f[a]) - SUM(f[b]), SUM(f[a])) * 100"));
+        assert!(!simple("SUMX(f, f[a] * f[b])"));
+        assert!(!simple("CALCULATE([Outra], d[c] = \"a\")"));
+        assert!(!simple("[Outra] + 1"));
     }
 }

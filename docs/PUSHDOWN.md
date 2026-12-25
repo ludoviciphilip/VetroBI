@@ -35,7 +35,7 @@ o formato da consulta. Motivo da recusa: `modelo pequeno: o motor é mais rápid
 
 | Caso | Vai para o DuckDB quando |
 |---|---|
-| Coluna simples, ou medida de uma agregação com `CALCULATE` de filtros literais (o que a v0.14 já mandava), sem contexto por célula | sempre |
+| Coluna simples, ou medida feita de agregações (com `CALCULATE` de filtros literais, aritmética e `DIVIDE`): o que a v0.14 já mandava, sem contexto por célula | sempre |
 | Gráfico agrupado em um só `GROUP BY` | linhas ≥ 50.000 **ou** linhas × categorias ≥ 1.000.000 |
 | Contexto por célula, ou card/KPI de medida composta | linhas ≥ 50.000 |
 
