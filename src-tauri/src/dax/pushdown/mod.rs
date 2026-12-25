@@ -33,6 +33,9 @@ mod tests_differential;
 mod tests_measures;
 
 #[cfg(test)]
+mod tests_rhino;
+
+#[cfg(test)]
 #[path = "bench.rs"]
 mod bench_tests;
 

@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: 0BSD
+//! Real-project parity, `#[ignore]`d (needs a local copy): every measure of
+//! the project behind `VETROBI_RHINO_COPY`, pushdown against the engine, as a
+//! card, without an axis and by each axis the report uses. No project data
+//! lives in the repository.
+//! `cargo test --lib rhino_real_pushdown -- --ignored --nocapture`
+
+use super::*;
+use crate::dax::query_planner::execute_visual_query_with_conn;
+use crate::dax::{DaxMeasureInput, DaxModelSyncPayload, DaxRelationshipInput, DaxTableInput, NativeFilterInput};
+use crate::engine::DuckDbStore;
+use crate::pbi::pbip::open_pbip_project;
+
+fn load() -> (DaxModel, DuckDbStore, Vec<String>) {
+    let path = std::env::var("VETROBI_RHINO_COPY").expect("set VETROBI_RHINO_COPY to a copy of the .pbip");
+    let db = DuckDbStore::new_in_memory().expect("duckdb");
+    let summary = open_pbip_project(std::path::Path::new(&path), Some(&db)).expect("open copy");
+    let measures: Vec<DaxMeasureInput> = summary
+        .tables
+        .iter()
+        .flat_map(|t| {
+            t.measures.iter().map(|m| DaxMeasureInput {
+                name: m.name.clone(),
+                table_name: t.name.clone(),
+                formula: m.expression.clone(),
+                format_string: None,
+            })
+        })
+        .collect();
+    let names = measures.iter().map(|m| m.name.clone()).collect();
+    let mut tables = Vec::new();
+    let mut loaded = HashMap::new();
+    for t in &summary.loaded_tables {
+        let types: Vec<Option<String>> = t.columns.iter().map(|c| Some(c.data_type.clone())).collect();
+        println!("tabela {} {:?}", t.table_name, t.columns.iter().map(|c| (&c.name, &c.data_type)).collect::<Vec<_>>());
+        let conn = db.connection().lock().expect("lock");
+        let data = crate::dax::duckdb_load::load_table_from_duckdb(&conn, &t.table_name, &types).expect("load");
+        println!("  {} linhas", data.rows.len());
+        loaded.insert(t.table_name.to_lowercase(), (1u64, data));
+        let sort_by_columns = summary
+            .tables
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(&t.table_name))
+            .map(|m| m.columns.iter().filter_map(|c| c.sort_by_column.clone().map(|s| (c.name.clone(), s))).collect())
+            .unwrap_or_default();
+        tables.push(DaxTableInput {
+            name: t.table_name.clone(),
+            column_types: types,
+            duckdb_table: Some(t.table_name.clone()),
+            sort_by_columns,
+            ..Default::default()
+        });
+    }
+    let relationships: Vec<DaxRelationshipInput> = summary
+        .relationships
+        .iter()
+        .map(|r| DaxRelationshipInput {
+            from_table: r.from_table.clone(),
+            from_column: r.from_column.clone(),
+            to_table: r.to_table.clone(),
+            to_column: r.to_column.clone(),
+            cross_filter_direction: r.cross_filter_direction.clone(),
+            is_active: r.is_active,
+            cardinality: r.cardinality.clone(),
+        })
+        .collect();
+    for r in &relationships {
+        println!(
+            "rel {}[{}] -> {}[{}] {} {}",
+            r.from_table, r.from_column, r.to_table, r.to_column, r.cross_filter_direction, r.cardinality
+        );
+    }
+    let mut model = DaxModel::new();
+    model.sync_from_payload_with_duckdb(
+        DaxModelSyncPayload { functions: vec![], tables, relationships, measures },
+        loaded,
+    );
+    (model, db, names)
+}
+
+fn close(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => (x.is_nan() && y.is_nan()) || x == y || (x - y).abs() <= 1e-9 * x.abs().max(y.abs()),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn same(a: &NativeVisualQueryResult, b: &NativeVisualQueryResult) -> bool {
+    a.categories == b.categories
+        && a.category_keys == b.category_keys
+        && a.series.len() == b.series.len()
+        && a.series.iter().zip(&b.series).all(|(x, y)| {
+            x.data.len() == y.data.len() && x.data.iter().zip(&y.data).all(|(p, q)| close(*p, *q))
+        })
+}
+
+#[test]
+#[ignore]
+fn rhino_real_pushdown_matches_the_engine_for_every_measure() {
+    let (model, db, names) = load();
+    println!("{} medidas", names.len());
+    let conn = db.connection().lock().expect("lock");
+    let base = model.tables.keys().find(|t| t.starts_with("flan")).expect("fact").clone();
+    let base = model.tables[&base].name.clone();
+    let year = model
+        .get_table("dCalendario")
+        .and_then(|t| t.get_col_idx("Ano").map(|c| t.rows[t.rows.len() / 2][c].to_json()))
+        .expect("Ano");
+    let year_filter = NativeFilterInput {
+        table_id: "dCalendario".into(),
+        column: "Ano".into(),
+        values: vec![year],
+        operator: None,
+    };
+    let axes: [(&str, Option<&str>); 8] = [
+        ("card", None),
+        ("sem eixo", None),
+        ("Ano", Some("dCalendario.Ano")),
+        ("Mes", Some("dCalendario.Mês")),
+        ("Linha", Some("dEstrutura.Linha")),
+        ("Categoria", Some("dCategorias.Categoria")),
+        ("Descricao", Some("fLançamentos.Descrição")),
+        ("Data", Some("dCalendario.Data")),
+    ];
+    let mut differences = Vec::new();
+    let mut table = Vec::new();
+    for name in &names {
+        let mut cells = Vec::new();
+        for (label, field) in axes {
+            let mut outcome = String::new();
+            for filters in [Vec::new(), vec![year_filter.clone()]] {
+                let req = NativeVisualQueryRequest {
+                    visual_id: label.into(),
+                    visual_type: match label {
+                        "card" => "card",
+                        "sem eixo" => "multi-card",
+                        _ => "column",
+                    }
+                    .into(),
+                    table_id: base.clone(),
+                    x_axis_field: field.map(str::to_string),
+                    y_axis_fields: vec![name.clone()],
+                    filters,
+                    ..Default::default()
+                };
+                let t = Instant::now();
+                let engine = execute_visual_query(&model, &req).expect("engine");
+                let engine_ms = t.elapsed().as_secs_f64() * 1000.0;
+                let t = Instant::now();
+                let via = execute_visual_query_with_conn(&model, &req, Some(&conn)).expect("pushdown");
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                if !same(&via, &engine) {
+                    differences.push(format!(
+                        "{name} / {label} / {} filtro(s)\n  duckdb {:?} {:?}\n  motor  {:?} {:?}",
+                        req.filters.len(),
+                        via.categories,
+                        via.series.first().map(|s| &s.data),
+                        engine.categories,
+                        engine.series.first().map(|s| &s.data),
+                    ));
+                }
+                if req.filters.is_empty() {
+                    outcome = if via.engine == "duckdb" {
+                        format!("duckdb {ms:.0}/{engine_ms:.0}")
+                    } else {
+                        format!("motor: {}", via.diagnostic.unwrap_or_default())
+                    };
+                    let values: Vec<Option<f64>> =
+                        engine.series.first().map(|s| s.data.iter().take(3).copied().collect()).unwrap_or_default();
+                    if label == "card" || label == "Ano" {
+                        println!("valor {name} / {label}: {values:?}");
+                    }
+                }
+            }
+            cells.push((label, outcome));
+        }
+        table.push((name.clone(), cells));
+    }
+    for (name, cells) in &table {
+        println!("| {name} | {} |", cells.iter().map(|(l, o)| format!("{l}: {o}")).collect::<Vec<_>>().join(" | "));
+    }
+    // All measures in one visual, per axis.
+    for (label, field) in axes.iter().skip(1) {
+        let req = NativeVisualQueryRequest {
+            visual_id: (*label).into(),
+            visual_type: if field.is_none() { "multi-card".into() } else { "column".into() },
+            table_id: base.clone(),
+            x_axis_field: field.map(str::to_string),
+            y_axis_fields: names.clone(),
+            ..Default::default()
+        };
+        let t = Instant::now();
+        let engine = execute_visual_query(&model, &req).expect("engine");
+        let engine_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let t = Instant::now();
+        let via = execute_visual_query_with_conn(&model, &req, Some(&conn)).expect("pushdown");
+        println!(
+            "todas / {label}: {} {:.0} ms, motor {engine_ms:.0} ms, {:?}",
+            via.engine,
+            t.elapsed().as_secs_f64() * 1000.0,
+            via.diagnostic
+        );
+        if !same(&via, &engine) {
+            differences.push(format!("todas / {label}"));
+        }
+    }
+    assert!(differences.is_empty(), "{} diferenças:\n{}", differences.len(), differences.join("\n"));
+}
