@@ -9,6 +9,8 @@ pub mod tmdl_patch;
 mod tests_report_preserve;
 #[cfg(test)]
 mod tests_tmdl_patch;
+#[cfg(test)]
+mod tests_tmsl;
 
 use crate::engine::ImportedTablePayload;
 use encoding_rs::{UTF_16BE, UTF_16LE};
@@ -693,7 +695,7 @@ pub fn parse_tmsl_model_json(
                 from_column,
                 to_table,
                 to_column,
-                cardinality: "N:1".to_string(),
+                cardinality: tmsl_cardinality(r).to_string(),
                 cross_filter_direction: cross,
                 is_active,
                 lineage_tag: r.get("lineageTag").and_then(|v| v.as_str()).map(str::to_string),
@@ -932,5 +934,18 @@ pub fn split_query_ref(qref: &str) -> (Option<String>, String) {
         (Some(t.trim().to_string()), c.trim().to_string())
     } else {
         (None, inner.trim().to_string())
+    }
+}
+
+/// Cardinalidade de um relacionamento TMSL (padrões: `from` many, `to` one).
+fn tmsl_cardinality(r: &JsonValue) -> &'static str {
+    let one = |key: &str, default: &str| {
+        r.get(key).and_then(JsonValue::as_str).unwrap_or(default).eq_ignore_ascii_case("one")
+    };
+    match (one("fromCardinality", "many"), one("toCardinality", "one")) {
+        (false, true) => "N:1",
+        (true, true) => "1:1",
+        (false, false) => "N:N",
+        (true, false) => "1:N",
     }
 }
