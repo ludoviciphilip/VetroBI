@@ -465,13 +465,16 @@ pub fn check_for_updates(
     ))
 }
 
+/// Baixa uma URL com limite de bytes.
+type Fetch<'a> = dyn Fn(&str, u64) -> Result<Vec<u8>, String> + 'a;
+
 /// Parte sem rede de [`check_for_updates`]: `fetch` baixa os arquivos de soma.
 fn release_check_result(
     release: GithubRelease,
     current_version: &str,
     install_kind: InstallKind,
     appimage_path: Option<String>,
-    fetch: &dyn Fn(&str, u64) -> Result<Vec<u8>, String>,
+    fetch: &Fetch,
 ) -> (UpdateCheckResult, Option<PendingUpdate>) {
     let latest_clean = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
     let update_available = is_newer_version(current_version, &latest_clean);
