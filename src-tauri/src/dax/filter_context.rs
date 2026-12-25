@@ -255,6 +255,7 @@ impl FilterContext {
     pub fn clear_table(&mut self, table: &str) {
         let t = table.to_lowercase();
         self.filters.remove(&t);
+        self.range_filters.remove(&t);
         self.tuple_filters.retain(|tf| tf.table != t);
     }
 
@@ -262,6 +263,9 @@ impl FilterContext {
         let t = table.to_lowercase();
         let c = col.to_lowercase();
         if let Some(cols) = self.filters.get_mut(&t) {
+            cols.remove(&c);
+        }
+        if let Some(cols) = self.range_filters.get_mut(&t) {
             cols.remove(&c);
         }
         // ALL(col) on a column that participates in a tuple filter drops the
@@ -275,6 +279,9 @@ impl FilterContext {
         let t = table.to_lowercase();
         let keep: HashSet<String> = keep_cols.iter().map(|s| s.to_lowercase()).collect();
         if let Some(cols) = self.filters.get_mut(&t) {
+            cols.retain(|k, _| keep.contains(k));
+        }
+        if let Some(cols) = self.range_filters.get_mut(&t) {
             cols.retain(|k, _| keep.contains(k));
         }
         self.tuple_filters

@@ -134,8 +134,14 @@ impl Parser {
                 }
                 TokenKind::In => {
                     self.advance();
-                    let list = self.parse_braced_list()?;
-                    left = Expr::InList { expr: Box::new(left), list };
+                    left = if matches!(self.peek(), TokenKind::LBrace) {
+                        let list = self.parse_braced_list()?;
+                        Expr::InList { expr: Box::new(left), list }
+                    } else {
+                        // `x IN <table expression>` is CONTAINSROW(<table>, x).
+                        let table = self.parse_primary()?;
+                        Expr::Call { name: "CONTAINSROW".to_string(), args: vec![table, left] }
+                    };
                 }
                 _ => break,
             }
@@ -162,6 +168,43 @@ impl Parser {
             return Err("Esperado '}' ao final da lista IN".to_string());
         }
         Ok(items)
+    }
+
+    /// `{v, ...}` or `{(a, b), ...}`: the table constructor, as a call named
+    /// `{}` whose tuple rows are calls named `()`.
+    fn parse_table_constructor(&mut self) -> Result<Expr, String> {
+        let mut rows = Vec::new();
+        while !matches!(self.peek(), TokenKind::RBrace) {
+            if matches!(self.peek(), TokenKind::LParen) {
+                let start = self.idx;
+                self.advance();
+                let mut cells = vec![self.parse_expr()?];
+                while matches!(self.peek(), TokenKind::Comma | TokenKind::Semicolon) {
+                    self.advance();
+                    cells.push(self.parse_expr()?);
+                }
+                if !matches!(self.advance(), TokenKind::RParen) {
+                    return Err("Parêntese ')' esperado".to_string());
+                }
+                if cells.len() > 1 {
+                    rows.push(Expr::Call { name: "()".to_string(), args: cells });
+                } else {
+                    // A parenthesized scalar such as `(1 + 2) * 3`.
+                    self.idx = start;
+                    rows.push(self.parse_expr()?);
+                }
+            } else {
+                rows.push(self.parse_expr()?);
+            }
+            if !matches!(self.peek(), TokenKind::Comma | TokenKind::Semicolon) {
+                break;
+            }
+            self.advance();
+        }
+        if !matches!(self.advance(), TokenKind::RBrace) {
+            return Err("Esperado '}' ao final do construtor de tabela".to_string());
+        }
+        Ok(Expr::Call { name: "{}".to_string(), args: rows })
     }
 
     fn parse_concat(&mut self) -> Result<Expr, String> {
@@ -260,6 +303,7 @@ impl Parser {
                 Ok(Expr::Boolean(false))
             }
             TokenKind::Bracket(b) => Ok(Expr::BracketRef(b)),
+            TokenKind::LBrace => self.parse_table_constructor(),
             TokenKind::LParen => {
                 let e = self.parse_expr()?;
                 if !matches!(self.advance(), TokenKind::RParen) {

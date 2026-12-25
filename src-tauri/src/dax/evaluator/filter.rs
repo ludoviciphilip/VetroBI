@@ -1,6 +1,7 @@
 //! Filter context: CALCULATE and its modifiers, filter introspection (ISFILTERED, HASONEVALUE...), LOOKUPVALUE.
 
 use super::*;
+use crate::dax::registry;
 
 /// DAX `CALCULATE`.
 pub(super) fn eval_calculate(
@@ -14,9 +15,7 @@ pub(super) fn eval_calculate(
         return Err("CALCULATE requer ao menos 1 argumento".to_string());
     }
     let mut next_ctx = apply_context_transition(model, ctx, row_stack);
-    for filter_expr in &args[1..] {
-        apply_calculate_modifier(filter_expr, model, ctx, &mut next_ctx, row_stack, vars)?;
-    }
+    apply_calculate_filters(&args[1..], model, ctx, &mut next_ctx, row_stack, vars)?;
     evaluate_ast(&args[0], model, &next_ctx, &[], vars)
 }
 
@@ -151,7 +150,7 @@ pub(super) fn eval_first_last_nonblank(
             distinct_vals.push((v.value_key(), v.clone()));
         }
     }
-    distinct_vals.sort_by_key(|a| a.1.as_display_string());
+    distinct_vals.sort_by(|a, b| compare_dax_values(&a.1, &b.1).cmp(&0));
     if fname == "LASTNONBLANK" {
         distinct_vals.reverse();
     }
@@ -168,458 +167,505 @@ pub(super) fn eval_first_last_nonblank(
     Ok(DaxValue::Blank)
 }
 
-pub(super) fn apply_calculate_modifier(
-    expr: &Expr,
-    model: &DaxModel,
-    outer_ctx: &FilterContext,
-    next_ctx: &mut FilterContext,
-    row_stack: &[RowContext<'_>],
-    vars: &HashMap<String, DaxValue>,
-) -> Result<(), String> {
-    if let Expr::Call { name, args } = expr {
-        let upper = name.trim().to_uppercase();
-        match upper.as_str() {
-                "REMOVEFILTERS" | "ALL" => {
-                    if args.is_empty() {
-                        next_ctx.filters.clear();
-                        next_ctx.tuple_filters.clear();
-                    } else {
-                        for arg in args {
-                            match arg {
-                                Expr::Ident(t) => next_ctx.clear_table(t),
-                                Expr::TableColRef { table, column } => next_ctx.clear_column(table, column),
-                                _ => {}
-                            }
-                        }
-                    }
-                    return Ok(());
-                }
-                "ALLSELECTED" => {
-                    // §3 item 3: ALLSELECTED restores the *visual's* starting filter
-                    // (the shadow captured once in `build_filter_context`), not the
-                    // model-wide unfiltered state — unlike bare ALL/REMOVEFILTERS.
-                    let shadow = outer_ctx.shadow_ctx();
-                    if args.is_empty() {
-                        next_ctx.filters = shadow.filters.clone();
-                        next_ctx.tuple_filters = shadow.tuple_filters.clone();
-                    } else {
-                        for arg in args {
-                            match arg {
-                                Expr::Ident(t) => {
-                                    let tl = t.to_lowercase();
-                                    next_ctx.filters.remove(&tl);
-                                    next_ctx.tuple_filters.retain(|tf| tf.table != tl);
-                                    if let Some(cols) = shadow.filters.get(&tl) {
-                                        next_ctx.filters.insert(tl.clone(), cols.clone());
-                                    }
-                                    next_ctx
-                                        .tuple_filters
-                                        .extend(shadow.tuple_filters.iter().filter(|tf| tf.table == tl).cloned());
-                                }
-                                Expr::TableColRef { table, column } => {
-                                    let shadow_val = shadow
-                                        .filters
-                                        .get(&table.to_lowercase())
-                                        .and_then(|m| m.get(&column.to_lowercase()))
-                                        .cloned();
-                                    match shadow_val {
-                                        Some(v) => next_ctx.set_column_filter(table, column, v),
-                                        None => next_ctx.clear_column(table, column),
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                    return Ok(());
-                }
-                "USERELATIONSHIP" => {
-                    if let (
-                        Some(Expr::TableColRef { table: t1, column: c1 }),
-                        Some(Expr::TableColRef { table: t2, column: c2 }),
-                    ) = (args.first(), args.get(1))
-                    {
-                        next_ctx.rel_overrides.push(RelOverride {
-                            from_table: t1.clone(),
-                            from_column: c1.clone(),
-                            to_table: t2.clone(),
-                            to_column: c2.clone(),
-                            activate: Some(true),
-                            direction: None,
-                        });
-                    }
-                    return Ok(());
-                }
-                "CROSSFILTER" => {
-                    if let (
-                        Some(Expr::TableColRef { table: t1, column: c1 }),
-                        Some(Expr::TableColRef { table: t2, column: c2 }),
-                        Some(dir_arg),
-                    ) = (args.first(), args.get(1), args.get(2))
-                    {
-                        let raw_dir = match dir_arg {
-                            Expr::Ident(s) | Expr::Text(s) => s.to_uppercase(),
-                            _ => "BOTH".to_string(),
-                        };
-                        let mapped = match raw_dir.as_str() {
-                            "NONE" => "none",
-                            "ONEWAY" | "ONEWAY_LEFTFILTERSRIGHT" | "ONEWAY_RIGHTFILTERSLEFT" | "SINGLE" => "single",
-                            _ => "both",
-                        };
-                        next_ctx.rel_overrides.push(RelOverride {
-                            from_table: t1.clone(),
-                            from_column: c1.clone(),
-                            to_table: t2.clone(),
-                            to_column: c2.clone(),
-                            activate: None,
-                            direction: Some(mapped.to_string()),
-                        });
-                    }
-                    return Ok(());
-                }
-                "ALLEXCEPT" => {
-                    if let Some(Expr::Ident(t)) = args.first() {
-                        let keep: Vec<String> = args[1..]
-                            .iter()
-                            .filter_map(|a| match a {
-                                Expr::TableColRef { column, .. } => Some(column.clone()),
-                                _ => None,
-                            })
-                            .collect();
-                        next_ctx.clear_except(t, &keep);
-                    }
-                    return Ok(());
-                }
-                "KEEPFILTERS" => {
-                    if let Some(inner) = args.first() {
-                        let is_table_filter = matches!(
-                            inner,
-                            Expr::Call { name, .. } if matches!(
-                                name.trim().to_uppercase().as_str(),
-                                "FILTER" | "VALUES" | "DISTINCT" | "SUMMARIZE" | "ADDCOLUMNS" | "SELECTCOLUMNS"
-                                    | "UNION" | "INTERSECT" | "EXCEPT" | "CROSSJOIN" | "TOPN" | "CALCULATETABLE"
-                                    | "RELATEDTABLE" | "TREATAS"
-                            )
-                        );
-                        if is_table_filter {
-                            if let Expr::Call { name, args: inner_args } = inner {
-                                if name.trim().eq_ignore_ascii_case("TREATAS") {
-                                    apply_treatas(inner_args, model, outer_ctx, next_ctx, row_stack, vars, true)?;
-                                    return Ok(());
-                                }
-                            }
-                            apply_table_filter(inner, model, outer_ctx, next_ctx, row_stack, vars, true)?;
-                            return Ok(());
-                        }
-                        if let Some((tbl_name, col_name)) = find_primary_table_col(inner) {
-                            if let Some(tbl) = model.get_table(&tbl_name) {
-                                if let Some(cidx) = tbl.get_col_idx(&col_name) {
-                                    let mut allowed = HashSet::new();
-                                    for r_idx in 0..tbl.rows.len() {
-                                        let rc = RowContext { table: tbl, row_idx: r_idx };
-                                        let v = evaluate_ast(inner, model, outer_ctx, std::slice::from_ref(&rc), vars)?;
-                                        if v.as_bool() {
-                                            allowed.insert(tbl.rows[r_idx][cidx].value_key());
-                                        }
-                                    }
-                                    // KEEPFILTERS intersects with any existing filter on the same
-                                    // column instead of replacing it (unlike a bare CALCULATE filter).
-                                    if let Some(existing) = outer_ctx
-                                        .filters
-                                        .get(&tbl.name.to_lowercase())
-                                        .and_then(|m| m.get(&col_name.to_lowercase()))
-                                    {
-                                        allowed = allowed.intersection(existing).cloned().collect();
-                                    }
-                                    next_ctx.set_column_filter(&tbl.name, &col_name, allowed);
-                                    return Ok(());
-                                }
-                            }
-                        }
-                        return apply_calculate_modifier(inner, model, outer_ctx, next_ctx, row_stack, vars);
-                    }
-                    return Ok(());
-                }
-                "DATEADD" => {
-                    if args.len() >= 3 {
-                        if let Expr::TableColRef { table, column } = &args[0] {
-                            let shift = evaluate_ast(&args[1], model, outer_ctx, row_stack, vars)?
-                                .as_f64()
-                                .unwrap_or(0.0) as i32;
-                            let interval = match &args[2] {
-                                Expr::Ident(s) => s.to_uppercase(),
-                                _ => "DAY".to_string(),
-                            };
-                            apply_date_shift(model, outer_ctx, next_ctx, table, column, shift, &interval);
-                        }
-                    }
-                    return Ok(());
-                }
-                "PREVIOUSDAY" => {
-                    if let Some(Expr::TableColRef { table, column }) = args.first() {
-                        apply_date_shift(model, outer_ctx, next_ctx, table, column, -1, "DAY");
-                    }
-                    return Ok(());
-                }
-                "NEXTDAY" => {
-                    if let Some(Expr::TableColRef { table, column }) = args.first() {
-                        apply_date_shift(model, outer_ctx, next_ctx, table, column, 1, "DAY");
-                    }
-                    return Ok(());
-                }
-                "PREVIOUSMONTH" => {
-                    if let Some(Expr::TableColRef { table, column }) = args.first() {
-                        apply_complete_period_shift(model, outer_ctx, next_ctx, table, column, -1, "MONTH");
-                    }
-                    return Ok(());
-                }
-                "NEXTMONTH" => {
-                    if let Some(Expr::TableColRef { table, column }) = args.first() {
-                        apply_complete_period_shift(model, outer_ctx, next_ctx, table, column, 1, "MONTH");
-                    }
-                    return Ok(());
-                }
-                "PREVIOUSQUARTER" => {
-                    if let Some(Expr::TableColRef { table, column }) = args.first() {
-                        apply_complete_period_shift(model, outer_ctx, next_ctx, table, column, -1, "QUARTER");
-                    }
-                    return Ok(());
-                }
-                "NEXTQUARTER" => {
-                    if let Some(Expr::TableColRef { table, column }) = args.first() {
-                        apply_complete_period_shift(model, outer_ctx, next_ctx, table, column, 1, "QUARTER");
-                    }
-                    return Ok(());
-                }
-                "PREVIOUSYEAR" => {
-                    if let Some(Expr::TableColRef { table, column }) = args.first() {
-                        apply_complete_period_shift(model, outer_ctx, next_ctx, table, column, -1, "YEAR");
-                    }
-                    return Ok(());
-                }
-                "NEXTYEAR" => {
-                    if let Some(Expr::TableColRef { table, column }) = args.first() {
-                        apply_complete_period_shift(model, outer_ctx, next_ctx, table, column, 1, "YEAR");
-                    }
-                    return Ok(());
-                }
-                "SAMEPERIODLASTYEAR" => {
-                    if let Some(Expr::TableColRef { table, column }) = args.first() {
-                        apply_date_shift(model, outer_ctx, next_ctx, table, column, -1, "YEAR");
-                    }
-                    return Ok(());
-                }
-                "PARALLELPERIOD" => {
-                    if args.len() >= 3 {
-                        if let Expr::TableColRef { table, column } = &args[0] {
-                            let shift = evaluate_ast(&args[1], model, outer_ctx, row_stack, vars)?
-                                .as_f64()
-                                .unwrap_or(0.0) as i32;
-                            let interval = match &args[2] {
-                                Expr::Ident(s) => s.to_uppercase(),
-                                _ => "MONTH".to_string(),
-                            };
-                            apply_complete_period_shift(model, outer_ctx, next_ctx, table, column, shift, &interval);
-                        }
-                    }
-                    return Ok(());
-                }
-                "DATESYTD" | "DATESMTD" | "DATESQTD" => {
-                    if let Some(Expr::TableColRef { table, column }) = args.first() {
-                        let mode = match upper.as_str() {
-                            "DATESMTD" => "MTD",
-                            "DATESQTD" => "QTD",
-                            _ => "YTD",
-                        };
-                        let year_end = if upper == "DATESYTD" {
-                            args.get(1)
-                                .map(|e| evaluate_ast(e, model, outer_ctx, row_stack, vars))
-                                .transpose()?
-                                .map(|v| parse_fiscal_year_end(&v.as_display_string()))
-                                .unwrap_or((12, 31))
-                        } else {
-                            (12, 31)
-                        };
-                        apply_period_to_date(model, outer_ctx, next_ctx, table, column, mode, year_end);
-                    }
-                    return Ok(());
-                }
-                "DATESBETWEEN" => {
-                    if args.len() >= 3 {
-                        if let Expr::TableColRef { table, column } = &args[0] {
-                            let start_s = evaluate_ast(&args[1], model, outer_ctx, row_stack, vars)?.as_display_string();
-                            let end_s = evaluate_ast(&args[2], model, outer_ctx, row_stack, vars)?.as_display_string();
-                            apply_dates_between(model, next_ctx, table, column, &start_s, &end_s);
-                        }
-                    }
-                    return Ok(());
-                }
-                "DATESINPERIOD" => {
-                    if args.len() >= 4 {
-                        if let Expr::TableColRef { table, column } = &args[0] {
-                            let start_s = evaluate_ast(&args[1], model, outer_ctx, row_stack, vars)?.as_display_string();
-                            let count = evaluate_ast(&args[2], model, outer_ctx, row_stack, vars)?.as_f64().unwrap_or(0.0) as i32;
-                            let interval = match &args[3] {
-                                Expr::Ident(s) => s.to_uppercase(),
-                                _ => "DAY".to_string(),
-                            };
-                            apply_dates_in_period(model, next_ctx, table, column, &start_s, count, &interval);
-                        }
-                    }
-                    return Ok(());
-                }
-                "FIRSTDATE" | "LASTDATE" | "STARTOFMONTH" | "ENDOFMONTH"
-                | "STARTOFQUARTER" | "ENDOFQUARTER" | "STARTOFYEAR" | "ENDOFYEAR" => {
-                    if let Some(Expr::TableColRef { table, column }) = args.first() {
-                        let allowed = resolve_date_boundary_keys(model, outer_ctx, table, column, &upper);
-                        if let Some(tbl) = model.get_table(table) {
-                            next_ctx.clear_table(&tbl.name);
-                            next_ctx.set_column_filter(&tbl.name, column, allowed);
-                        }
-                    }
-                    return Ok(());
-                }
-                "TREATAS" => {
-                    apply_treatas(args, model, outer_ctx, next_ctx, row_stack, vars, false)?;
-                    return Ok(());
-                }
-                "FILTER" => {
-                    apply_table_filter(expr, model, outer_ctx, next_ctx, row_stack, vars, false)?;
-                    return Ok(());
-                }
-                // §2.3/§3: a table expression used *directly* as a CALCULATE
-                // modifier (without a FILTER wrapper) — SUMMARIZE/VALUES/ADDCOLUMNS
-                // used as a filter, CALCULATETABLE, set ops, GENERATESERIES/CROSSJOIN
-                // (no-op when the result has no model lineage). This mirrors FILTER's
-                // handling: the resulting rows become the filter, grouped into tuple
-                // filters whenever more than one of their columns trace back to the
-                // same table.
-                "VALUES" | "DISTINCT" | "SUMMARIZE" | "SUMMARIZECOLUMNS" | "ADDCOLUMNS"
-                | "SELECTCOLUMNS" | "UNION" | "INTERSECT" | "EXCEPT" | "CROSSJOIN"
-                | "GENERATESERIES" | "TOPN" | "CALCULATETABLE" | "RELATEDTABLE" | "CALENDAR"
-                | "CALENDARAUTO" | "OFFSET" | "INDEX" | "WINDOW" => {
-                    apply_table_filter(expr, model, outer_ctx, next_ctx, row_stack, vars, false)?;
-                    return Ok(());
-                }
-                "FIRSTNONBLANK" | "LASTNONBLANK" => {
-                    if let Some(Expr::TableColRef { table, column }) = args.first() {
-                        let picked = eval_call(&upper, args, model, outer_ctx, row_stack, vars)?;
-                        if let Some(tbl) = model.get_table(table) {
-                            let mut allowed = HashSet::new();
-                            if !picked.is_blank() {
-                                allowed.insert(picked.value_key());
-                            }
-                            next_ctx.clear_table(&tbl.name);
-                            next_ctx.set_column_filter(&tbl.name, column, allowed);
-                        }
-                    }
-                    return Ok(());
-                }
-            _ => {}
-        }
-    }
-
-    // Collect referenced table from predicate
-    if let Some((tbl_name, col_name)) = find_primary_table_col(expr) {
-        if let Some(tbl) = model.get_table(&tbl_name) {
-            if let Some(cidx) = tbl.get_col_idx(&col_name) {
-                let mut allowed = HashSet::new();
-                for r_idx in 0..tbl.rows.len() {
-                    let rc = RowContext { table: tbl, row_idx: r_idx };
-                    let v = evaluate_ast(expr, model, outer_ctx, &[rc], vars)?;
-                    if v.as_bool() {
-                        allowed.insert(tbl.rows[r_idx][cidx].value_key());
-                    }
-                }
-                next_ctx.set_column_filter(&tbl.name, &col_name, allowed);
-            }
-        }
-    }
-
-    Ok(())
+/// What one CALCULATE filter argument does, computed independently of the
+/// other arguments (DAX evaluates them all in the original context).
+#[derive(Default)]
+struct FilterDelta {
+    /// Columns/tables whose outer filters the argument removes.
+    clear: Vec<(String, Option<String>)>,
+    /// Filters the argument sets.
+    set: FilterContext,
+    /// KEEPFILTERS: intersect with the outer filters instead of replacing.
+    keep: bool,
 }
 
-/// §2.3: TREATAS's target columns, grouped by table so a multi-column TREATAS
-/// onto the same table becomes ONE tuple filter — the combinations that
-/// actually occur in the source table — instead of N independent per-column
-/// filters that would also let through combinations that never occurred
-/// together in the source (classic cross-join-of-filters bug).
-pub(super) fn apply_treatas(
+/// Applies the filter arguments of CALCULATE (and friends) to `next_ctx`:
+/// modifiers first, then the filters, which replace the outer filters on the
+/// columns they target and intersect among themselves.
+pub(super) fn apply_calculate_filters(
     args: &[Expr],
     model: &DaxModel,
     outer_ctx: &FilterContext,
     next_ctx: &mut FilterContext,
     row_stack: &[RowContext<'_>],
     vars: &HashMap<String, DaxValue>,
-    keep: bool,
 ) -> Result<(), String> {
-    if args.len() < 2 {
+    let mut filters = Vec::new();
+    for arg in args {
+        if !apply_modifier(arg, model, outer_ctx, next_ctx)? {
+            filters.push(arg);
+        }
+    }
+    if filters.is_empty() {
         return Ok(());
     }
-    let (src_tbl, src_indices, _) = eval_table_expr(&args[0], model, outer_ctx, row_stack, vars)?;
-    let src_data = src_tbl.as_ref();
-    let mut by_table: HashMap<String, Vec<(usize, String)>> = HashMap::new();
-    for (col_pos, col_expr) in args[1..].iter().enumerate() {
-        if let Expr::TableColRef { table, column } = col_expr {
-            if model.get_table(table).is_some() {
-                by_table.entry(table.clone()).or_default().push((col_pos, column.clone()));
+    let mut eval_ctx = outer_ctx.clone();
+    eval_ctx.rel_overrides = next_ctx.rel_overrides.clone();
+    let mut deltas = Vec::with_capacity(filters.len());
+    for arg in filters {
+        deltas.push(filter_delta(arg, model, &eval_ctx, row_stack, vars)?);
+    }
+
+    let mut columns: HashMap<(String, String), HashSet<ValueKey>> = HashMap::new();
+    let mut tuples = Vec::new();
+    for delta in deltas.iter().filter(|d| !d.keep) {
+        for (table, column) in &delta.clear {
+            match column {
+                Some(column) => next_ctx.clear_column(table, column),
+                None => next_ctx.clear_table(table),
             }
         }
     }
-    for (table, cols) in by_table {
-        if cols.len() == 1 {
-            let (pos, col) = &cols[0];
-            let mut allowed: HashSet<ValueKey> =
-                src_indices.iter().filter_map(|&i| src_data.rows[i].get(*pos)).map(|c| c.value_key()).collect();
-            if keep {
-                if let Some(existing) = outer_ctx.filters.get(&table.to_lowercase()).and_then(|m| m.get(&col.to_lowercase())) {
-                    allowed = allowed.intersection(existing).cloned().collect();
+    for delta in deltas.iter().filter(|d| !d.keep) {
+        for (table, cols) in &delta.set.filters {
+            for (column, allowed) in cols {
+                columns
+                    .entry((table.clone(), column.clone()))
+                    .and_modify(|set| set.retain(|k| allowed.contains(k)))
+                    .or_insert_with(|| allowed.clone());
+            }
+        }
+        tuples.extend(delta.set.tuple_filters.iter().cloned());
+    }
+    for (table, column) in columns.keys() {
+        next_ctx.clear_column(table, column);
+    }
+    for tuple in &tuples {
+        for column in &tuple.columns {
+            next_ctx.clear_column(&tuple.table, column);
+        }
+    }
+    for ((table, column), allowed) in columns {
+        next_ctx.set_column_filter(&table, &column, allowed);
+    }
+    next_ctx.tuple_filters.extend(tuples);
+
+    for delta in deltas.into_iter().filter(|d| d.keep) {
+        for (table, cols) in delta.set.filters {
+            for (column, mut allowed) in cols {
+                let existing = next_ctx.filters.entry(table.clone()).or_default();
+                if let Some(outer) = existing.get(&column) {
+                    allowed.retain(|k| outer.contains(k));
+                }
+                existing.insert(column, allowed);
+            }
+        }
+        next_ctx.tuple_filters.extend(delta.set.tuple_filters);
+    }
+    Ok(())
+}
+
+/// Tables of the expanded table of `table`: itself plus every table reachable
+/// through active many-to-one relationships.
+pub(super) fn expanded_tables(model: &DaxModel, table: &str) -> Vec<String> {
+    related_tables(model, table, false)
+}
+
+/// Tables connected to `table` in the direction filters travel towards it
+/// (`cross`), or in its expanded table (`!cross`).
+fn related_tables(model: &DaxModel, table: &str, cross: bool) -> Vec<String> {
+    let mut out = vec![table.to_lowercase()];
+    let mut next = 0;
+    while next < out.len() {
+        let current = out[next].clone();
+        next += 1;
+        for (idx, rel) in model.relationships.iter().enumerate() {
+            if !rel.is_active {
+                continue;
+            }
+            let from = rel.from_table.to_lowercase();
+            let to = rel.to_table.to_lowercase();
+            let from_is_one = model.relationship_from_is_one.get(idx).copied().unwrap_or(false);
+            let (one, many) = if from_is_one { (from, to) } else { (to, from) };
+            let both = rel.cardinality.eq_ignore_ascii_case("1:1")
+                || (cross && rel.cross_filter_direction.eq_ignore_ascii_case("both"));
+            let other = if many == current {
+                one
+            } else if one == current && both {
+                many
+            } else {
+                continue;
+            };
+            if !out.contains(&other) {
+                out.push(other);
+            }
+        }
+    }
+    out
+}
+
+fn require_column<'m>(model: &'m DaxModel, table: &str, column: &str) -> Result<(&'m DaxTableData, usize), String> {
+    let tbl = model.get_table(table).ok_or_else(|| format!("Tabela '{}' não encontrada", table))?;
+    let cidx = tbl.get_col_idx(column).ok_or_else(|| format!("Coluna '{}[{}]' não encontrada", table, column))?;
+    Ok((tbl, cidx))
+}
+
+fn require_table<'m>(model: &'m DaxModel, table: &str) -> Result<&'m DaxTableData, String> {
+    model.get_table(table).ok_or_else(|| format!("Tabela '{}' não encontrada", table))
+}
+
+/// ALL/REMOVEFILTERS/ALLEXCEPT/... as CALCULATE modifiers. `Ok(false)` means
+/// `expr` is a filter, not a modifier.
+fn apply_modifier(
+    expr: &Expr,
+    model: &DaxModel,
+    outer_ctx: &FilterContext,
+    next_ctx: &mut FilterContext,
+) -> Result<bool, String> {
+    let Expr::Call { name, args } = expr else { return Ok(false) };
+    let upper = name.trim().to_uppercase();
+    if !matches!(
+        upper.as_str(),
+        "ALL" | "REMOVEFILTERS" | "ALLNOBLANKROW" | "ALLSELECTED" | "ALLEXCEPT" | "ALLCROSSFILTERED"
+            | "USERELATIONSHIP" | "CROSSFILTER"
+    ) {
+        return Ok(false);
+    }
+    let function = registry::lookup(&upper).ok_or_else(|| super::not_implemented(&upper))?;
+    registry::check_args(function, args.len())?;
+    let bad_arg = || format!("{upper}: argumento deve ser uma tabela ou Tabela[Coluna]");
+    match upper.as_str() {
+        "ALL" | "REMOVEFILTERS" | "ALLNOBLANKROW" => {
+            if args.is_empty() {
+                next_ctx.filters.clear();
+                next_ctx.range_filters.clear();
+                next_ctx.tuple_filters.clear();
+            }
+            for arg in args {
+                let (table, column) = match arg {
+                    Expr::Ident(t) => (t, None),
+                    Expr::TableColRef { table, column } => (table, Some(column)),
+                    _ => return Err(bad_arg()),
+                };
+                require_table(model, table)?;
+                // Without a blank member ALLNOBLANKROW is exactly ALL; with one
+                // the modifier form is not reproduced.
+                if upper == "ALLNOBLANKROW" && model.has_orphan_member(table) {
+                    return Err(format!(
+                        "ALLNOBLANKROW como filtro não é suportada quando '{table}' tem linhas sem correspondência."
+                    ));
+                }
+                match column {
+                    Some(column) => {
+                        require_column(model, table, column)?;
+                        next_ctx.clear_column(table, column);
+                    }
+                    None => {
+                        for table in expanded_tables(model, table) {
+                            next_ctx.clear_table(&table);
+                        }
+                    }
                 }
             }
-            next_ctx.set_column_filter(&table, col, allowed);
-        } else {
-            let col_names: Vec<String> = cols.iter().map(|(_, c)| c.clone()).collect();
-            let mut tuples: HashSet<Vec<ValueKey>> = src_indices
-                .iter()
-                .map(|&i| cols.iter().map(|(pos, _)| src_data.rows[i][*pos].value_key()).collect())
-                .collect();
-            if keep {
-                let tl = table.to_lowercase();
-                let cls: Vec<String> = col_names.iter().map(|c| c.to_lowercase()).collect();
-                if let Some(existing) = outer_ctx.tuple_filters.iter().find(|tf| tf.table == tl && tf.columns == cls) {
-                    tuples = tuples.intersection(&existing.tuples).cloned().collect();
+        }
+        "ALLCROSSFILTERED" => {
+            let Some(Expr::Ident(table)) = args.first() else { return Err(bad_arg()) };
+            require_table(model, table)?;
+            for table in related_tables(model, table, true) {
+                next_ctx.clear_table(&table);
+            }
+        }
+        "ALLSELECTED" => {
+            // ALLSELECTED restores the *visual's* starting filter (the shadow
+            // captured once in `build_filter_context`), not the unfiltered model.
+            let shadow = outer_ctx.shadow_ctx();
+            if args.is_empty() {
+                next_ctx.filters = shadow.filters.clone();
+                next_ctx.range_filters = shadow.range_filters.clone();
+                next_ctx.tuple_filters = shadow.tuple_filters.clone();
+            }
+            for arg in args {
+                match arg {
+                    Expr::Ident(t) => {
+                        require_table(model, t)?;
+                        let tl = t.to_lowercase();
+                        next_ctx.clear_table(&tl);
+                        if let Some(cols) = shadow.filters.get(&tl) {
+                            next_ctx.filters.insert(tl.clone(), cols.clone());
+                        }
+                        if let Some(cols) = shadow.range_filters.get(&tl) {
+                            next_ctx.range_filters.insert(tl.clone(), cols.clone());
+                        }
+                        next_ctx.tuple_filters.extend(shadow.tuple_filters.iter().filter(|tf| tf.table == tl).cloned());
+                    }
+                    Expr::TableColRef { table, column } => {
+                        require_column(model, table, column)?;
+                        let (t, c) = (table.to_lowercase(), column.to_lowercase());
+                        next_ctx.clear_column(&t, &c);
+                        if let Some(v) = shadow.filters.get(&t).and_then(|m| m.get(&c)) {
+                            next_ctx.set_column_filter(&t, &c, v.clone());
+                        }
+                        if let Some((lo, hi)) = shadow.range_filters.get(&t).and_then(|m| m.get(&c)) {
+                            next_ctx.set_range_filter(&t, &c, lo.clone(), hi.clone());
+                        }
+                    }
+                    _ => return Err(bad_arg()),
                 }
             }
-            next_ctx.set_tuple_filter(&table, &col_names, tuples);
+        }
+        "ALLEXCEPT" => {
+            let Some(Expr::Ident(table)) = args.first() else { return Err(bad_arg()) };
+            require_table(model, table)?;
+            let expanded = expanded_tables(model, table);
+            let mut keep = Vec::new();
+            for arg in &args[1..] {
+                let Expr::TableColRef { table: t, column } = arg else { return Err(bad_arg()) };
+                require_column(model, t, column)?;
+                if !expanded.contains(&t.to_lowercase()) {
+                    return Err(format!("ALLEXCEPT: '{t}[{column}]' não pertence a '{table}' nem a uma tabela relacionada"));
+                }
+                keep.push((t.to_lowercase(), column.clone()));
+            }
+            for t in &expanded {
+                let columns: Vec<String> = keep.iter().filter(|(kt, _)| kt == t).map(|(_, c)| c.clone()).collect();
+                next_ctx.clear_except(t, &columns);
+            }
+        }
+        _ => {
+            // USERELATIONSHIP / CROSSFILTER
+            let (Some(Expr::TableColRef { table: t1, column: c1 }), Some(Expr::TableColRef { table: t2, column: c2 })) =
+                (args.first(), args.get(1))
+            else {
+                return Err(format!("{upper} requer duas colunas (Tabela[Coluna])"));
+            };
+            require_column(model, t1, c1)?;
+            require_column(model, t2, c2)?;
+            let (activate, direction) = if upper == "USERELATIONSHIP" {
+                (Some(true), None)
+            } else {
+                let raw = match args.get(2) {
+                    Some(Expr::Ident(s) | Expr::Text(s)) => s.to_uppercase(),
+                    _ => return Err("CROSSFILTER requer a direção (Both, None, OneWay...)".to_string()),
+                };
+                let mapped = match raw.as_str() {
+                    "NONE" => "none",
+                    "ONEWAY" | "ONEWAY_LEFTFILTERSRIGHT" | "ONEWAY_RIGHTFILTERSLEFT" | "SINGLE" => "single",
+                    "BOTH" => "both",
+                    other => return Err(format!("CROSSFILTER: direção '{other}' não suportada")),
+                };
+                (None, Some(mapped.to_string()))
+            };
+            next_ctx.rel_overrides.push(RelOverride {
+                from_table: t1.clone(),
+                from_column: c1.clone(),
+                to_table: t2.clone(),
+                to_column: c2.clone(),
+                activate,
+                direction,
+            });
+        }
+    }
+    Ok(true)
+}
+
+/// Computes what one filter argument does. Anything the engine does not
+/// understand is an error: ignoring it would silently change the number.
+fn filter_delta(
+    expr: &Expr,
+    model: &DaxModel,
+    ctx: &FilterContext,
+    row_stack: &[RowContext<'_>],
+    vars: &HashMap<String, DaxValue>,
+) -> Result<FilterDelta, String> {
+    let mut delta = FilterDelta::default();
+    let (name, args) = match expr {
+        Expr::Call { name, args } => (name.trim().to_uppercase(), args.as_slice()),
+        Expr::Ident(table) => {
+            if vars.contains_key(&table.to_lowercase()) {
+                return Err(format!("A variável '{table}' não é uma tabela e não pode ser usada como filtro."));
+            }
+            require_table(model, table)?;
+            table_delta(expr, model, ctx, row_stack, vars, &mut delta)?;
+            return Ok(delta);
+        }
+        _ => {
+            predicate_delta(expr, model, ctx, row_stack, vars, &mut delta)?;
+            return Ok(delta);
+        }
+    };
+    if let Some(def) = model.udfs.get(&name) {
+        let expanded = crate::dax::udf::expand_call(def, args)?;
+        return filter_delta(&expanded, model, ctx, row_stack, vars);
+    }
+    let function = registry::lookup(&name).ok_or_else(|| super::not_implemented(&name))?;
+    registry::check_args(function, args.len())?;
+
+    if name == "KEEPFILTERS" {
+        let Some(inner) = args.first() else { return Ok(delta) };
+        if matches!(inner, Expr::Call { name, .. } if registry::lookup(name)
+            .is_some_and(|f| f.kind & registry::MODIFIER != 0 && f.kind & registry::TABLE == 0))
+            || matches!(inner, Expr::Call { name, .. } if name.eq_ignore_ascii_case("ALL") || name.eq_ignore_ascii_case("ALLSELECTED"))
+        {
+            let is_treatas = matches!(inner, Expr::Call { name, .. } if name.eq_ignore_ascii_case("TREATAS"));
+            if !is_treatas {
+                return Err("KEEPFILTERS só aceita um filtro (predicado, tabela ou TREATAS).".to_string());
+            }
+        }
+        let mut kept = filter_delta(inner, model, ctx, row_stack, vars)?;
+        kept.keep = true;
+        return Ok(kept);
+    }
+    if name == "TREATAS" {
+        treatas_delta(args, model, ctx, row_stack, vars, &mut delta)?;
+        return Ok(delta);
+    }
+    let is_date = is_date_table_function(&name);
+    if is_date || matches!(name.as_str(), "FIRSTNONBLANK" | "LASTNONBLANK") {
+        let Some(Expr::TableColRef { table, column }) = args.first() else {
+            return Err(format!("{name} requer Tabela[Coluna] no 1º argumento"));
+        };
+        let (tbl, _) = require_column(model, table, column)?;
+        let table_name = tbl.name.clone();
+        date_delta(&name, args, model, ctx, row_stack, vars, table, column, &mut delta.set)?;
+        delta.clear.push((table_name, None));
+        return Ok(delta);
+    }
+    if function.kind & registry::TABLE != 0 {
+        table_delta(expr, model, ctx, row_stack, vars, &mut delta)?;
+        return Ok(delta);
+    }
+    predicate_delta(expr, model, ctx, row_stack, vars, &mut delta)?;
+    Ok(delta)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn date_delta(
+    name: &str,
+    args: &[Expr],
+    model: &DaxModel,
+    ctx: &FilterContext,
+    row_stack: &[RowContext<'_>],
+    vars: &HashMap<String, DaxValue>,
+    table: &str,
+    column: &str,
+    set: &mut FilterContext,
+) -> Result<(), String> {
+    let value = |i: usize| -> Result<DaxValue, String> {
+        args.get(i).map_or(Ok(DaxValue::Blank), |e| evaluate_ast(e, model, ctx, row_stack, vars))
+    };
+    let interval = |i: usize| -> Result<String, String> {
+        match args.get(i) {
+            Some(Expr::Ident(s)) if ["DAY", "MONTH", "QUARTER", "YEAR"].iter().any(|v| s.eq_ignore_ascii_case(v)) => {
+                Ok(s.to_uppercase())
+            }
+            _ => Err(format!("{name}: intervalo deve ser DAY, MONTH, QUARTER ou YEAR")),
+        }
+    };
+    let count = |i: usize| -> Result<i32, String> { Ok(value(i)?.as_f64().unwrap_or(0.0) as i32) };
+    match name {
+        "DATEADD" => apply_date_shift(model, ctx, set, table, column, count(1)?, &interval(2)?),
+        "PREVIOUSDAY" => apply_date_shift(model, ctx, set, table, column, -1, "DAY"),
+        "NEXTDAY" => apply_date_shift(model, ctx, set, table, column, 1, "DAY"),
+        "SAMEPERIODLASTYEAR" => apply_date_shift(model, ctx, set, table, column, -1, "YEAR"),
+        "PREVIOUSMONTH" => apply_complete_period_shift(model, ctx, set, table, column, -1, "MONTH"),
+        "NEXTMONTH" => apply_complete_period_shift(model, ctx, set, table, column, 1, "MONTH"),
+        "PREVIOUSQUARTER" => apply_complete_period_shift(model, ctx, set, table, column, -1, "QUARTER"),
+        "NEXTQUARTER" => apply_complete_period_shift(model, ctx, set, table, column, 1, "QUARTER"),
+        "PREVIOUSYEAR" => apply_complete_period_shift(model, ctx, set, table, column, -1, "YEAR"),
+        "NEXTYEAR" => apply_complete_period_shift(model, ctx, set, table, column, 1, "YEAR"),
+        "PARALLELPERIOD" => apply_complete_period_shift(model, ctx, set, table, column, count(1)?, &interval(2)?),
+        "DATESMTD" => apply_period_to_date(model, ctx, set, table, column, "MTD", (12, 31)),
+        "DATESQTD" => apply_period_to_date(model, ctx, set, table, column, "QTD", (12, 31)),
+        "DATESYTD" => {
+            let year_end = if args.len() >= 2 { parse_fiscal_year_end(&value(1)?.as_display_string()) } else { (12, 31) };
+            apply_period_to_date(model, ctx, set, table, column, "YTD", year_end)
+        }
+        "DATESBETWEEN" => {
+            apply_dates_between(model, set, table, column, &value(1)?.as_display_string(), &value(2)?.as_display_string())
+        }
+        "DATESINPERIOD" => {
+            apply_dates_in_period(model, set, table, column, &value(1)?.as_display_string(), count(2)?, &interval(3)?)
+        }
+        "FIRSTNONBLANK" | "LASTNONBLANK" => {
+            let picked = eval_call(name, args, model, ctx, row_stack, vars)?;
+            let allowed = (!picked.is_blank()).then(|| picked.value_key()).into_iter().collect();
+            set.set_column_filter(table, column, allowed);
+        }
+        _ => {
+            let allowed = resolve_date_boundary_keys(model, ctx, table, column, name);
+            set.set_column_filter(table, column, allowed);
         }
     }
     Ok(())
 }
 
-/// §2.3/§3: applies a table expression's resulting rows as a filter —
-/// FILTER's own argument, or any other table-producing call used *directly*
-/// as a CALCULATE modifier (SUMMARIZE/VALUES/ADDCOLUMNS as a filter,
-/// CALCULATETABLE, set ops...). A physical table is filtered through its
-/// first (key) column; a synthetic table filters every column that has model
-/// lineage, grouped by source table so that 2+ lineage columns from the SAME
-/// table become one tuple filter instead of independent per-column filters.
-/// `keep`: KEEPFILTERS semantics — intersect with any filter already on the
-/// exact same (table, column) or (table, columns) signature instead of
-/// replacing it.
-pub(super) fn apply_table_filter(
-    expr: &Expr,
+/// TREATAS's target columns, grouped by table so a multi-column TREATAS onto
+/// the same table becomes ONE tuple filter (only the combinations that occur).
+fn treatas_delta(
+    args: &[Expr],
     model: &DaxModel,
-    outer_ctx: &FilterContext,
-    next_ctx: &mut FilterContext,
+    ctx: &FilterContext,
     row_stack: &[RowContext<'_>],
     vars: &HashMap<String, DaxValue>,
-    keep: bool,
+    delta: &mut FilterDelta,
 ) -> Result<(), String> {
-    let (tbl_eval, kept_indices, _) = eval_table_expr(expr, model, outer_ctx, row_stack, vars)?;
-    let tbl = tbl_eval.as_ref();
-    let filter_cols: Vec<(usize, String, String)> = match &tbl_eval {
+    let (src, src_indices, _) = eval_table_expr(&args[0], model, ctx, row_stack, vars)?;
+    let src = src.as_ref();
+    if src.columns.len() != args.len() - 1 {
+        return Err("TREATAS: o número de colunas de destino deve ser igual ao da tabela".to_string());
+    }
+    let mut by_table: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    for (pos, col_expr) in args[1..].iter().enumerate() {
+        let Expr::TableColRef { table, column } = col_expr else {
+            return Err("TREATAS: destino deve ser Tabela[Coluna]".to_string());
+        };
+        require_column(model, table, column)?;
+        by_table.entry(table.clone()).or_default().push((pos, column.clone()));
+    }
+    for (table, cols) in by_table {
+        set_rows(&mut delta.set, &table, &cols, src, &src_indices);
+    }
+    Ok(())
+}
+
+/// Filters `table` by the combinations of `cols` present in `rows` of `src`.
+fn set_rows(set: &mut FilterContext, table: &str, cols: &[(usize, String)], src: &DaxTableData, rows: &[usize]) {
+    if let [(pos, column)] = cols {
+        let allowed = rows.iter().map(|&i| src.rows[i][*pos].value_key()).collect();
+        set.set_column_filter(table, column, allowed);
+    } else {
+        let names: Vec<String> = cols.iter().map(|(_, c)| c.clone()).collect();
+        let tuples = rows.iter().map(|&i| cols.iter().map(|(pos, _)| src.rows[i][*pos].value_key()).collect()).collect();
+        set.set_tuple_filter(table, &names, tuples);
+    }
+}
+
+/// A table expression used as a filter: its rows become the filter, on every
+/// column that has model lineage. A physical table is filtered by its key
+/// column when the first column is unique, otherwise by whole rows.
+fn table_delta(
+    expr: &Expr,
+    model: &DaxModel,
+    ctx: &FilterContext,
+    row_stack: &[RowContext<'_>],
+    vars: &HashMap<String, DaxValue>,
+    delta: &mut FilterDelta,
+) -> Result<(), String> {
+    let (table, rows, base_ctx) = eval_table_expr(expr, model, ctx, row_stack, vars)?;
+    // Filters removed (or replaced) inside the expression, e.g. FILTER(ALL(t), ...).
+    for (t, cols) in &ctx.filters {
+        for (c, allowed) in cols {
+            if base_ctx.filters.get(t).and_then(|m| m.get(c)) != Some(allowed) {
+                delta.clear.push((t.clone(), Some(c.clone())));
+            }
+        }
+    }
+    for (t, cols) in &ctx.range_filters {
+        for (c, range) in cols {
+            if base_ctx.range_filters.get(t).and_then(|m| m.get(c)) != Some(range) {
+                delta.clear.push((t.clone(), Some(c.clone())));
+            }
+        }
+    }
+    let tbl = table.as_ref();
+    let filter_cols: Vec<(usize, String, String)> = match &table {
         TableEval::Borrowed(_) => {
-            tbl.columns.first().map(|c| vec![(0, tbl.name.clone(), c.clone())]).unwrap_or_default()
+            let unique_key = !tbl.columns.is_empty() && {
+                let mut seen = HashSet::new();
+                tbl.rows.iter().all(|r| seen.insert(r[0].value_key()))
+            };
+            let n = if unique_key { 1 } else { tbl.columns.len() };
+            (0..n).map(|i| (i, tbl.name.clone(), tbl.columns[i].clone())).collect()
         }
         TableEval::Owned(_) => {
             (0..tbl.columns.len()).filter_map(|i| column_lineage(model, tbl, i).map(|(t, c)| (i, t, c))).collect()
@@ -630,51 +676,102 @@ pub(super) fn apply_table_filter(
         by_table.entry(t).or_default().push((cidx, c));
     }
     for (t, cols) in by_table {
-        if cols.len() == 1 {
-            let (cidx, c) = &cols[0];
-            let mut allowed: HashSet<ValueKey> =
-                kept_indices.iter().map(|&i| tbl.rows[i][*cidx].value_key()).collect();
-            if keep {
-                if let Some(existing) = outer_ctx.filters.get(&t.to_lowercase()).and_then(|m| m.get(&c.to_lowercase())) {
-                    allowed = allowed.intersection(existing).cloned().collect();
-                }
-            }
-            next_ctx.set_column_filter(&t, c, allowed);
-        } else {
-            let col_names: Vec<String> = cols.iter().map(|(_, c)| c.clone()).collect();
-            let mut tuples: HashSet<Vec<ValueKey>> = kept_indices
-                .iter()
-                .map(|&i| cols.iter().map(|(cidx, _)| tbl.rows[i][*cidx].value_key()).collect())
-                .collect();
-            if keep {
-                let tl = t.to_lowercase();
-                let cls: Vec<String> = col_names.iter().map(|c| c.to_lowercase()).collect();
-                if let Some(existing) = outer_ctx.tuple_filters.iter().find(|tf| tf.table == tl && tf.columns == cls) {
-                    tuples = tuples.intersection(&existing.tuples).cloned().collect();
-                }
-            } else {
-                // Replacing outer filters on the same columns (e.g., OFFSET/WINDOW returning
-                // another row from ALL(T[C1], T[C2]) when outer ctx filtered only T[C1]).
-                for c in &col_names {
-                    next_ctx.clear_column(&t, c);
-                }
-            }
-            next_ctx.set_tuple_filter(&t, &col_names, tuples);
-        }
+        set_rows(&mut delta.set, &t, &cols, tbl, &rows);
     }
     Ok(())
 }
 
-pub(super) fn find_primary_table_col(expr: &Expr) -> Option<(String, String)> {
+/// The model columns a boolean filter tests row by row. Arguments of
+/// aggregations and other context functions are not part of the row test.
+fn predicate_columns(expr: &Expr, model: &DaxModel, out: &mut Vec<(String, String)>) -> Result<(), String> {
     match expr {
-        Expr::TableColRef { table, column } => Some((table.clone(), column.clone())),
-        Expr::Binary { left, right, .. } => {
-            find_primary_table_col(left).or_else(|| find_primary_table_col(right))
+        Expr::TableColRef { table, column } => {
+            require_column(model, table, column)?;
+            if !out.iter().any(|(t, c)| t.eq_ignore_ascii_case(table) && c.eq_ignore_ascii_case(column)) {
+                out.push((table.clone(), column.clone()));
+            }
         }
-        Expr::InList { expr, .. } => find_primary_table_col(expr),
-        Expr::Unary { expr, .. } => find_primary_table_col(expr),
-        _ => None,
+        Expr::BracketRef(name) if model.get_measure(name).is_some() => {
+            return Err(format!(
+                "A medida [{name}] não pode ser usada num filtro booleano de CALCULATE; use FILTER."
+            ));
+        }
+        Expr::Binary { left, right, .. } => {
+            predicate_columns(left, model, out)?;
+            predicate_columns(right, model, out)?;
+        }
+        Expr::Unary { expr, .. } => predicate_columns(expr, model, out)?,
+        Expr::InList { expr, list } => {
+            predicate_columns(expr, model, out)?;
+            for item in list {
+                predicate_columns(item, model, out)?;
+            }
+        }
+        Expr::VarBlock { bindings, body } => {
+            for (_, e) in bindings {
+                predicate_columns(e, model, out)?;
+            }
+            predicate_columns(body, model, out)?;
+        }
+        Expr::Call { name, args } if is_row_function(name) => {
+            for a in args {
+                predicate_columns(a, model, out)?;
+            }
+        }
+        _ => {}
     }
+    Ok(())
+}
+
+/// Scalar functions that only look at the values of their arguments.
+pub(super) fn is_row_function(name: &str) -> bool {
+    const CONTEXT_FUNCTIONS: &[&str] = &[
+        "SUM", "AVERAGE", "AVERAGEA", "MIN", "MINA", "MAX", "MAXA", "COUNT", "COUNTA", "COUNTBLANK", "COUNTROWS",
+        "DISTINCTCOUNT", "DISTINCTCOUNTNOBLANK", "MEDIAN", "PRODUCT", "GEOMEAN", "STDEV.S", "STDEV.P", "VAR.S",
+        "VAR.P", "PERCENTILE.INC", "PERCENTILE.EXC", "SUMX", "AVERAGEX", "MINX", "MAXX", "COUNTX", "COUNTAX",
+        "MEDIANX", "PRODUCTX", "GEOMEANX", "STDEVX.S", "STDEVX.P", "VARX.S", "VARX.P", "PERCENTILEX.INC",
+        "PERCENTILEX.EXC", "CONCATENATEX", "CALCULATE", "SELECTEDVALUE", "LOOKUPVALUE", "EARLIER", "EARLIEST",
+        "RELATED", "HASONEVALUE", "HASONEFILTER", "ISFILTERED", "ISCROSSFILTERED", "ISINSCOPE", "RANKX", "RANK",
+        "ROWNUMBER", "ISEMPTY", "FIRSTDATE", "LASTDATE", "STARTOFMONTH", "ENDOFMONTH", "STARTOFQUARTER",
+        "ENDOFQUARTER", "STARTOFYEAR", "ENDOFYEAR", "FIRSTNONBLANK", "LASTNONBLANK",
+    ];
+    let upper = name.trim().to_uppercase();
+    registry::lookup(&upper).is_some_and(|f| f.kind & registry::SCALAR != 0) && !CONTEXT_FUNCTIONS.contains(&upper.as_str())
+}
+
+/// `Table[Col] = x`, `NOT(...)`, `Table[A] > 1 || Table[B] = 2`: the values (or
+/// combinations of values) of the tested columns that satisfy the predicate.
+fn predicate_delta(
+    expr: &Expr,
+    model: &DaxModel,
+    ctx: &FilterContext,
+    row_stack: &[RowContext<'_>],
+    vars: &HashMap<String, DaxValue>,
+    delta: &mut FilterDelta,
+) -> Result<(), String> {
+    let mut columns = Vec::new();
+    predicate_columns(expr, model, &mut columns)?;
+    let Some((table, _)) = columns.first().cloned() else {
+        return Err("Filtro de CALCULATE não suportado: a expressão não testa nenhuma coluna.".to_string());
+    };
+    if columns.iter().any(|(t, _)| !t.eq_ignore_ascii_case(&table)) {
+        return Err("Um filtro booleano de CALCULATE só pode usar colunas de uma tabela.".to_string());
+    }
+    let tbl = require_table(model, &table)?;
+    let mut cols = Vec::with_capacity(columns.len());
+    for (t, c) in &columns {
+        cols.push((require_column(model, t, c)?.1, c.clone()));
+    }
+    let mut kept = Vec::new();
+    for row_idx in 0..tbl.rows.len() {
+        let mut stack = row_stack.to_vec();
+        stack.push(RowContext { table: tbl, row_idx });
+        if evaluate_ast(expr, model, ctx, &stack, vars)?.as_bool() {
+            kept.push(row_idx);
+        }
+    }
+    set_rows(&mut delta.set, &tbl.name, &cols, tbl, &kept);
+    Ok(())
 }
 
 pub(super) fn eval_lookupvalue(
