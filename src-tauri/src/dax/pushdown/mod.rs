@@ -46,16 +46,14 @@ use super::query_planner::{
     NativeVisualSeries,
 };
 use super::{build_filter_context, ColumnType, DaxModel, DaxValue, FilterContext, ValueKey};
-use compile::{Agg, Compiler, Program};
+use compile::{Agg, Compiler, Program, MAX_COLUMNS};
 use duckdb::Connection;
 use serde_json::Value as JsonValue;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
-/// Per-context mode: most (category x legend) cells, and most filtered
-/// aggregate columns, one query may carry.
+/// Per-context mode: most (category x legend) cells one query may carry.
 const MAX_CELLS: usize = 500;
-const MAX_COLUMNS: usize = 3000;
 
 pub fn pushdown_enabled() -> bool {
     std::env::var("VETROBI_PUSHDOWN").map(|v| v != "0").unwrap_or(true)

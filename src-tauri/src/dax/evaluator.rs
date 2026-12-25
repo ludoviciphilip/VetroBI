@@ -206,17 +206,14 @@ pub fn evaluate_table_ast(
     })
 }
 
-/// Applies one `CALCULATE` filter argument to `next` exactly as `CALCULATE`
-/// does (no row context, no variables). Used by the SQL pushdown for
-/// context-dependent modifiers such as `DATEADD`.
-pub(crate) fn calculate_context(
-    model: &DaxModel,
-    outer: &FilterContext,
-    mut next: FilterContext,
-    modifier: &Expr,
-) -> Result<FilterContext, String> {
-    apply_calculate_modifier(modifier, model, outer, &mut next, &[], &HashMap::new())?;
-    Ok(next)
+/// `CALCULATE`'s own building blocks, for the SQL pushdown: it must produce
+/// the same filter context the engine would.
+pub(crate) use filter::{apply_modifier, combine_deltas, expanded_tables, filter_delta, related_tables, FilterDelta};
+
+/// The values `VALUES(T[c])` / `DISTINCT(T[c])` iterates under `ctx`.
+pub(crate) fn column_values(model: &DaxModel, ctx: &FilterContext, expr: &Expr) -> Result<Vec<DaxValue>, String> {
+    let (table, rows, _) = table::eval_table_expr(expr, model, ctx, &[], &HashMap::new())?;
+    Ok(rows.iter().map(|&i| table.as_ref().rows[i][0].clone()).collect())
 }
 
 pub fn evaluate_ast(

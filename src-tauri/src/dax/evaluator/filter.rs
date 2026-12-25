@@ -170,13 +170,13 @@ pub(super) fn eval_first_last_nonblank(
 /// What one CALCULATE filter argument does, computed independently of the
 /// other arguments (DAX evaluates them all in the original context).
 #[derive(Default)]
-struct FilterDelta {
+pub(crate) struct FilterDelta {
     /// Columns/tables whose outer filters the argument removes.
-    clear: Vec<(String, Option<String>)>,
+    pub(crate) clear: Vec<(String, Option<String>)>,
     /// Filters the argument sets.
-    set: FilterContext,
+    pub(crate) set: FilterContext,
     /// KEEPFILTERS: intersect with the outer filters instead of replacing.
-    keep: bool,
+    pub(crate) keep: bool,
 }
 
 /// Applies the filter arguments of CALCULATE (and friends) to `next_ctx`:
@@ -205,6 +205,14 @@ pub(super) fn apply_calculate_filters(
     for arg in filters {
         deltas.push(filter_delta(arg, model, &eval_ctx, row_stack, vars)?);
     }
+    combine_deltas(next_ctx, deltas);
+    Ok(())
+}
+
+/// How the filter arguments of one CALCULATE combine: they replace the outer
+/// filters on their columns and intersect among themselves; KEEPFILTERS ones
+/// are applied last, intersecting. Shared with the SQL pushdown.
+pub(crate) fn combine_deltas(next_ctx: &mut FilterContext, deltas: Vec<FilterDelta>) {
 
     let mut columns: HashMap<(String, String), HashSet<ValueKey>> = HashMap::new();
     let mut tuples = Vec::new();
@@ -252,18 +260,17 @@ pub(super) fn apply_calculate_filters(
         }
         next_ctx.tuple_filters.extend(delta.set.tuple_filters);
     }
-    Ok(())
 }
 
 /// Tables of the expanded table of `table`: itself plus every table reachable
 /// through active many-to-one relationships.
-pub(super) fn expanded_tables(model: &DaxModel, table: &str) -> Vec<String> {
+pub(crate) fn expanded_tables(model: &DaxModel, table: &str) -> Vec<String> {
     related_tables(model, table, false)
 }
 
 /// Tables connected to `table` in the direction filters travel towards it
 /// (`cross`), or in its expanded table (`!cross`).
-fn related_tables(model: &DaxModel, table: &str, cross: bool) -> Vec<String> {
+pub(crate) fn related_tables(model: &DaxModel, table: &str, cross: bool) -> Vec<String> {
     let mut out = vec![table.to_lowercase()];
     let mut next = 0;
     while next < out.len() {
@@ -306,7 +313,7 @@ fn require_table<'m>(model: &'m DaxModel, table: &str) -> Result<&'m DaxTableDat
 
 /// ALL/REMOVEFILTERS/ALLEXCEPT/... as CALCULATE modifiers. `Ok(false)` means
 /// `expr` is a filter, not a modifier.
-fn apply_modifier(
+pub(crate) fn apply_modifier(
     expr: &Expr,
     model: &DaxModel,
     outer_ctx: &FilterContext,
@@ -460,7 +467,7 @@ fn apply_modifier(
 
 /// Computes what one filter argument does. Anything the engine does not
 /// understand is an error: ignoring it would silently change the number.
-fn filter_delta(
+pub(crate) fn filter_delta(
     expr: &Expr,
     model: &DaxModel,
     ctx: &FilterContext,

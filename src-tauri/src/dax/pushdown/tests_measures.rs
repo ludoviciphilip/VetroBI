@@ -53,7 +53,36 @@ const MEASURES: &[(&str, &str)] = &[
     ("Extremos", r#"MAX(fLanc[Valor]) * 0.3 + MIN(fLanc[Valor]) + AVERAGE(fLanc[Valor])"#),
     ("Abertura", r#"SUM(fAberturas[Valor])"#),
     ("Fechamento", r#"[Abertura] + [Valor Assinado]"#),
+    // CALCULATE semantics of the DAX compatibility work.
+    ("Mesma coluna", r#"CALCULATE([Valor Assinado], dCategorias[Categoria] IN {"Receita", "Fretes"}, dCategorias[Categoria] IN {"Fretes", "Diesel"})"#),
+    ("Keep com filtro", r#"CALCULATE([Valor Assinado], KEEPFILTERS(dCategorias[Categoria] IN {"Fretes", "Diesel"}), dCategorias[Categoria] IN {"Receita", "Fretes"})"#),
+    ("Sem fato", r#"CALCULATE([Valor Assinado], ALL(fLanc))"#),
+    ("Remove fato", r#"CALCULATE([Valor Assinado], REMOVEFILTERS(fLanc), dCategorias[Categoria] = "Diesel")"#),
+    ("Exceto grupo", r#"CALCULATE([Valor Assinado], ALLEXCEPT(fLanc, dCategorias[Grupo DRE]))"#),
+    ("Sem calendario", r#"CALCULATE([Valor Assinado], REMOVEFILTERS(dCalendario[Data]))"#),
+    // Iterators over a dimension column (context transition per member).
+    (
+        "Gestao",
+        r#"SUMX(VALUES(dCalendario[Mes]),
+            VAR _fat = [Faturamento]
+            VAR _taxa = SWITCH(TRUE(), _fat <= 100, 0.02, _fat <= 300, 0.025, 0.03)
+            RETURN [Margem] * _taxa)"#,
+    ),
+    ("Gestao passada", r#"CALCULATE([Gestao], REMOVEFILTERS(dCalendario), DATEADD(dCalendario[Data], -1, MONTH))"#),
+    ("DRE com gestao", r#"[Faturamento] - [Gestao]"#),
+    ("Media mensal", r#"AVERAGEX(VALUES(dCalendario[Mes]), [Faturamento])"#),
+    ("Meses", r#"COUNTX(DISTINCT(dCalendario[Mes]), [Faturamento])"#),
+    ("Pior mes", r#"MINX(VALUES(dCalendario[Mes]), dCalendario[Mes] * [Valor Assinado])"#),
+    ("Melhor categoria", r#"MAXX(VALUES(dCategorias[Categoria]), [Valor Assinado])"#),
+    ("Por categoria", r#"SUMX(VALUES(dCategorias[Categoria]), [Valor Assinado] * 2)"#),
+    ("Sem transicao", r#"SUMX(VALUES(dCalendario[Mes]), SUM(fLanc[Valor]))"#),
+    ("Iter remove", r#"SUMX(VALUES(dCalendario[Mes]), CALCULATE([Valor Assinado], REMOVEFILTERS(dCalendario)))"#),
+    ("Iter calculate", r#"SUMX(VALUES(dCalendario[Mes]), CALCULATE(SUM(fLanc[Valor]), dCategorias[Categoria] = "Diesel"))"#),
     // Refused shapes.
+    ("Filtro fato", r#"CALCULATE([Valor Assinado], FILTER(fLanc, fLanc[Valor] > 50))"#),
+    ("Argumento estranho", r#"CALCULATE([Valor Assinado], ALLSELECTED(dCategorias))"#),
+    ("Iter variavel externa", r#"VAR _k = 2 RETURN SUMX(VALUES(dCalendario[Mes]), [Faturamento] * _k)"#),
+    ("Iter aninhado", r#"SUMX(VALUES(dCalendario[Ano]), SUMX(VALUES(dCalendario[Mes]), [Faturamento]))"#),
     ("Ref no iterador", r#"SUMX(dCategorias, [Valor Assinado])"#),
     ("Filtro tabela", r#"SUMX(FILTER(fLanc, fLanc[Valor] > 10), fLanc[Valor])"#),
     ("Calc no iterador", r#"SUMX(fLanc, CALCULATE(SUM(fLanc[Valor])))"#),
@@ -75,6 +104,10 @@ const REFUSED: &[&str] = &[
     "Userel",
     "Ciclo",
     "Sobre dimensao",
+    "Filtro fato",
+    "Argumento estranho",
+    "Iter variavel externa",
+    "Iter aninhado",
     // Only a two-way side table: nothing for SQL to add up.
     "Abertura",
 ];
@@ -359,4 +392,57 @@ fn a_deep_measure_chain_shares_aggregates_instead_of_growing_the_sql() {
     let mut c = compile::Compiler::new(&model, &conn, Vec::new());
     c.field("fLanc", &prev, "SUM", &base).expect("compile");
     assert_eq!(c.leaves.len(), 1);
+}
+
+/// Hand-derived anchors: parity alone would not notice both paths being wrong.
+#[test]
+fn calculate_arguments_on_one_column_intersect_and_unknown_ones_are_errors() {
+    let conn = open_mem();
+    let model = finance(&conn);
+    let card = |m: &str| visual("card", None, &[m], vec![]);
+    let value = |m: &str| {
+        try_pushdown(&model, &conn, &card(m), "SUM", Instant::now()).expect(m).series[0].data[0]
+    };
+    let fretes: f64 = conn
+        .query_row(
+            "SELECT SUM(Valor * CASE WHEN LOWER(Tipo) = 'entrada' THEN 1 ELSE -1 END) \
+             FROM fLanc WHERE Categoria = 'Fretes'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("oracle");
+    assert!(close(value("Mesma coluna"), Some(fretes)), "{:?} != {fretes}", value("Mesma coluna"));
+    assert!(close(value("Keep com filtro"), Some(fretes)));
+
+    // ALL(fact) drops the dimension filters and a 'between' on them.
+    let between = NativeFilterInput {
+        operator: Some("between".into()),
+        ..filter("dCalendario", "Data", json!(["2026-01-01", "2026-01-31"]))
+    };
+    let all = |m: &str, f: Vec<NativeFilterInput>| {
+        let r = visual("card", None, &[m], f);
+        try_pushdown(&model, &conn, &r, "SUM", Instant::now()).expect(m).series[0].data[0]
+    };
+    let filters = vec![between, filter("dCategorias", "Categoria", json!(["Diesel"]))];
+    assert!(close(all("Sem fato", filters), all("Valor Assinado", vec![])));
+
+    model_error(&model, &conn, "CALCULATE([Valor Assinado], SEMFILTRO(dCategorias))");
+}
+
+fn model_error(model: &DaxModel, conn: &Connection, formula: &str) {
+    let mut model = model.clone();
+    model.measures.insert(
+        "erro".into(),
+        DaxMeasureInput {
+            name: "erro".into(),
+            table_name: "fLanc".into(),
+            formula: formula.into(),
+            format_string: None,
+        },
+    );
+    let r = visual("card", None, &["erro"], vec![]);
+    try_pushdown(&model, conn, &r, "SUM", Instant::now()).expect_err("unknown argument");
+    // The visual path still shows a failing measure as BLANK/0, so ask the
+    // evaluator itself.
+    model.evaluate_dax("[erro]", &FilterContext::default()).expect_err("the engine rejects it too");
 }

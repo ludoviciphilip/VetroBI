@@ -8,7 +8,10 @@
 //! so a deeply expanded measure never grows the SQL.
 
 use super::super::ast::{BinaryOp, Expr};
-use super::super::evaluator::{calculate_context, evaluate_ast, RowContext};
+use super::super::evaluator::{
+    apply_modifier, column_values, combine_deltas, evaluate_ast, expanded_tables, filter_delta, related_tables,
+    FilterDelta, RowContext,
+};
 use super::super::filter_context::{FilterContext, ValueKey};
 use super::super::query_planner::eval_field_opt;
 use super::super::{parser, ColumnType, DaxModel, DaxValue};
@@ -19,6 +22,8 @@ use super::schema::{self, Class};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const MAX_DEPTH: usize = 64;
+/// Most aggregate columns one query may carry.
+pub(super) const MAX_COLUMNS: usize = 3000;
 
 /// Aggregation of a leaf's row values. `bool` = Currency (scaled BIGINT rows).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,10 +75,17 @@ pub(super) struct Leaf {
     pub out: Out,
 }
 
+#[derive(Debug)]
+enum Step {
+    Let(Expr),
+    /// An iterator unrolled over the members of its column.
+    Fold(String, Vec<Expr>),
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Program {
     consts: Vec<(String, DaxValue)>,
-    bindings: Vec<(String, Expr)>,
+    bindings: Vec<(String, Step)>,
     root: Option<Expr>,
     leaves: HashSet<usize>,
 }
@@ -83,13 +95,75 @@ impl Program {
         let mut vars: HashMap<String, DaxValue> = self.leaves.iter().map(|&i| (leaf_name(i), leaf(i))).collect();
         vars.extend(self.consts.iter().cloned());
         let ctx = FilterContext::default();
-        for (name, expr) in &self.bindings {
-            let v = evaluate_ast(expr, model, &ctx, &[], &vars)?;
+        for (name, step) in &self.bindings {
+            let v = match step {
+                Step::Let(expr) => evaluate_ast(expr, model, &ctx, &[], &vars)?,
+                Step::Fold(func, items) => {
+                    let mut values = Vec::with_capacity(items.len());
+                    for item in items {
+                        let v = evaluate_ast(item, model, &ctx, &[], &vars)?;
+                        if !v.is_blank() {
+                            values.extend(v.as_f64());
+                        }
+                    }
+                    fold(func, &values)
+                }
+            };
             vars.insert(name.clone(), v);
         }
         let root = self.root.as_ref().ok_or_else(|| "medida vazia".to_string())?;
         let v = evaluate_ast(root, model, &ctx, &[], &vars)?;
         Ok(Some(v).filter(|v| !v.is_blank()).and_then(|v| v.as_f64()))
+    }
+}
+
+/// Same reduction as the engine's `SUMX` & co. (BLANKs already skipped).
+fn fold(func: &str, values: &[f64]) -> DaxValue {
+    if values.is_empty() {
+        return DaxValue::Blank;
+    }
+    let sum = || values.iter().sum::<f64>();
+    DaxValue::number_smart(match func {
+        "AVERAGEX" => sum() / values.len() as f64,
+        "MINX" => values.iter().copied().fold(f64::INFINITY, f64::min),
+        "MAXX" => values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        "COUNTX" => values.len() as f64,
+        _ => sum(),
+    })
+}
+
+/// The row of `VALUES(T[c])` being unrolled.
+struct Row {
+    table: String,
+    column: String,
+    value: DaxValue,
+}
+
+impl Row {
+    fn is(&self, table: &str, column: &str) -> bool {
+        self.table.eq_ignore_ascii_case(table) && self.column.eq_ignore_ascii_case(column)
+    }
+
+    /// Context transition.
+    fn transition(&self, ctx: &FilterContext) -> FilterContext {
+        let mut next = ctx.clone();
+        next.set_column_filter(&self.table, &self.column, HashSet::from([self.value.value_key()]));
+        next
+    }
+}
+
+fn reads_table(e: &Expr, table: &str) -> bool {
+    let any = |list: &[Expr]| list.iter().any(|e| reads_table(e, table));
+    match e {
+        Expr::TableColRef { table: t, .. } => t.eq_ignore_ascii_case(table),
+        Expr::Unary { expr, .. } => reads_table(expr, table),
+        Expr::Binary { left, right, .. } => reads_table(left, table) || reads_table(right, table),
+        Expr::InList { expr, list } => reads_table(expr, table) || any(list),
+        Expr::Call { args, .. } => any(args),
+        Expr::VarBlock { bindings, body } => {
+            bindings.iter().any(|(_, e)| reads_table(e, table)) || reads_table(body, table)
+        }
+        _ => false,
     }
 }
 
@@ -117,6 +191,8 @@ pub(super) struct Compiler<'a> {
     program: Program,
     memo: HashMap<(String, String), String>,
     stack: Vec<String>,
+    row: Option<Row>,
+    orphans: HashMap<String, bool>,
 }
 
 /// Canonical text of the parts of a context that leaves depend on.
@@ -200,6 +276,8 @@ impl<'a> Compiler<'a> {
             program: Program::default(),
             memo: HashMap::new(),
             stack: Vec::new(),
+            row: None,
+            orphans: HashMap::new(),
         }
     }
 
@@ -214,6 +292,24 @@ impl<'a> Compiler<'a> {
         self.program = Program::default();
         self.memo.clear();
         self.stack.clear();
+        self.row = None;
+        let leaves = self.leaves.len();
+        let program = self.compile_field(default_table, field, agg, ctx);
+        if program.is_err() {
+            // A refused field must not add columns to the query.
+            self.leaves.truncate(leaves);
+            self.leaf_index.retain(|_, i| *i < leaves);
+        }
+        program
+    }
+
+    fn compile_field(
+        &mut self,
+        default_table: &str,
+        field: &str,
+        agg: &str,
+        ctx: &FilterContext,
+    ) -> Result<Program, String> {
         let clean = field.trim().trim_start_matches('Σ').trim();
         let root = if self.model.get_measure(clean).is_some() {
             self.measure(clean, ctx).map_err(|e| format!("medida '{clean}': {e}"))?
@@ -432,9 +528,72 @@ impl<'a> Compiler<'a> {
         self.stack.push(lower);
         let body = self.expr(&ast, ctx, &HashSet::new());
         self.stack.pop();
-        let var = format!("__vbm{}", self.program.bindings.len());
-        self.program.bindings.push((var.clone(), body?));
+        let var = self.next_var();
+        self.program.bindings.push((var.clone(), Step::Let(body?)));
         self.memo.insert(memo_key, var.clone());
+        Ok(Expr::Ident(var))
+    }
+
+    fn next_var(&self) -> String {
+        format!("__vbm{}", self.program.bindings.len())
+    }
+
+    /// Compiles `f` after the context transition of the current row, if any.
+    fn transitioned<T>(
+        &mut self,
+        ctx: &FilterContext,
+        f: impl FnOnce(&mut Self, &FilterContext) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let Some(row) = self.row.take() else { return f(self, ctx) };
+        let out = f(self, &row.transition(ctx));
+        self.row = Some(row);
+        out
+    }
+
+    /// `SUMX(VALUES(Dim[col]), ...)`: one copy of the body per member the
+    /// engine lists, so context transition is the engine's own.
+    fn iterate(&mut self, func: &str, values: &Expr, body: &Expr, ctx: &FilterContext) -> Result<Expr, String> {
+        let unsupported = || format!("{func}: só sobre uma tabela do modelo ou VALUES(Dimensão[coluna])");
+        let Expr::Call { name, args } = values else { return Err(unsupported()) };
+        let distinct = name.eq_ignore_ascii_case("DISTINCT");
+        let [Expr::TableColRef { table, column }] = args.as_slice() else { return Err(unsupported()) };
+        if !(distinct || name.eq_ignore_ascii_case("VALUES")) || self.row.is_some() {
+            return Err(unsupported());
+        }
+        let key = schema::lname(self.model, table)?;
+        if self.dims.get_table(&key).is_none() {
+            return Err(format!("{func} sobre valores de uma coluna fato ('{table}')"));
+        }
+        let related = related_tables(self.model, &key, true);
+        if self.axes.iter().any(|(t, _)| related.contains(t)) {
+            self.per_context = true;
+        }
+        let mut members = column_values(&self.dims, ctx, values)?;
+        let filtered = ctx
+            .filters
+            .get(&key)
+            .and_then(|cols| cols.get(&column.to_lowercase()))
+            .is_some_and(|s| !s.is_empty());
+        if !distinct && !filtered && !members.iter().any(DaxValue::is_blank) {
+            // The dimension-only model can't see orphan fact rows.
+            let model = self.model;
+            if *self.orphans.entry(key.clone()).or_insert_with(|| model.has_orphan_member(&key)) {
+                members.push(DaxValue::Blank);
+            }
+        }
+        let mut items = Vec::with_capacity(members.len());
+        for value in members {
+            self.row = Some(Row { table: key.clone(), column: column.to_lowercase(), value });
+            // Outer variables are not visible to the unrolled body.
+            let item = self.expr(body, ctx, &HashSet::new());
+            self.row = None;
+            items.push(item?);
+            if self.leaves.len() > MAX_COLUMNS {
+                return Err(format!("{func}: membros demais para uma consulta"));
+            }
+        }
+        let var = self.next_var();
+        self.program.bindings.push((var.clone(), Step::Fold(func.to_string(), items)));
         Ok(Expr::Ident(var))
     }
 
@@ -442,7 +601,18 @@ impl<'a> Compiler<'a> {
         match e {
             Expr::Blank | Expr::Number(_) | Expr::Text(_) | Expr::Boolean(_) => Ok(e.clone()),
             Expr::Ident(n) if scope.contains(&n.to_lowercase()) || n.eq_ignore_ascii_case("BLANK") => Ok(e.clone()),
-            Expr::BracketRef(n) if self.model.get_measure(n).is_some() => self.measure(n, ctx),
+            // The engine resolves a bare name against the row first.
+            Expr::BracketRef(n) if self.row.as_ref().is_some_and(|r| r.column.eq_ignore_ascii_case(n)) => {
+                let v = self.row.as_ref().expect("checked").value.clone();
+                Ok(self.constant(v))
+            }
+            Expr::TableColRef { table, column } if self.row.as_ref().is_some_and(|r| r.is(table, column)) => {
+                let v = self.row.as_ref().expect("checked").value.clone();
+                Ok(self.constant(v))
+            }
+            Expr::BracketRef(n) if self.model.get_measure(n).is_some() => {
+                self.transitioned(ctx, |c, ctx| c.measure(n, ctx))
+            }
             Expr::Unary { op, expr } => {
                 Ok(Expr::Unary { op: op.clone(), expr: Box::new(self.expr(expr, ctx, scope)?) })
             }
@@ -488,8 +658,12 @@ impl<'a> Compiler<'a> {
             }),
             "CALCULATE" => {
                 let inner = args.first().ok_or_else(|| "CALCULATE sem expressão".to_string())?;
-                let next = self.modified(ctx, &args[1..])?;
-                self.expr(inner, &next, scope)
+                // Filter arguments see the context before the transition.
+                let row = self.row.take();
+                let start = row.as_ref().map_or_else(|| ctx.clone(), |r| r.transition(ctx));
+                let out = self.modified(ctx, start, &args[1..]).and_then(|next| self.expr(inner, &next, scope));
+                self.row = row;
+                out
             }
             "SELECTEDVALUE" => self.selected_value(args, ctx),
             "SUM" | "AVERAGE" | "AVG" | "MIN" | "MAX" | "COUNT" | "COUNTA" | "DISTINCTCOUNT" => {
@@ -514,9 +688,15 @@ impl<'a> Compiler<'a> {
                 self.leaf(&key, None, Agg::CountRows, Out::Smart, false, ctx)
             }
             "SUMX" | "AVERAGEX" | "MINX" | "MAXX" | "COUNTX" => {
-                let [Expr::Ident(table), body] = args else {
-                    return Err(format!("{upper}: só sobre uma tabela do modelo"));
+                let [source_arg, body] = args else {
+                    return Err(format!("{upper}: esperava (tabela, expressão)"));
                 };
+                let Expr::Ident(table) = source_arg else {
+                    return self.iterate(&upper, source_arg, body, ctx);
+                };
+                if self.row.as_ref().is_some_and(|r| reads_table(body, &r.table)) {
+                    return Err(format!("{upper} aninhado lê a tabela do iterador externo"));
+                }
                 if scope.contains(&table.to_lowercase()) {
                     return Err(format!("{upper} sobre uma variável"));
                 }
@@ -620,42 +800,69 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// The context `CALCULATE`'s filter arguments produce, in argument order.
-    fn modified(&mut self, outer: &FilterContext, modifiers: &[Expr]) -> Result<FilterContext, String> {
-        let mut next = outer.clone();
-        for m in modifiers {
-            if let Expr::Call { name, args } = m {
+    /// Flags the query when a filter modifier can undo an axis of the visual.
+    fn touch_modifier(&mut self, upper: &str, args: &[Expr]) {
+        if args.is_empty() {
+            self.per_context |= !self.axes.is_empty();
+            return;
+        }
+        if upper == "ALLEXCEPT" {
+            let Some(Expr::Ident(table)) = args.first() else { return };
+            let expanded = expanded_tables(self.model, table);
+            let kept = |t: &str, c: &str| {
+                args[1..].iter().any(|a| {
+                    matches!(a, Expr::TableColRef { table, column }
+                        if table.eq_ignore_ascii_case(t) && column.eq_ignore_ascii_case(c))
+                })
+            };
+            self.per_context |= self.axes.iter().any(|(t, c)| expanded.contains(t) && !kept(t, c));
+            return;
+        }
+        for arg in args {
+            match arg {
+                Expr::Ident(t) => {
+                    for t in expanded_tables(self.model, t) {
+                        self.touches_axis(&t, None);
+                    }
+                }
+                Expr::TableColRef { table, column } => self.touches_axis(table, Some(column)),
+                _ => {}
+            }
+        }
+    }
+
+    fn predicate_delta(&mut self, e: &Expr, keep: bool) -> Result<FilterDelta, String> {
+        let (t, c, allowed) = self.predicate(e)?;
+        if !keep {
+            self.touches_axis(&t, Some(&c));
+        }
+        let mut delta = FilterDelta { keep, ..Default::default() };
+        delta.set.set_column_filter(&t, &c, allowed);
+        Ok(delta)
+    }
+
+    /// The context `CALCULATE` produces from `next`: modifiers first, then the
+    /// filters (evaluated in `outer`), combined by the engine's own rules.
+    fn modified(
+        &mut self,
+        outer: &FilterContext,
+        mut next: FilterContext,
+        args: &[Expr],
+    ) -> Result<FilterContext, String> {
+        let mut deltas = Vec::new();
+        for arg in args {
+            if let Expr::Call { name, args } = arg {
                 let upper = name.trim().to_uppercase();
-                if upper == "REMOVEFILTERS" || upper == "ALL" {
-                    if args.is_empty() {
-                        next.filters.clear();
-                        next.tuple_filters.clear();
-                        self.per_context |= !self.axes.is_empty();
-                    }
-                    for arg in args {
-                        match arg {
-                            Expr::Ident(t) => {
-                                self.touches_axis(t, None);
-                                next.clear_table(t);
-                            }
-                            Expr::TableColRef { table, column } => {
-                                self.touches_axis(table, Some(column));
-                                next.clear_column(table, column);
-                            }
-                            _ => return Err(format!("argumento não suportado em {upper}")),
-                        }
-                    }
+                if matches!(upper.as_str(), "ALL" | "REMOVEFILTERS" | "ALLEXCEPT") {
+                    self.touch_modifier(&upper, args);
+                    apply_modifier(arg, self.model, outer, &mut next)?;
                     continue;
                 }
                 if upper == "KEEPFILTERS" {
                     let [inner] = args.as_slice() else {
                         return Err("KEEPFILTERS espera um argumento".to_string());
                     };
-                    let (t, c, mut allowed) = self.predicate(inner)?;
-                    if let Some(existing) = outer.filters.get(&t).and_then(|cols| cols.get(&c)) {
-                        allowed.retain(|k| existing.contains(k));
-                    }
-                    next.set_column_filter(&t, &c, allowed);
+                    deltas.push(self.predicate_delta(inner, true)?);
                     continue;
                 }
                 if is_time_modifier(&upper) {
@@ -666,14 +873,13 @@ impl<'a> Compiler<'a> {
                         return Err(format!("{upper} sobre coluna da própria tabela fato"));
                     }
                     self.per_context = true;
-                    next = calculate_context(&self.dims, outer, next, m)?;
+                    deltas.push(filter_delta(arg, &self.dims, outer, &[], &HashMap::new())?);
                     continue;
                 }
             }
-            let (t, c, allowed) = self.predicate(m)?;
-            self.touches_axis(&t, Some(&c));
-            next.set_column_filter(&t, &c, allowed);
+            deltas.push(self.predicate_delta(arg, false)?);
         }
+        combine_deltas(&mut next, deltas);
         Ok(next)
     }
 }
