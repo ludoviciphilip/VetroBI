@@ -1756,3 +1756,15 @@ export function listenModelMemoryWarning(
 ): Promise<UnlistenFn> {
   return listen<ModelMemoryWarningPayload>('model-memory-warning', e => handler(e.payload));
 }
+
+/** v0.15 Frente N: "Salvar como" nativo para exportações de texto (CSV da
+ * consulta DAX, JSON de UDFs). `<a download>`/Blob não grava nada no webview.
+ * Retorna `null` se o usuário cancelar. */
+export async function pickSaveTextDialog(defaultFileName: string, filterName: string, extension: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await saveDialog({
+    defaultPath: defaultFileName,
+    filters: [{ name: filterName, extensions: [extension] }],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
