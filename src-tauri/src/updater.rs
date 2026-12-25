@@ -455,9 +455,25 @@ pub fn check_for_updates(
     let release: GithubRelease =
         serde_json::from_str(&body).map_err(|e| format!("JSON inválido do GitHub: {}", e))?;
 
-    let latest_clean = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
     let appimage_path = std::env::var("APPIMAGE").ok().filter(|s| !s.trim().is_empty());
-    let install_kind = detect_install_kind();
+    Ok(release_check_result(
+        release,
+        current_version,
+        detect_install_kind(),
+        appimage_path,
+        &|url, limit| http_get_bytes(url, &user_agent, limit),
+    ))
+}
+
+/// Parte sem rede de [`check_for_updates`]: `fetch` baixa os arquivos de soma.
+fn release_check_result(
+    release: GithubRelease,
+    current_version: &str,
+    install_kind: InstallKind,
+    appimage_path: Option<String>,
+    fetch: &dyn Fn(&str, u64) -> Result<Vec<u8>, String>,
+) -> (UpdateCheckResult, Option<PendingUpdate>) {
+    let latest_clean = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
     let update_available = is_newer_version(current_version, &latest_clean);
 
     let chosen = pick_asset(&release.assets, install_kind, &latest_clean);
@@ -471,9 +487,9 @@ pub fn check_for_updates(
 
     let (sums, sums_sig) = if update_available && chosen.is_some() {
         let sums = find(SUMS_ASSET)
-            .and_then(|u| http_get_bytes(&u, &user_agent, 1024 * 1024).ok())
+            .and_then(|u| fetch(&u, 1024 * 1024).ok())
             .and_then(|b| String::from_utf8(b).ok());
-        let sig = find(SUMS_SIG_ASSET).and_then(|u| http_get_bytes(&u, &user_agent, 4096).ok());
+        let sig = find(SUMS_SIG_ASSET).and_then(|u| fetch(&u, 4096).ok());
         (sums, sig)
     } else {
         (None, None)
@@ -508,7 +524,7 @@ pub fn check_for_updates(
         is_appimage: install_kind == InstallKind::AppImage,
         appimage_path,
     };
-    Ok((result, verdict.pending))
+    (result, verdict.pending)
 }
 
 pub fn download_and_install_update(pending: &PendingUpdate) -> Result<UpdateInstallResult, String> {
@@ -516,20 +532,36 @@ pub fn download_and_install_update(pending: &PendingUpdate) -> Result<UpdateInst
     if !is_trusted_download_url(&pending.download_url) {
         return Err("URL de download fora das releases oficiais do VetroBI.".to_string());
     }
-    let safe_name = Path::new(&pending.asset_name)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|s| !s.is_empty() && !s.starts_with('.'))
-        .ok_or_else(|| "Nome de pacote inválido.".to_string())?
-        .to_string();
+    package_file_name(&pending.asset_name)?;
 
     let bytes = http_get_bytes(
         &pending.download_url,
         concat!("VetroBI-Updater/", env!("CARGO_PKG_VERSION")),
         512 * 1024 * 1024,
     )?;
+    let appimage = std::env::var("APPIMAGE").ok().filter(|s| !s.trim().is_empty());
+    install_package(pending, &bytes, appimage.as_deref(), dirs::download_dir())
+}
 
-    let actual_sha = format!("{:x}", Sha256::digest(&bytes));
+fn package_file_name(asset_name: &str) -> Result<String, String> {
+    Path::new(asset_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty() && !s.starts_with('.'))
+        .map(str::to_string)
+        .ok_or_else(|| "Nome de pacote inválido.".to_string())
+}
+
+/// Parte sem rede de [`download_and_install_update`]: confere o SHA-256 e só
+/// então grava.
+fn install_package(
+    pending: &PendingUpdate,
+    bytes: &[u8],
+    #[cfg_attr(not(unix), allow(unused_variables))] appimage: Option<&str>,
+    downloads_dir: Option<PathBuf>,
+) -> Result<UpdateInstallResult, String> {
+    let safe_name = package_file_name(&pending.asset_name)?;
+    let actual_sha = format!("{:x}", Sha256::digest(bytes));
     if actual_sha != pending.sha256 {
         return Err(format!(
             "Falha na verificação SHA-256! Esperado: {}, obtido: {}",
@@ -539,10 +571,10 @@ pub fn download_and_install_update(pending: &PendingUpdate) -> Result<UpdateInst
 
     if pending.install_kind == InstallKind::AppImage {
         #[cfg(unix)]
-        if let Some(target) = std::env::var("APPIMAGE").ok().filter(|s| !s.trim().is_empty()) {
+        if let Some(target) = appimage {
             let target_path = PathBuf::from(target.trim());
             let tmp_path = PathBuf::from(format!("{}.new", target.trim()));
-            fs::write(&tmp_path, &bytes)
+            fs::write(&tmp_path, bytes)
                 .map_err(|e| format!("Falha ao gravar AppImage temporário: {}", e))?;
             fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755))
                 .map_err(|e| format!("Falha ao definir permissão de execução no AppImage: {}", e))?;
@@ -563,7 +595,7 @@ pub fn download_and_install_update(pending: &PendingUpdate) -> Result<UpdateInst
         fs::create_dir_all(&temp_dir)
             .map_err(|e| format!("Falha ao preparar pasta temporária: {}", e))?;
         let msi_path = temp_dir.join(&safe_name);
-        fs::write(&msi_path, &bytes)
+        fs::write(&msi_path, bytes)
             .map_err(|e| format!("Falha ao salvar instalador MSI: {}", e))?;
         std::process::Command::new("msiexec")
             .args(["/i", &msi_path.to_string_lossy(), "/passive", "/norestart"])
@@ -577,12 +609,12 @@ pub fn download_and_install_update(pending: &PendingUpdate) -> Result<UpdateInst
         });
     }
 
-    let downloads_dir = dirs::download_dir()
+    let downloads_dir = downloads_dir
         .ok_or_else(|| "Não foi possível localizar a pasta Downloads do usuário.".to_string())?;
     fs::create_dir_all(&downloads_dir)
         .map_err(|e| format!("Falha ao criar pasta Downloads: {}", e))?;
     let dest_path = downloads_dir.join(&safe_name);
-    fs::write(&dest_path, &bytes)
+    fs::write(&dest_path, bytes)
         .map_err(|e| format!("Falha ao salvar pacote em Downloads: {}", e))?;
     #[cfg(unix)]
     if safe_name.to_lowercase().ends_with(".appimage") {
@@ -608,6 +640,9 @@ pub fn download_and_install_update(pending: &PendingUpdate) -> Result<UpdateInst
         ),
     })
 }
+
+#[cfg(test)]
+mod tests_flow;
 
 #[cfg(test)]
 mod tests {
