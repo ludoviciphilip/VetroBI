@@ -58,7 +58,7 @@ fn vm_hwm_mb() -> u64 {
         .map_or(0, |kb| kb / 1024)
 }
 
-fn model(conn: &Connection) -> DaxModel {
+pub(super) fn model(conn: &Connection, rows: usize) -> DaxModel {
     conn.execute_batch(&format!(
         "CREATE TABLE dCategorias AS SELECT * FROM (VALUES
            ('Receita', 'Receita', 'Sim'), ('Fretes', 'Receita', 'Sim'), ('Diesel', 'Custos', 'Sim'),
@@ -74,7 +74,7 @@ fn model(conn: &Connection) -> DaxModel {
              ['Receita', 'Fretes', 'Diesel', 'Pneus', 'Salarios', 'Aluguel', 'Aporte'][1 + i % 7] AS Categoria,
              round(0.05 * (1 + i % 101), 2) AS Valor,
              CASE WHEN i % 7 IN (0, 1) THEN 'Entrada' ELSE 'Saida' END AS Tipo
-           FROM range(0, {ROWS}) t(i);"
+           FROM range(0, {rows}) t(i);"
     ))
     .expect("seed");
     let tables: &[(&str, &[&str])] = &[
@@ -137,7 +137,7 @@ fn bench_finance_report_1_million_rows() {
     let (label, kind, x, y) = cases[case - 1];
     let conn = Connection::open_in_memory().expect("duckdb");
     let t = Instant::now();
-    let model = model(&conn);
+    let model = model(&conn, ROWS);
     println!("BENCH load {:.0} ms, VmHWM {} MB", t.elapsed().as_secs_f64() * 1000.0, vm_hwm_mb());
     let req = NativeVisualQueryRequest {
         visual_id: "bench".into(),

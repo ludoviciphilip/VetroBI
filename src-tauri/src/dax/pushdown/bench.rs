@@ -27,7 +27,7 @@
 
 use super::super::query_planner::{execute_visual_query, NativeVisualQueryRequest};
 use super::super::{duckdb_load, DaxModel, DaxModelSyncPayload, DaxTableInput};
-use super::try_pushdown;
+use super::tests_differential::try_pushdown;
 use duckdb::Connection;
 use std::collections::HashMap;
 use std::time::Instant;

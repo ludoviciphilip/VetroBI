@@ -62,9 +62,57 @@ impl FactSource {
     }
 }
 
+/// One conjunct of a fact condition.
+#[derive(Debug, Clone)]
+pub(super) struct Atom {
+    /// The whole conjunct as SQL (also its identity).
+    pub sql: String,
+    /// Set when it only tests a column's key against a set, so rows can be
+    /// grouped by the key and tested outside SQL.
+    pub member: Option<Member>,
+    /// `(flag column, answer)` for fact rows that match no dimension row.
+    pub unmatched: Option<(String, bool)>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Member {
+    pub expr: String,
+    pub ct: ColumnType,
+    pub keys: std::rc::Rc<HashSet<ValueKey>>,
+}
+
+impl Atom {
+    fn raw(sql: String) -> Self {
+        Atom { sql, member: None, unmatched: None }
+    }
+
+    fn set(col: &str, ct: ColumnType, set: &HashSet<ValueKey>) -> Self {
+        Atom {
+            sql: keys::in_set_sql(col, ct, set.iter()),
+            member: Some(Member { expr: keys::key_sql(col, ct), ct, keys: std::rc::Rc::new(set.clone()) }),
+            unmatched: None,
+        }
+    }
+
+    /// The same test on a dimension column: fact rows without a dimension row
+    /// follow the dimension's blank member.
+    fn guarded(self, flag: &str, keep: bool) -> Self {
+        Atom {
+            sql: format!("CASE WHEN {flag} IS NULL THEN {} ELSE {} END", if keep { "TRUE" } else { "FALSE" }, self.sql),
+            unmatched: Some((flag.to_string(), keep)),
+            ..self
+        }
+    }
+}
+
+/// The conjunction as one SQL condition (empty = every row).
+pub(super) fn condition_sql(atoms: &[Atom]) -> String {
+    atoms.iter().map(|a| a.sql.as_str()).collect::<Vec<_>>().join(" AND ")
+}
+
 /// Conditions for the column and range filters `ctx` holds on `table` itself,
 /// written against `alias`. Sorted, so equal contexts give equal SQL.
-fn own_conditions(model: &DaxModel, ctx: &FilterContext, table: &str, alias: &str) -> Result<Vec<String>, String> {
+fn own_conditions(model: &DaxModel, ctx: &FilterContext, table: &str, alias: &str) -> Result<Vec<Atom>, String> {
     let Some(tbl) = model.get_table(table) else { return Ok(Vec::new()) };
     let col = |name: &str| {
         tbl.get_col_idx(name).map(|i| (format!("{alias}.{}", quote_ident(&tbl.columns[i])), tbl.col_types[i]))
@@ -73,15 +121,15 @@ fn own_conditions(model: &DaxModel, ctx: &FilterContext, table: &str, alias: &st
     for (c, allowed) in ctx.filters.get(table).into_iter().flatten() {
         // A filter on a column the table doesn't have is ignored by the engine.
         if let Some((sql, ct)) = col(c) {
-            out.push(keys::in_set_sql(&sql, ct, allowed.iter()));
+            out.push(Atom::set(&sql, ct, allowed));
         }
     }
     for (c, (lo, hi)) in ctx.range_filters.get(table).into_iter().flatten() {
         if let Some((sql, ct)) = col(c) {
-            out.push(keys::range_sql(&sql, ct, lo, hi)?);
+            out.push(Atom::raw(keys::range_sql(&sql, ct, lo, hi)?));
         }
     }
-    out.sort_unstable();
+    out.sort_unstable_by(|a, b| a.sql.cmp(&b.sql));
     Ok(out)
 }
 
@@ -113,13 +161,13 @@ fn own_rows(model: &DaxModel, ctx: &FilterContext, table: &str) -> Vec<usize> {
         .collect()
 }
 
-/// The SQL condition (empty = every row) for the fact rows visible under `ctx`.
+/// The conjuncts (none = every row) for the fact rows visible under `ctx`.
 pub(super) fn condition(
     model: &DaxModel,
     dims: &DaxModel,
     source: &mut FactSource,
     ctx: &FilterContext,
-) -> Result<String, String> {
+) -> Result<Vec<Atom>, String> {
     if !ctx.tuple_filters.is_empty() || !ctx.rel_overrides.is_empty() || !ctx.rls_row_masks.is_empty() {
         return Err("filtro de tupla, USERELATIONSHIP/CROSSFILTER ou RLS no contexto".to_string());
     }
@@ -142,28 +190,25 @@ pub(super) fn condition(
         let matched = if visible.len() == total {
             None
         } else if own_rows(dims, ctx, &dim.table) == visible {
-            Some(own_conditions(dims, ctx, &dim.table, &alias)?.join(" AND "))
+            Some(own_conditions(dims, ctx, &dim.table, &alias)?)
         } else {
             // Restricted by propagation (snowflake, two-way side table):
             // list the surviving keys.
             let c = tbl.get_col_idx(&dim.pk).ok_or_else(|| "chave da dimensão não encontrada".to_string())?;
             let set: HashSet<ValueKey> = visible.iter().map(|&r| tbl.rows[r][c].value_key()).collect();
-            Some(keys::in_set_sql(&format!("{alias}.{}", quote_ident(&tbl.columns[c])), tbl.col_types[c], set.iter()))
+            Some(vec![Atom::set(&format!("{alias}.{}", quote_ident(&tbl.columns[c])), tbl.col_types[c], &set)])
         };
         // Orphan fact rows follow the dimension's blank member.
         let blank_visible = dims.blank_member_visible(&dim.table, ctx);
-        let cond = match (blank_visible, matched) {
+        let flag = format!("{alias}.__vbm");
+        match (blank_visible, matched) {
             (true, None) => continue,
-            (false, None) => format!("{alias}.__vbm IS NOT NULL"),
-            (b, Some(m)) => format!(
-                "CASE WHEN {alias}.__vbm IS NULL THEN {} ELSE {m} END",
-                if b { "TRUE" } else { "FALSE" }
-            ),
-        };
+            (false, None) => parts.push(Atom::raw(format!("{flag} IS NOT NULL"))),
+            (b, Some(m)) => parts.extend(m.into_iter().map(|a| a.guarded(&flag, b))),
+        }
         source.used.insert(i);
-        parts.push(cond);
     }
-    Ok(parts.join(" AND "))
+    Ok(parts)
 }
 
 pub(super) fn is_fact(class: &Class) -> bool {

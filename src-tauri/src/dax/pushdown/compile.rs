@@ -15,15 +15,16 @@ use super::super::evaluator::{
 use super::super::filter_context::{FilterContext, ValueKey};
 use super::super::query_planner::eval_field_opt;
 use super::super::{parser, ColumnType, DaxModel, DaxValue};
-use super::filters::{self, FactSource};
+use super::filters::{self, condition_sql, Atom, FactSource};
 use super::keys;
 use super::row::{Kind, RowCompiler};
 use super::schema::{self, Class};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 const MAX_DEPTH: usize = 64;
-/// Most aggregate columns one query may carry.
-pub(super) const MAX_COLUMNS: usize = 3000;
+/// Most filtered aggregations one visual may need.
+pub(super) const MAX_LEAVES: usize = 20_000;
 
 /// Aggregation of a leaf's row values. `bool` = Currency (scaled BIGINT rows).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -68,11 +69,18 @@ pub(super) struct Leaf {
     pub table: String,
     pub value: Option<String>,
     /// Empty = every row.
-    pub cond: String,
+    pub cond: Rc<Cond>,
     pub agg: Agg,
     /// A plain visual column: a zero count is BLANK.
     pub zero_is_blank: bool,
     pub out: Out,
+}
+
+/// A fact condition: its conjuncts and the same thing as one SQL text.
+#[derive(Debug)]
+pub(super) struct Cond {
+    pub sql: String,
+    pub atoms: Vec<Atom>,
 }
 
 #[derive(Debug)]
@@ -182,7 +190,7 @@ pub(super) struct Compiler<'a> {
     pub leaves: Vec<Leaf>,
     leaf_index: HashMap<String, usize>,
     predicates: HashMap<String, (String, String, HashSet<ValueKey>)>,
-    conditions: HashMap<(String, String), String>,
+    conditions: HashMap<(String, String), Rc<Cond>>,
     parsed: HashMap<String, Expr>,
     pub axes: Vec<Axis>,
     /// Something in this query can only be answered context by context.
@@ -196,9 +204,9 @@ pub(super) struct Compiler<'a> {
 }
 
 /// Canonical text of the parts of a context that leaves depend on.
-fn signature(ctx: &FilterContext) -> String {
+fn signature(ctx: &FilterContext, relevant: impl Fn(&str) -> bool) -> String {
     let mut parts = Vec::new();
-    for (t, cols) in &ctx.filters {
+    for (t, cols) in ctx.filters.iter().filter(|(t, _)| relevant(t)) {
         if cols.is_empty() {
             parts.push(format!("{t}."));
         }
@@ -208,7 +216,7 @@ fn signature(ctx: &FilterContext) -> String {
             parts.push(format!("{t}.{c}={keys:?}"));
         }
     }
-    for (t, cols) in &ctx.range_filters {
+    for (t, cols) in ctx.range_filters.iter().filter(|(t, _)| relevant(t)) {
         for (c, r) in cols {
             parts.push(format!("{t}.{c}~{r:?}"));
         }
@@ -379,13 +387,22 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
-    fn condition(&mut self, table: &str, ctx: &FilterContext) -> Result<String, String> {
-        let key = (table.to_string(), signature(ctx));
+    fn condition(&mut self, table: &str, ctx: &FilterContext) -> Result<Rc<Cond>, String> {
+        // Filters on a disconnected table can't change which fact rows a
+        // leaf reads, so they don't make a new condition.
+        let related = |t: &str| {
+            t == table
+                || self.model.relationships.iter().any(|r| {
+                    r.from_table.eq_ignore_ascii_case(t) || r.to_table.eq_ignore_ascii_case(t)
+                })
+        };
+        let key = (table.to_string(), signature(ctx, related));
         if let Some(c) = self.conditions.get(&key) {
             return Ok(c.clone());
         }
         let source = self.sources.get_mut(table).ok_or_else(|| "fonte não preparada".to_string())?;
-        let cond = filters::condition(self.model, &self.dims, source, ctx)?;
+        let atoms = filters::condition(self.model, &self.dims, source, ctx)?;
+        let cond = Rc::new(Cond { sql: condition_sql(&atoms), atoms });
         self.conditions.insert(key, cond.clone());
         Ok(cond)
     }
@@ -393,7 +410,7 @@ impl<'a> Compiler<'a> {
     /// Condition for `table` under `ctx`, preparing its source if needed.
     pub(super) fn fact_condition(&mut self, table: &str, ctx: &FilterContext) -> Result<String, String> {
         self.source(table)?;
-        self.condition(table, ctx)
+        Ok(self.condition(table, ctx)?.sql.clone())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -407,7 +424,7 @@ impl<'a> Compiler<'a> {
         ctx: &FilterContext,
     ) -> Result<Expr, String> {
         let cond = self.condition(table, ctx)?;
-        let key = format!("{table}|{agg:?}|{out:?}|{zero_is_blank}|{value:?}|{cond}");
+        let key = format!("{table}|{agg:?}|{out:?}|{zero_is_blank}|{value:?}|{}", cond.sql);
         let i = match self.leaf_index.get(&key) {
             Some(&i) => i,
             None => {
@@ -510,7 +527,7 @@ impl<'a> Compiler<'a> {
         }
         let measure = self.model.get_measure(name).ok_or_else(|| format!("medida '{name}' não encontrada"))?;
         let lower = measure.name.to_lowercase();
-        let memo_key = (lower.clone(), signature(ctx));
+        let memo_key = (lower.clone(), signature(ctx, |_| true));
         if let Some(var) = self.memo.get(&memo_key) {
             return Ok(Expr::Ident(var.clone()));
         }
@@ -588,7 +605,7 @@ impl<'a> Compiler<'a> {
             let item = self.expr(body, ctx, &HashSet::new());
             self.row = None;
             items.push(item?);
-            if self.leaves.len() > MAX_COLUMNS {
+            if self.leaves.len() > MAX_LEAVES {
                 return Err(format!("{func}: membros demais para uma consulta"));
             }
         }

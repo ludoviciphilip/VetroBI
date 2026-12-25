@@ -5,9 +5,9 @@
 //! intelligence), by year, by month and without an axis, plus one case per
 //! refusal.
 
-use super::tests_differential::open_mem;
+use super::tests_differential::{open_mem, try_pushdown};
 use super::*;
-use crate::dax::query_planner::{execute_visual_query_with_conn, NativeGroupLevel};
+use crate::dax::query_planner::{execute_visual_query_forced as execute_visual_query_with_conn, NativeGroupLevel};
 use crate::dax::{DaxMeasureInput, DaxModelSyncPayload, DaxRelationshipInput, DaxTableInput, NativeFilterInput};
 use serde_json::json;
 

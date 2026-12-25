@@ -20,6 +20,8 @@
 //! `VETROBI_PUSHDOWN=0` disables the module.
 
 mod compile;
+mod cost;
+mod cube;
 mod filters;
 mod keys;
 mod row;
@@ -39,6 +41,9 @@ mod tests_rhino;
 mod bench_rhino;
 
 #[cfg(test)]
+mod tests_choice;
+
+#[cfg(test)]
 #[path = "bench.rs"]
 mod bench_tests;
 
@@ -49,17 +54,15 @@ use super::query_planner::{
     NativeVisualSeries,
 };
 use super::{build_filter_context, ColumnType, DaxModel, DaxValue, FilterContext, ValueKey};
-use compile::{Agg, Compiler, Program, MAX_COLUMNS};
+use compile::{Compiler, Program, MAX_LEAVES};
+use cube::run_leaves;
 use duckdb::Connection;
 use serde_json::Value as JsonValue;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 /// Per-context mode: most (category x legend) cells one query may carry.
-const MAX_CELLS: usize = 500;
-/// Aggregates per statement: DuckDB's memory grows much faster than linearly
-/// with the number of filtered aggregate columns in one query.
-const BATCH_COLUMNS: usize = 64;
+const MAX_CELLS: usize = 1000;
 
 pub fn pushdown_enabled() -> bool {
     std::env::var("VETROBI_PUSHDOWN").map(|v| v != "0").unwrap_or(true)
@@ -156,11 +159,18 @@ fn axes_of(model: &DaxModel, req: &NativeVisualQueryRequest) -> Result<Vec<AxisS
     Ok(axes)
 }
 
+/// Rows of the largest fact table the compiled leaves read.
+fn fact_rows(model: &DaxModel, c: &Compiler<'_>) -> usize {
+    c.sources.keys().filter_map(|t| model.get_table(t)).map(|t| t.rows.len()).max().unwrap_or(0)
+}
+
+/// `force` skips the cost decision (parity tests).
 pub fn try_pushdown(
     model: &DaxModel,
     conn: &Connection,
     req: &NativeVisualQueryRequest,
     agg: &str,
+    force: bool,
     t0: Instant,
 ) -> Result<NativeVisualQueryResult, String> {
     if !req.drill_filters.is_empty() {
@@ -177,10 +187,20 @@ pub fn try_pushdown(
     }
     model.get_table(&req.table_id).ok_or_else(|| format!("tabela base '{}' não encontrada", req.table_id))?;
     let base = build_filter_context(&req.filters, model);
-    if single_value_shape(req) {
-        single_values(model, conn, req, agg, &base, t0)
+    let single = single_value_shape(req);
+    if !force {
+        // Bound of the category count, from the tables the axes live on.
+        let axis_rows = (!single).then(|| axes_of(model, req)).transpose()?.map(|axes| {
+            axes.iter()
+                .filter_map(|a| model.get_table(&a.table))
+                .fold(1usize, |n, t| n.saturating_mul(t.rows.len()))
+        });
+        cost::worth_compiling(model, req, axis_rows)?;
+    }
+    if single {
+        single_values(model, conn, req, agg, force, &base, t0)
     } else {
-        grouped(model, conn, req, agg, &base, t0)
+        grouped(model, conn, req, agg, force, &base, t0)
     }
 }
 
@@ -245,6 +265,7 @@ fn single_values(
     conn: &Connection,
     req: &NativeVisualQueryRequest,
     agg: &str,
+    force: bool,
     base: &FilterContext,
     t0: Instant,
 ) -> Result<NativeVisualQueryResult, String> {
@@ -260,6 +281,9 @@ fn single_values(
     let mut c = Compiler::new(model, conn, Vec::new());
     let programs: Vec<_> = fields.iter().map(|f| c.field(&req.table_id, f, agg, base)).collect();
     let errs = refusals(&c, &programs)?;
+    if !force {
+        cost::choose(fact_rows(model, &c), 1, c.per_context, cost::simple(model, req))?;
+    }
     let cells = run_leaves(&c, conn, &[])?;
     let row = cells.get(&Vec::new());
     let refused: Vec<String> =
@@ -288,105 +312,6 @@ fn single_values(
 
 fn leaf_value(c: &Compiler<'_>, row: Option<&HashMap<usize, DaxValue>>, i: usize) -> DaxValue {
     row.and_then(|r| r.get(&i).cloned()).unwrap_or_else(|| c.leaves[i].out.value(None))
-}
-
-/// One query per fact table computing every leaf, grouped by `group` axes.
-fn run_leaves(c: &Compiler<'_>, conn: &Connection, group: &[&AxisSpec]) -> Result<Cells, String> {
-    let mut by_table: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for (i, leaf) in c.leaves.iter().enumerate() {
-        by_table.entry(leaf.table.as_str()).or_default().push(i);
-    }
-    let mut cells: Cells = HashMap::new();
-    let batches = by_table.into_iter().flat_map(|(t, l)| {
-        l.chunks(BATCH_COLUMNS).map(|chunk| (t, chunk.to_vec())).collect::<Vec<_>>()
-    });
-    for (table, leaves) in batches {
-        let mut source = c.sources[table].clone();
-        let mut select: Vec<String> = Vec::new();
-        for (i, axis) in group.iter().enumerate() {
-            let (col, _) = source.column(c.model, &axis.table, &axis.column)?;
-            select.push(format!("{} AS k{i}", group_key_sql(&col, axis)));
-        }
-        // Row expressions and conditions are projected once and shared.
-        let mut values: Vec<&str> = Vec::new();
-        let mut conds: Vec<&str> = Vec::new();
-        let mut aggs = Vec::with_capacity(leaves.len());
-        for &i in &leaves {
-            let leaf = &c.leaves[i];
-            let v = leaf.value.as_deref().map(|v| position(&mut values, v));
-            let cond = (!leaf.cond.is_empty()).then(|| position(&mut conds, leaf.cond.as_str()));
-            aggs.push(aggregate_sql(leaf.agg, leaf.zero_is_blank, v, cond));
-        }
-        select.extend(values.iter().enumerate().map(|(i, v)| format!("{v} AS v{i}")));
-        select.extend(conds.iter().enumerate().map(|(i, v)| format!("({v}) AS c{i}")));
-        if select.is_empty() {
-            select.push("1 AS one".to_string());
-        }
-        let keys: Vec<String> = (0..group.len()).map(|i| format!("k{i}")).collect();
-        let mut sql = format!(
-            "WITH s AS (SELECT {} FROM {}) SELECT {} FROM s",
-            select.join(", "),
-            source.from_sql(c.model)?,
-            keys.iter().cloned().chain(aggs).collect::<Vec<_>>().join(", ")
-        );
-        if !keys.is_empty() {
-            sql.push_str(&format!(" GROUP BY {}", keys.join(", ")));
-        }
-        let mut stmt = conn.prepare(&sql).map_err(|e| format!("erro ao preparar pushdown: {e}"))?;
-        let mut rows = stmt.query([]).map_err(|e| format!("erro ao executar pushdown: {e}"))?;
-        while let Some(row) = rows.next().map_err(|e| format!("erro ao iterar pushdown: {e}"))? {
-            let mut key = Vec::with_capacity(group.len());
-            for (i, axis) in group.iter().enumerate() {
-                let v = row.get_ref(i).map_err(|e| e.to_string())?;
-                key.push(group_key(v, axis)?);
-            }
-            let entry = cells.entry(key).or_default();
-            for (n, &i) in leaves.iter().enumerate() {
-                let v: Option<f64> =
-                    row.get(group.len() + n).map_err(|e| format!("erro lendo valor do pushdown: {e}"))?;
-                entry.insert(i, c.leaves[i].out.value(v));
-            }
-        }
-    }
-    Ok(cells)
-}
-
-fn position<'a>(list: &mut Vec<&'a str>, s: &'a str) -> usize {
-    list.iter().position(|x| *x == s).unwrap_or_else(|| {
-        list.push(s);
-        list.len() - 1
-    })
-}
-
-fn aggregate_sql(agg: Agg, zero_is_blank: bool, value: Option<usize>, cond: Option<usize>) -> String {
-    let filter = cond.map(|c| format!(" FILTER (WHERE c{c})")).unwrap_or_default();
-    let v = value.map(|v| format!("v{v}")).unwrap_or_default();
-    // Currency is summed as scaled integers: exact, like the engine.
-    let scale = |sql: String, cur: bool| if cur { format!("{sql} / 10000.0") } else { sql };
-    let rows = format!("COUNT(*){filter}");
-    let body = match agg {
-        Agg::Sum(true) => scale(format!("CAST(SUM({v}){filter} AS DOUBLE)"), true),
-        Agg::Sum(false) => format!("SUM(CAST({v} AS DOUBLE)){filter}"),
-        Agg::Avg(cur) => {
-            let sum = if cur {
-                scale(format!("CAST(SUM({v}){filter} AS DOUBLE)"), true)
-            } else {
-                format!("SUM(CAST({v} AS DOUBLE)){filter}")
-            };
-            format!("({sum}) / NULLIF(COUNT({v}){filter}, 0)")
-        }
-        Agg::Min(cur) => scale(format!("CAST(MIN({v}){filter} AS DOUBLE)"), cur),
-        Agg::Max(cur) => scale(format!("CAST(MAX({v}){filter} AS DOUBLE)"), cur),
-        Agg::CountValues => format!("NULLIF(COUNT({v}){filter}, 0)"),
-        Agg::CountRows => format!("NULLIF({rows}, 0)"),
-        Agg::Count => format!("CASE WHEN {rows} = 0 THEN NULL ELSE COUNT({v}){filter} END"),
-        Agg::Distinct => format!(
-            "CASE WHEN {rows} = 0 THEN NULL ELSE COUNT(DISTINCT {v}){filter} + \
-             MAX(CASE WHEN {v} IS NULL THEN 1 ELSE 0 END){filter} END"
-        ),
-    };
-    let body = if zero_is_blank { format!("NULLIF({body}, 0)") } else { body };
-    format!("CAST({body} AS DOUBLE)")
 }
 
 fn group_key_sql(col: &str, axis: &AxisSpec) -> String {
@@ -590,6 +515,7 @@ fn grouped(
     conn: &Connection,
     req: &NativeVisualQueryRequest,
     agg: &str,
+    force: bool,
     base: &FilterContext,
     t0: Instant,
 ) -> Result<NativeVisualQueryResult, String> {
@@ -613,9 +539,13 @@ fn grouped(
         cats.iter().map(|a| vec![a]).collect()
     };
 
+    let grouping = can_group(&c, &axes);
+    if !force {
+        cost::choose(fact_rows(model, &c), cells.len(), !grouping, cost::simple(model, req))?;
+    }
     // grid[cell][field]; `None` for a refused field.
     let mut grid: Vec<Vec<Option<f64>>> = Vec::with_capacity(cells.len());
-    if can_group(&c, &axes) {
+    if grouping {
         let group: Vec<&AxisSpec> = axes.iter().collect();
         let values = run_leaves(&c, conn, &group)?;
         for cell in &cells {
@@ -649,8 +579,8 @@ fn grouped(
                 })
                 .collect::<Result<_, _>>()?;
             per_cell.push(cell_programs);
-            if c.leaves.len() > MAX_COLUMNS {
-                return Err("filtros por categoria demais para uma consulta".to_string());
+            if c.leaves.len() > MAX_LEAVES {
+                return Err(format!("mais de {MAX_LEAVES} agregações filtradas no visual"));
             }
         }
         let values = run_leaves(&c, conn, &[])?;

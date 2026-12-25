@@ -186,12 +186,32 @@ pub fn execute_visual_query_with_conn(
     req: &NativeVisualQueryRequest,
     conn: Option<&duckdb::Connection>,
 ) -> Result<NativeVisualQueryResult, String> {
+    execute_on_path(model, req, conn, false)
+}
+
+/// Pushdown whenever it can express the request, ignoring the cost decision:
+/// the parity tests compare it with the engine on tiny models.
+#[cfg(test)]
+pub(crate) fn execute_visual_query_forced(
+    model: &DaxModel,
+    req: &NativeVisualQueryRequest,
+    conn: Option<&duckdb::Connection>,
+) -> Result<NativeVisualQueryResult, String> {
+    execute_on_path(model, req, conn, true)
+}
+
+fn execute_on_path(
+    model: &DaxModel,
+    req: &NativeVisualQueryRequest,
+    conn: Option<&duckdb::Connection>,
+    force: bool,
+) -> Result<NativeVisualQueryResult, String> {
     let t0 = Instant::now();
     let agg = req.aggregation.as_deref().unwrap_or("SUM");
 
     let mut result = if let Some(conn) = conn {
         if crate::dax::pushdown::pushdown_enabled() {
-            match crate::dax::pushdown::try_pushdown(model, conn, req, agg, t0) {
+            match crate::dax::pushdown::try_pushdown(model, conn, req, agg, force, t0) {
                 Ok(result) => Ok(result),
                 Err(reason) => {
                     eprintln!(

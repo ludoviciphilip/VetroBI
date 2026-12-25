@@ -9,10 +9,21 @@
 
 use super::*;
 use crate::dax::query_planner::{
-    execute_visual_query, execute_visual_query_with_conn, NativeGroupLevel, NativeVisualQueryRequest,
+    execute_visual_query, execute_visual_query_forced as execute_visual_query_with_conn, NativeGroupLevel, NativeVisualQueryRequest,
 };
 use crate::dax::{DaxMeasureInput, DaxModelSyncPayload, DaxRelationshipInput, DaxTableInput};
 use std::collections::HashMap;
+
+/// These tests are about parity, so the cost decision is skipped.
+pub(super) fn try_pushdown(
+    model: &DaxModel,
+    conn: &Connection,
+    req: &NativeVisualQueryRequest,
+    agg: &str,
+    t0: Instant,
+) -> Result<NativeVisualQueryResult, String> {
+    super::try_pushdown(model, conn, req, agg, true, t0)
+}
 use std::sync::Mutex;
 
 pub(super) fn open_mem() -> Connection {

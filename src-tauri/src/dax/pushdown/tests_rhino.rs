@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: 0BSD
-//! Real-project parity, `#[ignore]`d (needs a local copy): every measure of
-//! the project behind `VETROBI_RHINO_COPY`, pushdown against the engine, as a
-//! card, without an axis and by each axis the report uses. No project data
-//! lives in the repository.
-//! `cargo test --lib rhino_real_pushdown -- --ignored --nocapture`
+//! Real-project parity and timing, `#[ignore]`d (needs a local copy): every
+//! measure of the project behind `VETROBI_RHINO_COPY` as a card, without an
+//! axis and by each axis the report uses. Every case runs on the engine, on
+//! pushdown **forced** (parity) and on the **automatic** choice (parity, and
+//! in release builds its time). `VETROBI_RHINO_ONLY=DRE,AV %` restricts the
+//! measures. No project data lives in the repository.
+//! `cargo test --release --lib rhino_real_pushdown -- --ignored --nocapture`
 
 use super::*;
-use crate::dax::query_planner::execute_visual_query_with_conn;
+use crate::dax::query_planner::{execute_visual_query_forced, execute_visual_query_with_conn};
 use crate::dax::{DaxMeasureInput, DaxModelSyncPayload, DaxRelationshipInput, DaxTableInput, NativeFilterInput};
 use crate::engine::DuckDbStore;
 use crate::pbi::pbip::open_pbip_project;
@@ -125,6 +127,14 @@ fn rhino_real_pushdown_matches_the_engine_for_every_measure() {
     ];
     let mut differences = Vec::new();
     let mut table = Vec::new();
+    // Automatic choice against the engine: totals, and relevant cases lost.
+    let (mut engine_total, mut auto_total) = (0.0, 0.0);
+    let mut slower = Vec::new();
+    let only = std::env::var("VETROBI_RHINO_ONLY").ok();
+    let names: Vec<String> = names
+        .into_iter()
+        .filter(|n| only.as_ref().is_none_or(|o| o.split(',').any(|w| w.trim() == n)))
+        .collect();
     for name in &names {
         let mut cells = Vec::new();
         for (label, field) in axes {
@@ -144,37 +154,35 @@ fn rhino_real_pushdown_matches_the_engine_for_every_measure() {
                     filters,
                     ..Default::default()
                 };
-                if std::env::var_os("VETROBI_RHINO_TRACE").is_some() {
-                    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-                    let rss = status.lines().find(|l| l.starts_with("VmRSS")).unwrap_or_default();
-                    eprintln!("caso {name} / {label} / {} {rss}", req.filters.len());
-                }
                 let t = Instant::now();
                 let engine = execute_visual_query(&model, &req).expect("engine");
                 let engine_ms = t.elapsed().as_secs_f64() * 1000.0;
+                let forced = execute_visual_query_forced(&model, &req, Some(&conn)).expect("forced");
                 let t = Instant::now();
-                let via = execute_visual_query_with_conn(&model, &req, Some(&conn)).expect("pushdown");
+                let via = execute_visual_query_with_conn(&model, &req, Some(&conn)).expect("auto");
                 let ms = t.elapsed().as_secs_f64() * 1000.0;
-                if std::env::var_os("VETROBI_RHINO_TRACE").is_some() {
-                    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-                    let mem: Vec<&str> = status.lines().filter(|l| l.starts_with("Vm") && (l.contains("RSS") || l.contains("HWM"))).collect();
-                    eprintln!("fim {name} / {label} engine {engine_ms:.0} ms duckdb {ms:.0} ms {} {mem:?}", via.engine);
+                engine_total += engine_ms;
+                auto_total += ms;
+                if engine_ms > 5.0 && ms > engine_ms * 1.2 + 3.0 {
+                    slower.push(format!("{name} / {label}: {ms:.0} ms, motor {engine_ms:.0} ms"));
                 }
-                if !same(&via, &engine) {
-                    differences.push(format!(
-                        "{name} / {label} / {} filtro(s)\n  duckdb {:?} {:?}\n  motor  {:?} {:?}",
-                        req.filters.len(),
-                        via.categories,
-                        via.series.first().map(|s| &s.data),
-                        engine.categories,
-                        engine.series.first().map(|s| &s.data),
-                    ));
+                for (mode, got) in [("forçado", &forced), ("automático", &via)] {
+                    if !same(got, &engine) {
+                        differences.push(format!(
+                            "{name} / {label} / {} filtro(s) / {mode}\n  duckdb {:?} {:?}\n  motor  {:?} {:?}",
+                            req.filters.len(),
+                            got.categories,
+                            got.series.first().map(|s| &s.data),
+                            engine.categories,
+                            engine.series.first().map(|s| &s.data),
+                        ));
+                    }
                 }
                 if req.filters.is_empty() {
                     outcome = if via.engine == "duckdb" {
                         format!("duckdb {ms:.0}/{engine_ms:.0}")
                     } else {
-                        format!("motor: {}", via.diagnostic.unwrap_or_default())
+                        format!("motor {engine_ms:.0}: {}", via.diagnostic.unwrap_or_default())
                     };
                     let values: Vec<Option<f64>> =
                         engine.series.first().map(|s| s.data.iter().take(3).copied().collect()).unwrap_or_default();
@@ -204,16 +212,24 @@ fn rhino_real_pushdown_matches_the_engine_for_every_measure() {
         let engine = execute_visual_query(&model, &req).expect("engine");
         let engine_ms = t.elapsed().as_secs_f64() * 1000.0;
         let t = Instant::now();
-        let via = execute_visual_query_with_conn(&model, &req, Some(&conn)).expect("pushdown");
+        let via = execute_visual_query_with_conn(&model, &req, Some(&conn)).expect("auto");
         println!(
             "todas / {label}: {} {:.0} ms, motor {engine_ms:.0} ms, {:?}",
             via.engine,
             t.elapsed().as_secs_f64() * 1000.0,
             via.diagnostic
         );
-        if !same(&via, &engine) {
+        let forced = execute_visual_query_forced(&model, &req, Some(&conn)).expect("forced");
+        if !same(&via, &engine) || !same(&forced, &engine) {
             differences.push(format!("todas / {label}"));
         }
     }
+    println!("soma dos casos isolados: automático {auto_total:.0} ms, motor {engine_total:.0} ms");
+    println!("{} casos relevantes mais lentos que o motor:\n{}", slower.len(), slower.join("\n"));
     assert!(differences.is_empty(), "{} diferenças:\n{}", differences.len(), differences.join("\n"));
+    // Times only mean something in release; 10% is the noise margin.
+    if !cfg!(debug_assertions) {
+        assert!(slower.is_empty(), "automático mais lento que o motor");
+        assert!(auto_total <= engine_total * 1.1, "soma {auto_total:.0} ms > motor {engine_total:.0} ms");
+    }
 }
