@@ -15,6 +15,7 @@ mod rhino;
 mod round2;
 mod roundtrip;
 mod security;
+mod sources;
 mod steps;
 
 use crate::engine::DuckDbStore;
