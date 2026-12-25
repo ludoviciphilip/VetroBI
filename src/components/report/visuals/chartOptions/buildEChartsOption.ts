@@ -9,6 +9,7 @@ import { labelForKey, displayCategoryLabel } from '../../blankMember';
 import type { Visual } from '../../../../types/bi';
 import { baseTooltipFor, makeAxisCategoryLabel, themeColorsFor, DEFAULT_PALETTE } from './shared';
 import { buildColumnBarOption, buildLineAreaOption, buildComboOption } from './cartesian';
+import { buildRibbonOption } from './ribbon';
 import { buildPieDonutOption, type PieMeasureLike } from './pie';
 import { buildTreemapOption, buildWaterfallOption, buildGaugeOption, buildFunnelOption, buildScatterOption } from './other';
 
@@ -66,7 +67,14 @@ export function buildEChartsOption(ctx: BuildEChartsOptionContext): Record<strin
     case 'stacked-column':
     case 'bar':
     case 'stacked-bar':
+    case 'hundred-stacked-column':
+    case 'hundred-stacked-bar':
       return buildColumnBarOption({ visual, categories, series, colors, isYCurrency, currSymbol, theme, baseTooltip, axisCategoryLabel, isCurrencyField });
+
+    case 'ribbon':
+      // Alturas negativas não formam uma pilha: mostra as colunas agrupadas.
+      return (series.some(s => s.data.some(v => (v ?? 0) < 0)) ? buildColumnBarOption : buildRibbonOption)(
+        { visual, categories, series, colors, isYCurrency, currSymbol, theme, baseTooltip, axisCategoryLabel, isCurrencyField });
 
     case 'line':
     case 'area':

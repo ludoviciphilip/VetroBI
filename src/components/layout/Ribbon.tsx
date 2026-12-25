@@ -48,8 +48,7 @@ import { subscribeShortcutAction, getShortcutHint } from '../../services/shortcu
 import { PowerBiImportModal } from '../modals/PowerBiImportModal';
 import { ReportPdfExportModal } from '../report/ReportPdfExportModal';
 import { etlToM } from '../../services/etl/etlClient';
-import { conditionalFormatsToExportPayload } from '../../lib/conditionalFormat';
-import { buildExportTables } from '../../lib/pbipExportPayload';
+import { buildExportTables, buildExportPages, exportResolvers } from '../../lib/pbipExportPayload';
 import {
   isTauriRuntime,
   pickFolderDialog,
@@ -318,22 +317,7 @@ export const Ribbon: React.FC<{
         console.warn(`[pbip] ${t.name}: M não gerado, mantendo o original`, e);
       }
     }
-    const resolveTableName = (tableId: string) =>
-      state.tables.find(t => t.id === tableId || t.name === tableId)?.name || tableId;
-    // "tableId.Coluna" -> "NomeDaTabela.Coluna" (PBIR entities are table names).
-    const qualifyExportField = (field: string) => {
-      const dot = field.indexOf('.');
-      if (dot <= 0) return field;
-      const prefix = field.slice(0, dot);
-      const known = state.tables.some(t => t.id === prefix || t.name === prefix);
-      return known ? `${resolveTableName(prefix)}.${field.slice(dot + 1)}` : field;
-    };
-    const toExportFilters = (list: typeof state.filters) =>
-      list.map(f => ({
-        table: resolveTableName(f.tableId),
-        column: f.column,
-        values: Array.isArray(f.value) ? f.value.map(String) : [String(f.value ?? '')],
-      }));
+    const { resolveTableName, toExportFilters } = exportResolvers(state.tables);
 
     try {
       const savedPath = await savePbipProject(folder, {
@@ -358,61 +342,8 @@ export const Ribbon: React.FC<{
           description: m.description,
           lineageTag: m.lineageTag ?? null,
         })),
-        pages: state.pages.map(p => ({
-          id: p.id,
-          name: p.name,
-          width: p.canvasSize?.width || 1280,
-          height: p.canvasSize?.height || 720,
-          filters: toExportFilters(state.filters.filter(f => f.level === 'page' && f.visualId === p.id)),
-          visuals: p.visuals.map(v => ({
-            id: v.id,
-            visualType: v.type,
-            title: v.title,
-            x: v.x,
-            y: v.y,
-            w: v.w,
-            h: v.h,
-            tableId: resolveTableName(v.dataConfig.tableId),
-            xAxisField: v.dataConfig.xAxisField || null,
-            legendField: v.dataConfig.legendField || null,
-            yAxisFields: v.dataConfig.yAxisFields || [],
-            cardColumns: v.formatConfig.cardColumns ?? null,
-            slicerMode: v.dataConfig.slicerConfig?.mode ?? null,
-            textContent: v.formatConfig.textContent ?? null,
-            actionType: v.formatConfig.actionType ?? null,
-            actionTarget: v.formatConfig.actionTargetPageId ?? null,
-            showTitle: v.formatConfig.showTitle,
-            backgroundColor: v.formatConfig.backgroundColor ?? null,
-            borderColor: v.formatConfig.borderColor ?? null,
-            filters: toExportFilters(state.filters.filter(f => f.level === 'visual' && f.visualId === v.id)),
-            // Mapped to PBIR query.sortDefinition by the Rust writer.
-            sortField: v.dataConfig.sortField ? qualifyExportField(v.dataConfig.sortField) : null,
-            sortOrder: v.dataConfig.sortOrder ?? null,
-            // v0.10 Frente H: formatação condicional + segmentador novo, round-trip .pbip.
-            condFormats: conditionalFormatsToExportPayload(v.formatConfig.conditionalFormats),
-            slicerBetweenStart: v.dataConfig.slicerConfig?.between?.start != null ? String(v.dataConfig.slicerConfig.between.start) : null,
-            slicerBetweenEnd: v.dataConfig.slicerConfig?.between?.end != null ? String(v.dataConfig.slicerConfig.between.end) : null,
-            slicerRelativeAnchor: v.dataConfig.slicerConfig?.relative?.anchor ?? null,
-            slicerRelativeCount: v.dataConfig.slicerConfig?.relative?.count ?? null,
-            slicerRelativeUnit: v.dataConfig.slicerConfig?.relative?.unit ?? null,
-            slicerRelativeIncludeToday: v.dataConfig.slicerConfig?.relative?.includeToday ?? null,
-            slicerShowSearch: v.dataConfig.slicerConfig?.showSearch ?? null,
-            // v0.10 Rodada 2 (seams H↔G): hierarquia completa no round-trip .pbip.
-            drillFields: v.dataConfig.drillFields ?? [],
-            matrixRowFields: v.dataConfig.matrixRowFields ?? [],
-            // v0.11 Rodada 2 (Frente I): N níveis nas COLUNAS no round-trip .pbip.
-            matrixColumnFields: v.dataConfig.matrixColumnFields ?? [],
-            // v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível no round-trip .pbip.
-            matrixRowSubtotalsEnabled: v.dataConfig.matrixFormat?.rowSubtotalsEnabled ?? null,
-            matrixColumnSubtotalsEnabled: v.dataConfig.matrixFormat?.columnSubtotalsEnabled ?? null,
-            matrixRowSubtotalsPerLevel: v.dataConfig.matrixFormat?.rowSubtotals ?? [],
-            matrixColumnSubtotalsPerLevel: v.dataConfig.matrixFormat?.columnSubtotals ?? [],
-            matrixRowSubtotalsPosition: v.dataConfig.matrixFormat?.totalPosition === 'first' ? 'Top' : v.dataConfig.matrixFormat?.totalPosition === 'last' ? 'Bottom' : null,
-            matrixSubtotalLabel: v.dataConfig.matrixFormat?.subtotalLabel ?? null,
-            matrixRowTotals: v.dataConfig.matrixFormat?.rowTotals ?? null,
-            matrixColumnTotals: v.dataConfig.matrixFormat?.columnTotals ?? null,
-          })),
-        })),
+        pages: buildExportPages(state.pages, state.filters, state.tables),
+        sourcePbipPath: state.sourcePbipPath ?? null,
         themeName: state.activeThemeId || theme || 'VetroTheme',
         themePalette: activePalette,
         // v0.10 Frente H: indicadores (bookmarks) no formato PBIR, round-trip .pbip.

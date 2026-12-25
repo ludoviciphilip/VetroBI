@@ -24,6 +24,7 @@ import { Filter, Measure, Page, Relationship, Table, Visual, VisualType } from '
 import { CURRENT_ENGINE_VERSION } from '../../lib/migrations';
 import { drillConfigFromPbiMeta } from '../report/drill/pbiImport';
 import { conditionalFormatsFromPbiMeta } from '../../lib/conditionalFormat';
+import { attachPbiBaselines } from '../../lib/pbipExportPayload';
 
 interface PowerBiImportModalProps {
   isOpen: boolean;
@@ -244,13 +245,24 @@ export const PowerBiImportModal: React.FC<PowerBiImportModalProps> = ({
               width: Math.round(p.width || 1280),
               height: Math.round(p.height || 720),
             },
+            pbi: { rawText: p.rawText || undefined, visualIds: p.visuals.map(v => v.id) },
             visuals: p.visuals.map((v, vIdx): Visual => {
               const vType = (v.visualType as VisualType) || 'column';
-              const minW = vType === 'action-button' ? 40 : 120;
-              const minH = vType === 'action-button' ? 32 : 70;
+              // Formas e imagens estáticas podem ser finas (divisórias).
+              const decorative = vType === 'shape' || vType === 'image';
+              const minW = decorative ? 1 : vType === 'action-button' ? 40 : 120;
+              const minH = decorative ? 1 : vType === 'action-button' ? 32 : 70;
               return {
                 id: v.id || `pbi_vis_${pIdx}_${vIdx}`,
                 type: vType,
+                pbi: {
+                  visualType: v.originalVisualType,
+                  rawText: v.rawText || undefined,
+                  projections: v.projections?.length ? v.projections : undefined,
+                  shapeKind: v.shapeKind || undefined,
+                  shapeFill: v.shapeFill || undefined,
+                  imageDataUrl: v.imageDataUrl || undefined,
+                },
                 title: v.title || `Visual ${vIdx + 1}`,
                 x: Math.round(v.x),
                 y: Math.round(v.y),
@@ -289,7 +301,7 @@ export const PowerBiImportModal: React.FC<PowerBiImportModalProps> = ({
                     : {}),
                 },
                 formatConfig: {
-                  showTitle: vType !== 'action-button' && vType !== 'textbox',
+                  showTitle: vType !== 'action-button' && vType !== 'textbox' && !decorative,
                   title: v.title,
                   showDataLabels: vType === 'pie' || vType === 'donut' || vType === 'funnel',
                   showLegend: true,
@@ -333,7 +345,7 @@ export const PowerBiImportModal: React.FC<PowerBiImportModalProps> = ({
     loadStateFromProject({
       version: String(CURRENT_ENGINE_VERSION),
       projectName: summary.projectName || projectName,
-      sourcePbipPath: manualPath.trim() || summary.rootPath || null,
+      sourcePbipPath: summary.sourceType === 'pbix' ? null : manualPath.trim() || summary.rootPath || null,
       modelTmdlRaw: summary.modelTmdlRaw || null,
       relationshipsTmdlRaw: summary.relationshipsTmdlRaw || null,
       tables: mappedTables,
@@ -366,6 +378,9 @@ export const PowerBiImportModal: React.FC<PowerBiImportModalProps> = ({
       theme: 'powerbi-light',
       updatedAt: new Date().toISOString(),
     });
+
+    // v0.15: fotografia do que acabou de entrar, para a exportação sem perdas.
+    useBiStore.setState(s => ({ pages: attachPbiBaselines(s.pages, s.filters, s.tables) }));
 
     addRecentProject({
       id: `${summary.sourceType}_${summary.rootPath || summary.projectName}`,

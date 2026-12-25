@@ -59,6 +59,8 @@ export const DRILLABLE_VISUAL_TYPES = new Set([
   'stacked-column',
   'bar',
   'stacked-bar',
+  'hundred-stacked-column',
+  'hundred-stacked-bar',
   'line',
   'area',
   'pie',

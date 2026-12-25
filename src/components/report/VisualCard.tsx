@@ -61,6 +61,7 @@ import { useCrossFilter } from './useCrossFilter';
 import { formatCompactDisplay } from './visuals/chartOptions/shared';
 import { ActionButtonVisual } from './visuals/ActionButtonVisual';
 import { TextboxVisual } from './visuals/TextboxVisual';
+import { StaticVisual, isStaticVisual } from './visuals/StaticVisuals';
 import { CardKpiVisual } from './visuals/CardKpiVisual';
 import { MultiCardVisual } from './visuals/MultiCardVisual';
 import { SlicerVisual } from './visuals/SlicerVisual';
@@ -591,7 +592,10 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
     visual.type === 'kpi' ||
     visual.type === 'multi-card' ||
     visual.type === 'slicer';
-  const isExportableVisual = visual.type !== 'textbox' && visual.type !== 'action-button';
+  const isStatic = isStaticVisual(visual.type);
+  // Forma e imagem não têm barra de título (só ao passar o mouse, para mover/excluir).
+  const isDecorative = visual.type === 'shape' || visual.type === 'image';
+  const isExportableVisual = visual.type !== 'textbox' && visual.type !== 'action-button' && !isStatic;
 
   const buildVisualExportTable = useCallback(async () => {
     // v0.14 Rodada 1 (Frente I, docs/V014.md §I): matriz com 2+ níveis —
@@ -784,6 +788,8 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
       <div
         onMouseDown={isMobile ? undefined : handleMouseDownDrag}
         className={`flex items-center justify-between px-2.5 py-1.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/80 select-none ${
+          isDecorative ? 'absolute inset-x-0 top-0 z-10 opacity-0 group-hover:opacity-100' : ''
+        } ${
           isMobile ? 'cursor-default' : 'cursor-move'
         } transition-colors ${isDragging ? 'bg-amber-100/70 dark:bg-amber-950/70' : 'hover:bg-slate-100/90 dark:hover:bg-slate-700/80'}`}
         title={isMobile ? visual.title : 'Clique e arraste para mover o visual pelo canvas'}
@@ -808,6 +814,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
         {/* Action Buttons */}
         <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100">
           {drill.header}
+          {!isStatic && <>
           <button
             onClick={(e) => {
               e.stopPropagation();
@@ -856,6 +863,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
           >
             <Calculator className="w-3.5 h-3.5" />
           </button>
+          </>}
           <button
             onClick={(e) => {
               e.stopPropagation();
@@ -902,7 +910,7 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
       {/* Visual Content Body */}
       <div
         ref={contentRef}
-        className={`flex-1 min-h-0 w-full p-2 overflow-hidden flex flex-col ${
+        className={`flex-1 min-h-0 w-full ${isDecorative ? 'p-0' : 'p-2'} overflow-hidden flex flex-col ${
           visual.type === 'matrix' || visual.type === 'table' || showRawTable ? '' : 'justify-center'
         }`}
       >
@@ -941,6 +949,8 @@ export const VisualCard: React.FC<VisualCardProps> = React.memo(({ visual, isSel
               </tbody>
             </table>
           </div>
+        ) : isStatic ? (
+          <StaticVisual visual={visual} />
         ) : visual.type === 'action-button' ? (
           <ActionButtonVisual visual={visual} activePageId={activePageId} />
         ) : visual.type === 'textbox' ? (

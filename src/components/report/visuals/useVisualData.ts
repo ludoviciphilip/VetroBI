@@ -15,6 +15,7 @@
  * extração não mudou nenhum comportamento (quais comandos são chamados,
  * com quais filtros, o que é renderizado, filtro/drill/paginação).
  */
+import { isStaticVisual } from './StaticVisuals';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Visual, Filter as BiFilter, Table, Measure } from '../../../types/bi';
 import { useBiStore } from '../../../store/useBiStore';
@@ -81,6 +82,7 @@ export function useVisualData(visual: Visual, filters: BiFilter[], opts: UseVisu
     isTauriRuntime() &&
     visual.type !== 'action-button' &&
     visual.type !== 'textbox' &&
+    !isStaticVisual(visual.type) &&
     visual.type !== 'table' &&
     visual.type !== 'scatter';
 
@@ -378,7 +380,7 @@ export function useVisualData(visual: Visual, filters: BiFilter[], opts: UseVisu
   }, [visual.type, visual.id, visual.dataConfig.drillFields, visual.dataConfig.xAxisField, visual.dataConfig.tableId, visual.dataConfig.legendField, visual.dataConfig.yAxisFields, visual.dataConfig.aggregation, expandedMatrixRows, filters]);
 
   const queryResult: VisualDataQueryResult = useMemo(() => {
-    if (visual.type === 'action-button' || visual.type === 'textbox') {
+    if (visual.type === 'action-button' || visual.type === 'textbox' || isStaticVisual(visual.type)) {
       return { ...emptyQueryResult, rawRows: [] as Record<string, any>[] };
     }
     if (drillChartResult) return { ...emptyQueryResult, ...drillChartResult, rawRows };

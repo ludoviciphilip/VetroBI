@@ -39,6 +39,9 @@ const visualTypes: { type: VisualType; label: string; icon: any }[] = [
   { type: 'stacked-column', label: 'Colunas Empilhadas', icon: BarChart2 },
   { type: 'bar', label: 'Barras', icon: BarChart },
   { type: 'stacked-bar', label: 'Barras Empilhadas', icon: BarChart2 },
+  { type: 'hundred-stacked-column', label: 'Colunas 100% Empilhadas', icon: BarChart2 },
+  { type: 'hundred-stacked-bar', label: 'Barras 100% Empilhadas', icon: BarChart2 },
+  { type: 'ribbon', label: 'Faixa de Opções', icon: Layers },
   { type: 'line', label: 'Linhas', icon: LineChart },
   { type: 'area', label: 'Área', icon: TrendingUp },
   { type: 'combo', label: 'Combinado (Coluna + Linha)', icon: BarChart2 },
@@ -172,6 +175,7 @@ export const VisualizationsPane: React.FC = React.memo(() => {
 
       case 'bar':
       case 'stacked-bar':
+      case 'hundred-stacked-bar':
         return {
           categoryLabel: 'Eixo Y / Categorias',
           categorySubtitle: 'Campo categórico para as barras horizontais',

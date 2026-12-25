@@ -192,6 +192,12 @@ export interface PbiVisualMeta {
   matrixSubtotalLabel?: string | null;
   matrixRowTotals?: boolean | null;
   matrixColumnTotals?: boolean | null;
+  // --- v0.15 (Frente N) ---
+  rawText?: string | null;
+  projections?: { role: string; queryRefs: string[] }[];
+  shapeKind?: string | null;
+  shapeFill?: string | null;
+  imageDataUrl?: string | null;
 }
 
 export interface PbiPageMeta {
@@ -201,6 +207,7 @@ export interface PbiPageMeta {
   height: number;
   visuals: PbiVisualMeta[];
   filters?: PbiFilterMeta[];
+  rawText?: string | null;
 }
 
 export interface PbiPowerQueryScript {
@@ -249,6 +256,8 @@ export interface ExportPbipFilter {
 }
 
 export interface ExportPbipPayload {
+  /** v0.15: `.pbip` de origem; base ao exportar para outra pasta. */
+  sourcePbipPath?: string | null;
   projectName: string;
   tables: {
     name: string;
@@ -302,6 +311,9 @@ export interface ExportPbipPayload {
     width: number;
     height: number;
     filters?: ExportPbipFilter[];
+    rawText?: string | null;
+    baseline?: object | null;
+    importedVisualIds?: string[];
     visuals: {
       id: string;
       visualType: string;
@@ -354,6 +366,10 @@ export interface ExportPbipPayload {
       matrixSubtotalLabel?: string | null;
       matrixRowTotals?: boolean | null;
       matrixColumnTotals?: boolean | null;
+      rawText?: string | null;
+      baseline?: object | null;
+      pbiVisualType?: string | null;
+      projections?: { role: string; queryRefs: string[] }[];
     }[];
   }[];
   themeName?: string | null;
