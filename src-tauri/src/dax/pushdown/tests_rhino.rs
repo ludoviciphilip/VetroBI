@@ -144,12 +144,22 @@ fn rhino_real_pushdown_matches_the_engine_for_every_measure() {
                     filters,
                     ..Default::default()
                 };
+                if std::env::var_os("VETROBI_RHINO_TRACE").is_some() {
+                    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+                    let rss = status.lines().find(|l| l.starts_with("VmRSS")).unwrap_or_default();
+                    eprintln!("caso {name} / {label} / {} {rss}", req.filters.len());
+                }
                 let t = Instant::now();
                 let engine = execute_visual_query(&model, &req).expect("engine");
                 let engine_ms = t.elapsed().as_secs_f64() * 1000.0;
                 let t = Instant::now();
                 let via = execute_visual_query_with_conn(&model, &req, Some(&conn)).expect("pushdown");
                 let ms = t.elapsed().as_secs_f64() * 1000.0;
+                if std::env::var_os("VETROBI_RHINO_TRACE").is_some() {
+                    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+                    let mem: Vec<&str> = status.lines().filter(|l| l.starts_with("Vm") && (l.contains("RSS") || l.contains("HWM"))).collect();
+                    eprintln!("fim {name} / {label} engine {engine_ms:.0} ms duckdb {ms:.0} ms {} {mem:?}", via.engine);
+                }
                 if !same(&via, &engine) {
                     differences.push(format!(
                         "{name} / {label} / {} filtro(s)\n  duckdb {:?} {:?}\n  motor  {:?} {:?}",

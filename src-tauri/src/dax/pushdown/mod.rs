@@ -36,6 +36,9 @@ mod tests_measures;
 mod tests_rhino;
 
 #[cfg(test)]
+mod bench_rhino;
+
+#[cfg(test)]
 #[path = "bench.rs"]
 mod bench_tests;
 
@@ -54,6 +57,9 @@ use std::time::Instant;
 
 /// Per-context mode: most (category x legend) cells one query may carry.
 const MAX_CELLS: usize = 500;
+/// Aggregates per statement: DuckDB's memory grows much faster than linearly
+/// with the number of filtered aggregate columns in one query.
+const BATCH_COLUMNS: usize = 64;
 
 pub fn pushdown_enabled() -> bool {
     std::env::var("VETROBI_PUSHDOWN").map(|v| v != "0").unwrap_or(true)
@@ -291,7 +297,10 @@ fn run_leaves(c: &Compiler<'_>, conn: &Connection, group: &[&AxisSpec]) -> Resul
         by_table.entry(leaf.table.as_str()).or_default().push(i);
     }
     let mut cells: Cells = HashMap::new();
-    for (table, leaves) in by_table {
+    let batches = by_table.into_iter().flat_map(|(t, l)| {
+        l.chunks(BATCH_COLUMNS).map(|chunk| (t, chunk.to_vec())).collect::<Vec<_>>()
+    });
+    for (table, leaves) in batches {
         let mut source = c.sources[table].clone();
         let mut select: Vec<String> = Vec::new();
         for (i, axis) in group.iter().enumerate() {
