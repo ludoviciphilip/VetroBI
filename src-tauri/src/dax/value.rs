@@ -249,7 +249,12 @@ impl DaxValue {
     }
 
     /// `*` with promotion: Currency*Integer (either order) stays Currency.
+    /// BLANK propagates: any BLANK operand gives BLANK (sqlbi.com "Handling
+    /// BLANK in DAX": `BLANK()*4` is BLANK).
     pub fn dax_mul(&self, other: &DaxValue) -> DaxValue {
+        if self.is_blank() || other.is_blank() {
+            return DaxValue::Blank;
+        }
         match self.num_kind().max(other.num_kind()) {
             NumKind::Currency => {
                 let a = self.as_f64().unwrap_or(0.0);
@@ -264,7 +269,12 @@ impl DaxValue {
     /// Raw `/` (IEEE754 semantics, can yield Infinity/NaN; `DIVIDE()` handles
     /// the safe BLANK/alternate-result case). Division always yields a
     /// `Decimal` per DAX type rules, even Currency/Currency.
+    /// A BLANK numerator gives BLANK (`BLANK()/4`, `BLANK()/BLANK()`); a
+    /// BLANK denominator behaves as zero (`4/BLANK()` is Infinity).
     pub fn dax_div(&self, other: &DaxValue) -> DaxValue {
+        if self.is_blank() {
+            return DaxValue::Blank;
+        }
         DaxValue::Decimal(self.as_f64().unwrap_or(0.0) / other.as_f64().unwrap_or(0.0))
     }
 
@@ -399,6 +409,12 @@ impl DaxValue {
             other => DaxValue::Text(other.to_string()),
         }
     }
+}
+
+/// A sum of Currency cells is exact in Power BI (fixed decimal): snap the
+/// floating point accumulation back to the four-decimal grid.
+pub(crate) fn snap_currency(sum: f64) -> f64 {
+    (sum * 10_000.0).round() / 10_000.0
 }
 
 /// `YYYY-MM-DD` or `YYYY-MM-DDT00:00:00` (time-of-day all zero) — the shapes

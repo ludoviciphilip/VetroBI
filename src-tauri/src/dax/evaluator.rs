@@ -200,6 +200,19 @@ pub fn evaluate_table_ast(
     })
 }
 
+/// Applies one `CALCULATE` filter argument to `next` exactly as `CALCULATE`
+/// does (no row context, no variables). Used by the SQL pushdown for
+/// context-dependent modifiers such as `DATEADD`.
+pub(crate) fn calculate_context(
+    model: &DaxModel,
+    outer: &FilterContext,
+    mut next: FilterContext,
+    modifier: &Expr,
+) -> Result<FilterContext, String> {
+    apply_calculate_modifier(modifier, model, outer, &mut next, &[], &HashMap::new())?;
+    Ok(next)
+}
+
 pub fn evaluate_ast(
     expr: &Expr,
     model: &DaxModel,
@@ -352,13 +365,7 @@ fn eval_binary(op: &BinaryOp, l: &DaxValue, r: &DaxValue) -> Result<DaxValue, St
     match op {
         BinaryOp::Add => Ok(l.dax_add(r)),
         BinaryOp::Sub => Ok(l.dax_sub(r)),
-        BinaryOp::Mul => {
-            if l.is_blank() || r.is_blank() {
-                Ok(DaxValue::Blank)
-            } else {
-                Ok(l.dax_mul(r))
-            }
-        }
+        BinaryOp::Mul => Ok(l.dax_mul(r)),
         BinaryOp::Div => {
             // DAX: raw division by zero yields Infinity/-Infinity/NaN, same as IEEE754 (it is
             // DIVIDE(...) that safely returns BLANK/alternate). ISERROR/IFERROR treat the

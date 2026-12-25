@@ -127,7 +127,13 @@ pub(super) fn eval_divide(
     row_stack: &[RowContext<'_>],
     vars: &HashMap<String, DaxValue>,
 ) -> Result<DaxValue, String> {
-    let num = eval_arg(args, 0, model, ctx, row_stack, vars)?.as_f64().unwrap_or(0.0);
+    let num = eval_arg(args, 0, model, ctx, row_stack, vars)?;
+    // dax.guide/divide: a BLANK numerator returns BLANK, even when the
+    // denominator is zero and an alternate result is given.
+    if num.is_blank() {
+        return Ok(DaxValue::Blank);
+    }
+    let num = num.as_f64().unwrap_or(0.0);
     let den = eval_arg(args, 1, model, ctx, row_stack, vars)?.as_f64().unwrap_or(0.0);
     if den.abs() < 1e-12 {
         if args.len() >= 3 {
