@@ -96,7 +96,7 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
 - [x] **Painéis recolhíveis** (Filtros, Visualizações, Dados): recolher/expandir cada painel para maximizar o canvas em telas pequenas, com o estado lembrado por usuário (pedido no teste em notebook, `v0.9.1`).
 - [x] **Windows:** um único `.msi` (pt-BR; o WiX não gera MSI multilíngue) e escolha determinística do instalador no updater.
 - [x] **FilterContext 2.0 no motor Rust:** filtros de tupla, `ALLSELECTED` real, `KEEPFILTERS` sobre tabelas e membro em branco (corpus 383/383).
-- [x] Pendente para a `v0.11.0` (concluído na `v0.11.0`; Windows foi para a `v0.16.0`): níveis nas colunas da matriz, filtro cruzado a partir de níveis de data drillados, teste de atualização via `msiexec` e assinatura de código no Windows.
+- [x] Pendente para a `v0.11.0` (concluído na `v0.11.0`; Windows foi para a `v0.17.0`): níveis nas colunas da matriz, filtro cruzado a partir de níveis de data drillados, teste de atualização via `msiexec` e assinatura de código no Windows.
 
 ---
 
@@ -113,7 +113,7 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
 - [x] **Desempenho das funções de janela:** cache da partição ordenada para OFFSET, INDEX, WINDOW e RANK dentro de iteradores.
 - [x] **Atalhos de teclado** (Ctrl+S, F5, copiar/colar/duplicar visual, Ctrl+/ e outros) e **DAX Query View no Rust** (formatos do modelo, posição do erro, snippets executáveis).
 - [x] Migração para Rust de tabela comum, dispersão, Cálculos Visuais, DAX Query View e validação de medidas (o app desktop calcula 100% em Rust).
-- Pendências levadas para a `v0.12.0`: cobertura de testes, paridade de agrupamento ("(Em branco)" e maiúsculas), remoção do motor TypeScript. Windows (assinatura e teste do `msiexec`) foi para a `v0.16.0`.
+- Pendências levadas para a `v0.12.0`: cobertura de testes, paridade de agrupamento ("(Em branco)" e maiúsculas), remoção do motor TypeScript. Windows (assinatura e teste do `msiexec`) foi para a `v0.17.0`.
 
 ### `v0.11.1` — Correções no Power Query
 - [x] **Mesclar Colunas** com colunas não-texto (`Text.Combine` + `Text.From`, igual ao Power BI), respeitando a ordem de seleção.
@@ -171,12 +171,22 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
 
 ---
 
-## `v0.15.0` — IA Local
+## `v0.15.0` — Desempenho com Medidas & Compatibilidade
+> Plano e auditoria em `docs/V015.md`.
+- [ ] **Medidas no caminho rápido:** referência a outras medidas, `CALCULATE` aninhado, `SUMX` com expressão de linha, `VAR`/`IF`/`SWITCH`, sempre com teste diferencial.
+- [ ] **Correção de resultados:** BLANK em `/` e `DIVIDE`, `ROLLUPADDISSUBTOTAL`, erros claros no lugar de argumentos ignorados.
+- [ ] **Funções DAX que faltam** no motor Rust e catálogo gerado do que o motor executa de verdade.
+- [ ] **Visuais não suportados** preservados na importação e na exportação; 100% empilhado, formas e imagens.
+- [ ] **Cobertura de testes** medida no Rust e no frontend; vitest no Windows em todo PR.
+
+---
+
+## `v0.16.0` — IA Local
 - [ ] **Ollama (100% local) + BYOK:** gerar e explicar medidas DAX e diagnosticar modelos sem enviar dados para a nuvem.
 
 ---
 
-## `v0.16.0` — Hardening & Canais Oficiais (Pré-1.0)
+## `v0.17.0` — Hardening & Canais Oficiais (Pré-1.0)
 - [ ] **Testes E2E** cobrindo importação `.pbip`/`.pbix`, atualização de dados, filtros, temas claro/escuro e exportação.
 - [ ] **Benchmarks** públicos e reproduzíveis (10k, 100k, 1M, 10M linhas) e revisão completa da localização (`EN`, `PT`, `ES`).
 - [ ] Publicação no **Flathub** e no **AUR (`vetrobi-bin`)**, com atualização automática no pipeline de release.
