@@ -36,7 +36,7 @@ impl FactSource {
         Ok((format!("b{}.{name}", i + 1), ct))
     }
 
-    pub(super) fn from_sql(&self, model: &DaxModel) -> Result<String, String> {
+    pub(super) fn sql_from(&self, model: &DaxModel) -> Result<String, String> {
         let mut out = format!("{} AS b0", quote_ident(&self.duckdb));
         for &i in &self.used {
             let d = &self.dims[i];

@@ -215,7 +215,7 @@ fn cube(
     let mut sql = format!(
         "WITH s AS (SELECT {} FROM {}) SELECT {} FROM s",
         select.join(", "),
-        source.from_sql(c.model)?,
+        source.sql_from(c.model)?,
         keys.iter().cloned().chain(aggs).collect::<Vec<_>>().join(", ")
     );
     if !keys.is_empty() {
@@ -317,7 +317,7 @@ fn filtered(
     let mut sql = format!(
         "WITH s AS (SELECT {} FROM {}) SELECT {} FROM s",
         select.join(", "),
-        source.from_sql(c.model)?,
+        source.sql_from(c.model)?,
         keys.iter().cloned().chain(aggs).collect::<Vec<_>>().join(", ")
     );
     if !keys.is_empty() {

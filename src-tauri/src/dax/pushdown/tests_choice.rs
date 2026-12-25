@@ -88,13 +88,13 @@ fn grouping_by_the_filtered_key_matches_the_engine() {
         DaxModelSyncPayload { functions: vec![], tables: inputs, relationships, measures },
         loaded,
     );
-    for i in 0..bodies.len() {
+    for (i, body) in bodies.iter().enumerate() {
         let mut req = request("card", None, &format!("m{i}"));
         req.table_id = "f".into();
         let engine = execute_visual_query(&model, &req).expect("engine");
         let via = execute_visual_query_forced(&model, &req, Some(&conn)).expect("forced");
-        assert_eq!(via.engine, "duckdb", "{}: {:?}", bodies[i], via.diagnostic);
-        assert_eq!(via.series[0].data, engine.series[0].data, "{}", bodies[i]);
+        assert_eq!(via.engine, "duckdb", "{body}: {:?}", via.diagnostic);
+        assert_eq!(via.series[0].data, engine.series[0].data, "{body}");
     }
 }
 

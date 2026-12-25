@@ -365,7 +365,7 @@ fn has_orphans(
         }
         let sql = format!(
             "SELECT EXISTS(SELECT 1 FROM {} WHERE {})",
-            source.from_sql(c.model)?,
+            source.sql_from(c.model)?,
             wheres.join(" AND ")
         );
         if conn.query_row(&sql, [], |r| r.get::<_, bool>(0)).map_err(|e| format!("erro no pushdown: {e}"))? {
@@ -399,7 +399,7 @@ fn fact_members(
         "WITH s AS (SELECT {} AS k, {col} AS raw, b0.rowid AS rid, ({cond}) AS keep FROM {}) \
          SELECT k, arg_min(raw, rid) FROM s WHERE keep GROUP BY k",
         group_key_sql(&col, axis),
-        source.from_sql(c.model)?
+        source.sql_from(c.model)?
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| format!("erro ao preparar categorias: {e}"))?;
     let mut rows = stmt.query([]).map_err(|e| format!("erro ao listar categorias: {e}"))?;
