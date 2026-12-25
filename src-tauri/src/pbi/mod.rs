@@ -7,6 +7,8 @@ pub mod tmdl;
 pub mod tmdl_patch;
 #[cfg(test)]
 mod tests_report_preserve;
+#[cfg(test)]
+mod tests_tmdl_patch;
 
 use crate::engine::ImportedTablePayload;
 use encoding_rs::{UTF_16BE, UTF_16LE};
