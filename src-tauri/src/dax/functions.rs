@@ -895,10 +895,6 @@ pub fn try_eval_scalar_fn(fname: &str, args: &[DaxValue]) -> Result<Option<DaxVa
             let (fy, fm, fd) = days_to_civil(epoch_days);
             DaxValue::Text(format!("{:04}-{:02}-{:02}", fy, fm, fd))
         }
-        "TODAY" | "NOW" => {
-            let (y, m, d) = today_ymd();
-            DaxValue::Text(format!("{:04}-{:02}-{:02}", y, m, d))
-        }
         "DATEVALUE" => {
             if let Some((y, m, d)) = parse_flexible_ymd(&arg_str(0)) {
                 DaxValue::Text(format!("{:04}-{:02}-{:02}", y, m, d))

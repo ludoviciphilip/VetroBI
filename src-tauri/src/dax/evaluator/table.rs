@@ -1,6 +1,7 @@
 //! Table expressions (physical, synthetic and row-filtering) and synthetic-table column lineage.
 
 use super::*;
+use crate::dax::registry;
 
 pub(super) fn extract_table_name(expr: Option<&Expr>) -> Result<String, String> {
     match expr {
@@ -31,7 +32,51 @@ pub(super) fn eval_table_expr<'a>(
     vars: &HashMap<String, DaxValue>,
 ) -> Result<(TableEval<'a>, Vec<usize>, FilterContext), String> {
     if let Expr::Call { name, args } = expr {
-        let upper = name.to_uppercase();
+        let upper = name.trim().to_uppercase();
+        if let Some(def) = model.udfs.get(&upper) {
+            let expanded = crate::dax::udf::expand_call(def, args)?;
+            return eval_table_expr(&expanded, model, ctx, row_stack, vars);
+        }
+        if upper == "{}" {
+            return eval_constructor(args, model, ctx, row_stack, vars);
+        }
+        let Some(function) = registry::lookup(&upper) else {
+            return Err(super::not_implemented(&upper));
+        };
+        if function.kind & registry::TABLE == 0 {
+            return Err(format!("{upper} não retorna uma tabela."));
+        }
+        registry::check_args(function, args.len())?;
+        // Variadic set functions fold left: f(a, b, c) = f(f(a, b), c).
+        if matches!(upper.as_str(), "UNION" | "CROSSJOIN") && args.len() > 2 {
+            let head = Expr::Call { name: upper.clone(), args: args[..args.len() - 1].to_vec() };
+            let folded = Expr::Call { name: upper, args: vec![head, args[args.len() - 1].clone()] };
+            return eval_table_expr(&folded, model, ctx, row_stack, vars);
+        }
+        match upper.as_str() {
+            "ROW" => return eval_row(args, model, ctx, row_stack, vars),
+            "GENERATE" | "GENERATEALL" => {
+                return eval_generate(upper == "GENERATEALL", args, model, ctx, row_stack, vars)
+            }
+            "NATURALINNERJOIN" | "NATURALLEFTOUTERJOIN" => {
+                return eval_natural_join(upper == "NATURALLEFTOUTERJOIN", args, model, ctx, row_stack, vars)
+            }
+            "FILTERS" => return eval_filters(args, model, ctx),
+            "GROUPBY" => return eval_groupby(args, model, ctx, row_stack, vars),
+            "CURRENTGROUP" => return eval_current_group(ctx),
+            "EVALUATEANDLOG" => return eval_table_expr(&args[0], model, ctx, row_stack, vars),
+            // This engine's ALL never adds the blank member, which is what
+            // ALLNOBLANKROW returns.
+            "ALLNOBLANKROW" => {
+                let all = Expr::Call { name: "ALL".to_string(), args: args.to_vec() };
+                return eval_table_expr(&all, model, ctx, row_stack, vars);
+            }
+            name if name.starts_with("INFO.") => return super::info::eval_info(name, model, ctx),
+            _ => {}
+        }
+        if is_date_table_function(&upper) {
+            return eval_date_table(expr, args, model, ctx, row_stack, vars);
+        }
         if matches!(upper.as_str(), "VALUES" | "DISTINCT" | "ALL" | "ALLSELECTED") {
             if args.len() >= 2 && args.iter().all(|a| matches!(a, Expr::TableColRef { .. })) {
                 return eval_multicol_table_fn(&upper, args, model, ctx);
@@ -112,6 +157,9 @@ pub(super) fn eval_table_expr<'a>(
             let (t2, i2, _) = eval_table_expr(&args[1], model, ctx, row_stack, vars)?;
             let t1 = t1.as_ref();
             let t2 = t2.as_ref();
+            if t1.columns.len() != t2.columns.len() {
+                return Err(format!("{upper}: as tabelas precisam ter o mesmo número de colunas"));
+            }
             let row_key = |t: &DaxTableData, idx: usize| -> String {
                 t.rows[idx].iter().map(|v| v.canonical_key()).collect::<Vec<_>>().join("\u{1}")
             };
@@ -249,6 +297,61 @@ pub(super) fn eval_table_expr<'a>(
     eval_base_table_expr(expr, model, ctx, row_stack, vars)
 }
 
+/// A 1x1 table used where a scalar is expected (`IF(x, VALUES(t[c]))`).
+pub(super) fn scalar_from_table(
+    expr: &Expr,
+    model: &DaxModel,
+    ctx: &FilterContext,
+    row_stack: &[RowContext<'_>],
+    vars: &HashMap<String, DaxValue>,
+) -> Result<DaxValue, String> {
+    let (table, indices, _) = eval_table_expr(expr, model, ctx, row_stack, vars)?;
+    let table = table.as_ref();
+    if table.columns.len() != 1 || indices.len() > 1 {
+        return Err("Uma tabela com vários valores foi fornecida onde um único valor era esperado.".to_string());
+    }
+    Ok(indices.first().map_or(DaxValue::Blank, |&i| table.rows[i][0].clone()))
+}
+
+pub(super) fn is_date_table_function(name: &str) -> bool {
+    registry::lookup(name).is_some_and(|f| f.kind & registry::TABLE != 0 && f.kind & registry::MODIFIER != 0)
+        && !matches!(name, "ALL" | "ALLSELECTED")
+}
+
+/// A time-intelligence function used as a table: the dates of the column that
+/// survive the filter it would apply inside CALCULATE.
+fn eval_date_table<'a>(
+    expr: &Expr,
+    args: &[Expr],
+    model: &'a DaxModel,
+    ctx: &FilterContext,
+    row_stack: &[RowContext<'_>],
+    vars: &HashMap<String, DaxValue>,
+) -> Result<(TableEval<'a>, Vec<usize>, FilterContext), String> {
+    let Some(Expr::TableColRef { table, column }) = args.first() else {
+        return Err("Funções de inteligência de tempo requerem Tabela[Data]".to_string());
+    };
+    let mut filtered = ctx.clone();
+    apply_calculate_filters(std::slice::from_ref(expr), model, ctx, &mut filtered, row_stack, vars)?;
+    let tbl = model.get_table(table).ok_or_else(|| format!("Tabela '{}' não encontrada", table))?;
+    let cidx = tbl.get_col_idx(column).ok_or_else(|| format!("Coluna '{}[{}]' não encontrada", table, column))?;
+    let mut seen = HashSet::new();
+    let mut values: Vec<DaxValue> = model
+        .get_visible_row_indices(table, &filtered)
+        .into_iter()
+        .map(|i| tbl.rows[i][cidx].clone())
+        .filter(|v| !v.is_blank() && seen.insert(v.canonical_key()))
+        .collect();
+    values.sort_by(|a, b| compare_dax_values(a, b).cmp(&0));
+    let rows: Vec<Vec<DaxValue>> = values.into_iter().map(|v| vec![v]).collect();
+    let n = rows.len();
+    let mut synth = synth_table(tbl.name.clone(), vec![tbl.columns[cidx].clone()], rows);
+    synth.col_types = vec![tbl.col_types[cidx]];
+    let mut base_ctx = ctx.clone();
+    base_ctx.clear_table(&tbl.name);
+    Ok((TableEval::Owned(synth), (0..n).collect(), base_ctx))
+}
+
 /// Builds an in-memory (synthetic) table, indexing column names case-insensitively.
 pub(super) fn synth_table(name: String, columns: Vec<String>, rows: Vec<Vec<DaxValue>>) -> DaxTableData {
     let col_index = columns.iter().enumerate().map(|(i, c)| (c.to_lowercase(), i)).collect();
@@ -324,82 +427,6 @@ pub(super) fn parse_name_expr_pairs<'e>(fname: &str, pairs: &'e [Expr]) -> Resul
             _ => Err(format!("{}: nome de coluna deve ser texto entre aspas", fname)),
         })
         .collect()
-}
-
-/// SUMMARIZE(table, groupBy_col..., ["name", expr]...): distinct combinations of the group-by
-/// columns over the visible rows of `table` (group-by columns may live in tables reached via
-/// many-to-one relationships). Extension columns are evaluated once per group, in the filter
-/// context of that group (context transition over the group-by values).
-pub(super) fn eval_summarize<'a>(
-    args: &[Expr],
-    model: &'a DaxModel,
-    ctx: &FilterContext,
-    row_stack: &[RowContext<'_>],
-    vars: &HashMap<String, DaxValue>,
-) -> Result<(TableEval<'a>, Vec<usize>, FilterContext), String> {
-    let (base, base_indices, base_ctx) = eval_table_expr(&args[0], model, ctx, row_stack, vars)?;
-    let base_t = base.as_ref();
-    let mut group_cols: Vec<(String, String)> = Vec::new();
-    let mut pos = 1;
-    while let Some(Expr::TableColRef { table, column }) = args.get(pos) {
-        group_cols.push((table.clone(), column.clone()));
-        pos += 1;
-    }
-    let extensions = parse_name_expr_pairs("SUMMARIZE", &args[pos..])?;
-
-    // Per group-by column: Some(idx) when it's a column of the base table itself, None when it
-    // must be fetched through relationships (RELATED-style lookup).
-    let mut sources = Vec::with_capacity(group_cols.len());
-    for (t, c) in &group_cols {
-        let direct = row_col_idx(base_t, t, c);
-        if direct.is_none() && model.get_table(t).and_then(|mt| mt.get_col_idx(c)).is_none() {
-            return Err(format!("SUMMARIZE: coluna '{}[{}]' não encontrada", t, c));
-        }
-        sources.push(direct);
-    }
-
-    let mut seen = HashSet::new();
-    let mut group_rows: Vec<Vec<DaxValue>> = Vec::new();
-    for &r_idx in &base_indices {
-        let rc = RowContext { table: base_t, row_idx: r_idx };
-        let row: Vec<DaxValue> = group_cols
-            .iter()
-            .zip(&sources)
-            .map(|((t, c), src)| match src {
-                Some(cidx) => base_t.rows[r_idx][*cidx].clone(),
-                None => resolve_related(model, &rc, t, c).unwrap_or(DaxValue::Blank),
-            })
-            .collect();
-        let key = row.iter().map(|v| v.canonical_key()).collect::<Vec<_>>().join("\u{1}");
-        if seen.insert(key) {
-            group_rows.push(row);
-        }
-    }
-
-    let mut columns: Vec<String> = group_cols.iter().map(|(t, c)| qualified_col_name(t, c)).collect();
-    let mut groups = synth_table("SUMMARIZE".to_string(), columns.clone(), group_rows);
-    if !extensions.is_empty() {
-        let mut ext_values: Vec<Vec<DaxValue>> = Vec::with_capacity(groups.rows.len());
-        for g_idx in 0..groups.rows.len() {
-            let rc = RowContext { table: &groups, row_idx: g_idx };
-            let group_ctx = apply_lineage_transition(model, &base_ctx, &rc);
-            let mut stack = row_stack.to_vec();
-            stack.push(rc);
-            let mut vals = Vec::with_capacity(extensions.len());
-            for (_, e) in &extensions {
-                vals.push(evaluate_ast(e, model, &group_ctx, &stack, vars)?);
-            }
-            ext_values.push(vals);
-        }
-        columns.extend(extensions.iter().map(|(n, _)| n.clone()));
-        let rows = groups.rows.into_iter().zip(ext_values).map(|(mut g, e)| {
-            g.extend(e);
-            g
-        });
-        groups = synth_table("SUMMARIZE".to_string(), columns, rows.collect());
-    }
-    let n = groups.rows.len();
-    Ok((TableEval::Owned(groups), (0..n).collect(), base_ctx))
 }
 
 /// ADDCOLUMNS(table, "name", expr, ...) keeps every row/column of `table` and appends the
@@ -499,9 +526,7 @@ pub(super) fn eval_base_table_expr<'a>(
                 return Err("CALCULATETABLE requer ao menos 1 argumento".to_string());
             }
             let mut next_ctx = apply_context_transition(model, ctx, row_stack);
-            for filter_expr in &args[1..] {
-                apply_calculate_modifier(filter_expr, model, ctx, &mut next_ctx, row_stack, vars)?;
-            }
+            apply_calculate_filters(&args[1..], model, ctx, &mut next_ctx, row_stack, vars)?;
             eval_table_expr(&args[0], model, &next_ctx, &[], vars)
         }
         // ALL/VALUES/DISTINCT over a single column are materialized in `eval_table_expr`;
@@ -528,11 +553,8 @@ pub(super) fn eval_base_table_expr<'a>(
                 return Ok((TableEval::Borrowed(tbl), (0..tbl.rows.len()).collect(), restored));
             }
             let mut cleared_ctx = ctx.clone();
-            cleared_ctx.clear_table(&tbl.name);
-            for rel in &model.relationships {
-                if rel.is_active && rel.from_table.eq_ignore_ascii_case(&tbl.name) {
-                    cleared_ctx.clear_table(&rel.to_table);
-                }
+            for table in expanded_tables(model, &tbl.name) {
+                cleared_ctx.clear_table(&table);
             }
             Ok((TableEval::Borrowed(tbl), (0..tbl.rows.len()).collect(), cleared_ctx))
         }
@@ -577,35 +599,52 @@ pub(super) fn eval_base_table_expr<'a>(
             if top_n == 0 {
                 return Ok((tbl, Vec::new(), base_ctx));
             }
-            let ascending = args.get(3).is_some_and(|e| matches!(e, Expr::Ident(s) if s.eq_ignore_ascii_case("ASC")));
-            let Some(ord_expr) = args.get(2) else {
+            if args.len() < 3 {
                 return Ok((tbl, indices.into_iter().take(top_n).collect(), base_ctx));
-            };
-            let mut scored: Vec<(usize, DaxValue)> = Vec::with_capacity(indices.len());
+            }
+            let orders: Vec<(&Expr, bool)> = args[2..]
+                .chunks(2)
+                .map(|pair| {
+                    let ascending = pair.get(1).is_some_and(|e| match e {
+                        Expr::Ident(s) => s.eq_ignore_ascii_case("ASC"),
+                        Expr::Boolean(b) => *b,
+                        Expr::Number(n) => *n != 0.0,
+                        _ => false,
+                    });
+                    (&pair[0], ascending)
+                })
+                .collect();
+            let mut scored: Vec<(usize, Vec<DaxValue>)> = Vec::with_capacity(indices.len());
             for r_idx in indices {
                 let mut next_stack = row_stack.to_vec();
                 next_stack.push(RowContext { table: tbl.as_ref(), row_idx: r_idx });
-                let val = evaluate_ast(ord_expr, model, &base_ctx, &next_stack, vars)?;
-                scored.push((r_idx, val));
+                let mut keys = Vec::with_capacity(orders.len());
+                for (ord_expr, _) in &orders {
+                    keys.push(evaluate_ast(ord_expr, model, &base_ctx, &next_stack, vars)?);
+                }
+                scored.push((r_idx, keys));
             }
-            scored.sort_by(|a, b| {
-                let ord = compare_dax_values(&a.1, &b.1).cmp(&0);
-                if ascending { ord } else { ord.reverse() }
-            });
+            let compare = |a: &[DaxValue], b: &[DaxValue]| {
+                for (i, (_, ascending)) in orders.iter().enumerate() {
+                    let ord = compare_dax_values(&a[i], &b[i]).cmp(&0);
+                    if ord != std::cmp::Ordering::Equal {
+                        return if *ascending { ord } else { ord.reverse() };
+                    }
+                }
+                std::cmp::Ordering::Equal
+            };
+            scored.sort_by(|a, b| compare(&a.1, &b.1));
             // TOPN includes ties at the N-th boundary value, so the result can have
             // more than N rows (per the official TOPN semantics).
-            let kept: Vec<usize> = if scored.len() > top_n {
+            if scored.len() > top_n {
                 let boundary = scored[top_n - 1].1.clone();
-                scored
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(i, (_, v))| *i < top_n || v.dax_equals(&boundary))
-                    .map(|(_, (idx, _))| idx)
-                    .collect()
-            } else {
-                scored.into_iter().map(|(i, _)| i).collect()
-            };
-            Ok((tbl, kept, base_ctx))
+                let mut keep = top_n;
+                while keep < scored.len() && compare(&scored[keep].1, &boundary) == std::cmp::Ordering::Equal {
+                    keep += 1;
+                }
+                scored.truncate(keep);
+            }
+            Ok((tbl, scored.into_iter().map(|(i, _)| i).collect(), base_ctx))
         }
         Expr::Call { name, args } if name.eq_ignore_ascii_case("FILTER") => {
             if args.len() < 2 {
@@ -844,199 +883,4 @@ fn eval_calendarauto<'a>(
     let tbl = build_calendar_range("CALENDARAUTO", range)?;
     let n = tbl.rows.len();
     Ok((TableEval::Owned(tbl), (0..n).collect(), ctx.clone()))
-}
-
-/// `SUMMARIZECOLUMNS(groupBy_col..., [filterTable...], ["name", expr]...)`
-fn eval_summarizecolumns<'a>(
-    args: &[Expr],
-    model: &'a DaxModel,
-    ctx: &FilterContext,
-    row_stack: &[RowContext<'_>],
-    vars: &HashMap<String, DaxValue>,
-) -> Result<(TableEval<'a>, Vec<usize>, FilterContext), String> {
-    let mut g_end = 0;
-    let mut group_cols: Vec<(String, String)> = Vec::new();
-    while let Some(Expr::TableColRef { table, column }) = args.get(g_end) {
-        group_cols.push((table.clone(), column.clone()));
-        g_end += 1;
-    }
-
-    // Trailing extension pairs `("name", expr)`.
-    let ext_start = (g_end..=args.len())
-        .find(|&i| {
-            (args.len() - i).is_multiple_of(2)
-                && (i..args.len())
-                    .step_by(2)
-                    .all(|k| matches!(args[k], Expr::Text(_)))
-        })
-        .unwrap_or(args.len());
-
-    let filter_args = &args[g_end..ext_start];
-    let extensions = parse_name_expr_pairs("SUMMARIZECOLUMNS", &args[ext_start..])?;
-
-    let mut eval_ctx = ctx.clone();
-    for f in filter_args {
-        apply_calculate_modifier(f, model, ctx, &mut eval_ctx, row_stack, vars)?;
-    }
-
-    if group_cols.is_empty() {
-        let col_names: Vec<String> = extensions.iter().map(|(n, _)| n.clone()).collect();
-        if extensions.is_empty() {
-            return Ok((
-                TableEval::Owned(synth_table("SUMMARIZECOLUMNS".into(), col_names, Vec::new())),
-                Vec::new(),
-                eval_ctx,
-            ));
-        }
-        let mut vals = Vec::with_capacity(extensions.len());
-        for (_, e) in &extensions {
-            vals.push(evaluate_ast(e, model, &eval_ctx, row_stack, vars)?);
-        }
-        let rows = if vals.iter().all(DaxValue::is_blank) {
-            Vec::new()
-        } else {
-            vec![vals]
-        };
-        let n = rows.len();
-        return Ok((
-            TableEval::Owned(synth_table("SUMMARIZECOLUMNS".into(), col_names, rows)),
-            (0..n).collect(),
-            eval_ctx,
-        ));
-    }
-
-    // Group requested columns by source table to form distinct visible combinations per table,
-    // then take the Cartesian product across distinct tables mapped back to original column order.
-    let mut table_order: Vec<String> = Vec::new();
-    let mut by_table: HashMap<String, Vec<(usize, usize)>> = HashMap::new(); // table_lower -> [(orig_pos, tbl_cidx)]
-    let mut group_types = Vec::with_capacity(group_cols.len());
-    for (pos, (t, c)) in group_cols.iter().enumerate() {
-        let mt = model
-            .get_table(t)
-            .ok_or_else(|| format!("SUMMARIZECOLUMNS: tabela '{}' não encontrada", t))?;
-        let cidx = mt
-            .get_col_idx(c)
-            .ok_or_else(|| format!("SUMMARIZECOLUMNS: coluna '{}[{}]' não encontrada", t, c))?;
-        group_types.push(mt.col_types.get(cidx).copied().unwrap_or(ColumnType::Text));
-        let tl = mt.name.to_lowercase();
-        if !by_table.contains_key(&tl) {
-            table_order.push(mt.name.clone());
-        }
-        by_table.entry(tl).or_default().push((pos, cidx));
-    }
-
-    let mut per_table_tuples: Vec<(Vec<usize>, Vec<Vec<DaxValue>>)> =
-        Vec::with_capacity(table_order.len());
-    for tname in &table_order {
-        let tbl = model.get_table(tname).unwrap();
-        let cols_spec = &by_table[&tname.to_lowercase()];
-        let orig_positions: Vec<usize> = cols_spec.iter().map(|&(p, _)| p).collect();
-        let cidxs: Vec<usize> = cols_spec.iter().map(|&(_, ci)| ci).collect();
-        let mut seen = HashSet::new();
-        let mut tuples = Vec::new();
-        for r_idx in model.get_visible_row_indices(tname, &eval_ctx) {
-            let tup: Vec<DaxValue> = cidxs.iter().map(|&ci| tbl.rows[r_idx][ci].clone()).collect();
-            let key = tup
-                .iter()
-                .map(|v| v.canonical_key())
-                .collect::<Vec<_>>()
-                .join("\u{1}");
-            if seen.insert(key) {
-                tuples.push(tup);
-            }
-        }
-        // v0.12 Frente B: a fact row whose relationship key matches NO row
-        // of `tname` at all (an orphan) attributes to the dimension's
-        // blank member — same correction as `query_planner::collect_sorted_entries`
-        // — so SUMMARIZECOLUMNS must show an all-BLANK tuple for this
-        // table too, unless one already exists (e.g. a literal blank
-        // group-by value) or the blank member itself is filtered out.
-        let all_blank_already_present = tuples.iter().any(|t| t.iter().all(DaxValue::is_blank));
-        if !all_blank_already_present
-            && model.blank_member_visible(&tname.to_lowercase(), &eval_ctx)
-            && super::super::query_planner::relationship_orphans_exist(model, &eval_ctx, tname)
-        {
-            tuples.push(vec![DaxValue::Blank; cidxs.len()]);
-        }
-        per_table_tuples.push((orig_positions, tuples));
-    }
-
-    let max_combos = 100_000usize;
-    let mut combos: Vec<Vec<DaxValue>> = vec![vec![DaxValue::Blank; group_cols.len()]];
-    for (orig_positions, tuples) in &per_table_tuples {
-        if tuples.is_empty() {
-            combos.clear();
-            break;
-        }
-        let mut next = Vec::with_capacity((combos.len() * tuples.len()).min(max_combos));
-        'outer: for base_row in &combos {
-            for tup in tuples {
-                if next.len() >= max_combos {
-                    break 'outer;
-                }
-                let mut r = base_row.clone();
-                for (&pos, val) in orig_positions.iter().zip(tup.iter()) {
-                    r[pos] = val.clone();
-                }
-                next.push(r);
-            }
-        }
-        combos = next;
-    }
-
-    let mut columns: Vec<String> = group_cols
-        .iter()
-        .map(|(t, c)| qualified_col_name(t, c))
-        .collect();
-    let mut groups = DaxTableData { is_calculated: false, 
-        name: "SUMMARIZECOLUMNS".to_string(),
-        columns: columns.clone(),
-        col_index: columns
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (c.to_lowercase(), i))
-            .collect(),
-        col_types: group_types.clone(),
-        rows: combos,
-        sort_by_columns: HashMap::new(),
-    };
-
-    if !extensions.is_empty() {
-        let mut kept_rows = Vec::with_capacity(groups.rows.len());
-        for g_idx in 0..groups.rows.len() {
-            let rc = RowContext {
-                table: &groups,
-                row_idx: g_idx,
-            };
-            let group_ctx = apply_lineage_transition(model, &eval_ctx, &rc);
-            let mut stack = row_stack.to_vec();
-            stack.push(rc);
-            let mut ext_vals = Vec::with_capacity(extensions.len());
-            for (_, e) in &extensions {
-                ext_vals.push(evaluate_ast(e, model, &group_ctx, &stack, vars)?);
-            }
-            if ext_vals.iter().any(|v| !v.is_blank()) {
-                let mut full_row = groups.rows[g_idx].clone();
-                full_row.extend(ext_vals);
-                kept_rows.push(full_row);
-            }
-        }
-        columns.extend(extensions.iter().map(|(n, _)| n.clone()));
-        group_types.extend(vec![ColumnType::Decimal; extensions.len()]);
-        groups = DaxTableData { is_calculated: false, 
-            name: "SUMMARIZECOLUMNS".to_string(),
-            col_index: columns
-                .iter()
-                .enumerate()
-                .map(|(i, c)| (c.to_lowercase(), i))
-                .collect(),
-            columns,
-            col_types: group_types,
-            rows: kept_rows,
-            sort_by_columns: HashMap::new(),
-        };
-    }
-
-    let n = groups.rows.len();
-    Ok((TableEval::Owned(groups), (0..n).collect(), eval_ctx))
 }

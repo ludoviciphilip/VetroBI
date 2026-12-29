@@ -51,46 +51,13 @@ use crate::dax::evaluator::{evaluate_ast, RowContext};
 use crate::dax::parser::parse_dax;
 use crate::dax::{DaxModel, DaxValue, FilterContext};
 
-/// Function names reserved by the native engine (`evaluator::eval_call`'s
-/// match arms + `functions::try_eval_scalar_fn`'s table). A UDF whose name
-/// collides (case-insensitively) is rejected at parse time ("colisão com
-/// função nativa recusada", per contract). Kept as an explicit list (not
-/// derived from the match arms themselves) because Rust can't enumerate a
-/// `match`'s string patterns at compile time; this list must be extended
-/// whenever a new native function name is added to `eval_call`.
-const NATIVE_FUNCTION_NAMES: &[&str] = &[
-    "BLANK", "TRUE", "FALSE", "ISBLANK", "NOT", "AND", "OR", "IF", "IF.EAGER", "SWITCH",
-    "DIVIDE", "COALESCE", "IFERROR", "ISERROR", "ABS", "ROUND", "ROUNDUP", "ROUNDDOWN", "TRUNC",
-    "INT", "SQRT", "POWER", "MOD", "EXP", "LN", "LOG", "LOG10", "SIGN",
-    "TOTALYTD", "TOTALMTD", "TOTALQTD",
-    "OPENINGBALANCEMONTH", "CLOSINGBALANCEMONTH", "OPENINGBALANCEQUARTER", "CLOSINGBALANCEQUARTER",
-    "OPENINGBALANCEYEAR", "CLOSINGBALANCEYEAR",
-    "FIRSTDATE", "LASTDATE", "STARTOFMONTH", "ENDOFMONTH", "STARTOFQUARTER", "ENDOFQUARTER",
-    "STARTOFYEAR", "ENDOFYEAR", "DATESYTD", "DATESMTD", "DATESQTD", "SAMEPERIODLASTYEAR",
-    "PARALLELPERIOD", "DATEADD", "DATESBETWEEN", "DATESINPERIOD",
-    "RANKX", "RANK", "ROWNUMBER",
-    "SUM", "SUMX", "AVERAGE", "AVERAGEX", "AVERAGEA", "MIN", "MINX", "MINA", "MAX", "MAXX", "MAXA",
-    "COUNT", "COUNTX", "COUNTA", "COUNTBLANK", "DISTINCTCOUNT", "DISTINCTCOUNTNOBLANK",
-    "MEDIAN", "STDEV.S", "STDEV.P", "VAR.S", "VAR.P", "PRODUCT", "PRODUCTX", "GEOMEAN",
-    "PERCENTILE.INC", "PERCENTILE.EXC", "COUNTROWS", "ISEMPTY",
-    "CALCULATE", "CALCULATETABLE", "FILTER", "ALL", "ALLEXCEPT", "ALLSELECTED", "ALLNOBLANKROW",
-    "VALUES", "DISTINCT", "RELATED", "RELATEDTABLE", "USERELATIONSHIP", "KEEPFILTERS",
-    "REMOVEFILTERS", "CROSSFILTER", "TREATAS", "SUMMARIZE", "SUMMARIZECOLUMNS", "ADDCOLUMNS",
-    "SELECTCOLUMNS", "GENERATE", "GENERATEALL", "UNION", "INTERSECT", "EXCEPT", "TOPN",
-    "CALENDAR", "CALENDARAUTO", "EARLIER", "EARLIEST", "UPPER", "LOWER", "LEN", "CONCATENATE",
-    "CONCATENATEX", "LEFT", "RIGHT", "MID", "TRIM", "SUBSTITUTE", "REPLACE", "FIND", "SEARCH",
-    "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND", "WEEKDAY", "WEEKNUM", "DATE", "DATEVALUE",
-    "TIME", "NOW", "TODAY", "EOMONTH", "EDATE", "DATEDIFF", "YEARFRAC",
-    "HASONEVALUE", "HASONEFILTER", "ISFILTERED", "ISCROSSFILTERED", "ISINSCOPE", "ISATLEVEL",
-    "ISSUBTOTAL", "FIRSTNONBLANK", "LASTNONBLANK", "XNPV", "XIRR", "USERPRINCIPALNAME",
-    "USERNAME", "SELECTEDMEASURE", "SELECTEDMEASUREFORMATSTRING", "ISSELECTEDMEASURE",
-    "SELECTEDVALUE", "NAMEOF", "CONTAINS", "LOOKUPVALUE", "VAR", "RETURN", "EVALUATE", "DEFINE",
-    "MEASURE", "FUNCTION", "ORDER", "BY", "START", "AT",
-];
+/// Reserved words that are not functions.
+const RESERVED_WORDS: &[&str] =
+    &["VAR", "RETURN", "EVALUATE", "DEFINE", "MEASURE", "FUNCTION", "ORDER", "BY", "START", "AT"];
 
 pub fn is_native_function_name(name: &str) -> bool {
     let up = name.trim().to_uppercase();
-    NATIVE_FUNCTION_NAMES.iter().any(|n| *n == up)
+    crate::dax::registry::lookup(&up).is_some() || RESERVED_WORDS.contains(&up.as_str())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

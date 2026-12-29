@@ -103,6 +103,7 @@ fn apply_to_result_appends_series_and_lets_later_calc_reference_earlier_one() {
         category_keys: Vec::new(),
         legend_keys: Vec::new(),
         matrix: None,
+        diagnostic: None,
     };
 
     let calcs = vec![

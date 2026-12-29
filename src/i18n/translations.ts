@@ -14,6 +14,13 @@ export const SUPPORTED_CURRENCIES: CurrencyConfig[] = [
 
 export const translations: Record<SupportedLanguage, Translations> = {
   'pt-BR': {
+    performance: {
+      path: 'Caminho',
+      duckdb: 'DuckDB',
+      fastPath: 'Caminho rápido',
+      daxEngine: 'Motor DAX',
+      partial: 'DuckDB (parcial)',
+    },
     common: {
       save: 'Salvar',
       saving: 'Salvando...',
@@ -339,6 +346,13 @@ export const translations: Record<SupportedLanguage, Translations> = {
     },
   },
   'en-US': {
+    performance: {
+      path: 'Path',
+      duckdb: 'DuckDB',
+      fastPath: 'Fast path',
+      daxEngine: 'DAX engine',
+      partial: 'DuckDB (partial)',
+    },
     common: {
       save: 'Save',
       saving: 'Saving...',
@@ -664,6 +678,13 @@ export const translations: Record<SupportedLanguage, Translations> = {
     },
   },
   'es-ES': {
+    performance: {
+      path: 'Ruta',
+      duckdb: 'DuckDB',
+      fastPath: 'Ruta rápida',
+      daxEngine: 'Motor DAX',
+      partial: 'DuckDB (parcial)',
+    },
     common: {
       save: 'Guardar',
       saving: 'Guardando...',

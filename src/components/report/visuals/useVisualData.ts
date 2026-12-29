@@ -30,6 +30,7 @@ import {
 import { applyVisualSort, buildVisualSortSpec, fieldMatches, sortCategoryLabelsWithKeys, CategorySeriesData } from '../../../lib/visualSort';
 import { sortMenuKind } from '../visualSortOptions';
 import { toNativeFilters } from '../drill/engineQuery';
+import { recordQueryMetric } from './queryMetric';
 
 const nativeQueryCache = new Map<string, NativeVisualQueryResult>();
 
@@ -132,13 +133,7 @@ export function useVisualData(visual: Visual, filters: BiFilter[], opts: UseVisu
         nativeQueryCache.set(nativeCacheKey, res);
         setAsyncNativeResult(res);
         setQueryError(null);
-        useBiStore.getState().recordPerformanceMetric({
-          visualId: visual.id,
-          visualTitle: visual.title,
-          queryTimeMs: res.queryTimeMs,
-          renderTimeMs: 0,
-          rowCount: res.categories.length,
-        });
+        recordQueryMetric(visual, res);
       })
       .catch((err: any) => {
         if (cancelled) return;

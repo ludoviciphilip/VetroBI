@@ -9,14 +9,13 @@ import {
   Download,
   BookOpen,
   Zap,
-  HelpCircle,
   ShieldAlert,
 } from 'lucide-react';
 import {
   DAX_CATALOG_GENERATED,
   DAX_CONFORMANCE_SUMMARY,
   DaxGeneratedItem,
-} from '../../lib/compliance/daxCatalog.generated';
+} from '../../lib/compliance/daxEngineCatalog';
 import { DAX_GUIDE_INDEX_FETCHED_AT } from '../../lib/compliance/daxGuideIndex';
 import { APP_VERSION } from '../../version';
 import { daxValidateNative } from '../../bridge/tauriBridge';
@@ -53,7 +52,6 @@ export const DaxComplianceView: React.FC = () => {
         matchStatus = item.status === 'partial' && item.partialReason === 'support_status';
       else if (selectedStatus === 'partial_tests')
         matchStatus = item.status === 'partial' && item.partialReason === 'low_tests';
-      else if (selectedStatus === 'stub') matchStatus = item.status === 'stub';
       else if (selectedStatus === 'not_supported') matchStatus = item.status === 'not_supported';
       else if (selectedStatus === 'untested') matchStatus = item.testCount === 0;
       else if (selectedStatus === 'outside_index') matchStatus = Boolean(item.isOutsideIndex);
@@ -179,12 +177,12 @@ export const DaxComplianceView: React.FC = () => {
               Conformidade DAX & Matriz dax.guide ({APP_VERSION})
             </h1>
             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-500/40">
-              Motor Rust Nativo: 165+ funções
+              Motor Rust Nativo: {s.implementedCount} funções do dax.guide
             </span>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
             Índice oficial completo coletado em <span className="text-amber-700 dark:text-amber-300 font-mono">{s.indexFetchedAt || DAX_GUIDE_INDEX_FETCHED_AT}</span>. {s.implementedCount} implementadas de {s.totalInDaxGuide} no dax.guide ({s.coveragePercent}% de cobertura global).{' '}
-            {s.testedCount} com testes dedicados. {s.partialCount} parciais ({s.partialByStatusCount || 0} por escopo, {s.partialByTestsCount || 0} sem testes). {s.stubCount} stubs. {s.notSupportedCount} não suportadas.{s.outsideIndexCount ? ` + ${s.outsideIndexCount} fora do índice.` : ''}
+            {s.testedCount} com testes dedicados. {s.partialCount} parciais ({s.partialByStatusCount || 0} por escopo, {s.partialByTestsCount || 0} sem testes). {s.notSupportedCount} não suportadas.{s.outsideIndexCount ? ` + ${s.outsideIndexCount} fora do índice.` : ''}
           </p>
         </div>
 
@@ -213,7 +211,7 @@ export const DaxComplianceView: React.FC = () => {
       </div>
 
       {/* KPI Cards Strip */}
-      <div className="px-6 py-3 bg-slate-100/70 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-6 gap-3">
+      <div className="px-6 py-3 bg-slate-100/70 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-5 gap-3">
         <div className="p-3 rounded-lg bg-white dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 shadow-2xs">
           <div className="text-xs text-slate-500 dark:text-slate-400">Total dax.guide</div>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{s.totalInDaxGuide}</div>
@@ -240,14 +238,6 @@ export const DaxComplianceView: React.FC = () => {
           </div>
         </div>
 
-        <div className="p-3 rounded-lg bg-white dark:bg-slate-950/70 border border-purple-200 dark:border-purple-900/40 shadow-2xs">
-          <div className="text-xs text-purple-700 dark:text-purple-400 flex items-center justify-between">
-            <span>Stubs</span>
-            <HelpCircle className="w-3.5 h-3.5" />
-          </div>
-          <div className="text-2xl font-bold text-purple-700 dark:text-purple-300 mt-1">{s.stubCount}</div>
-          <div className="text-[10px] text-purple-600 dark:text-purple-500 mt-0.5">Placeholders de sintaxe</div>
-        </div>
 
         <div className="p-3 rounded-lg bg-white dark:bg-slate-950/70 border border-rose-200 dark:border-rose-900/40 shadow-2xs">
           <div className="text-xs text-rose-700 dark:text-rose-400 flex items-center justify-between">
@@ -285,10 +275,6 @@ export const DaxComplianceView: React.FC = () => {
         <span className="inline-flex items-center gap-1">
           <span className="w-2 h-2 rounded-full bg-amber-500 dark:bg-amber-400 inline-block" />
           <strong className="text-amber-700 dark:text-amber-300">Parcial (partial):</strong> Por escopo funcional limitado OU por falta de testes dedicados no suite (0 testes).
-        </span>
-        <span className="inline-flex items-center gap-1">
-          <span className="w-2 h-2 rounded-full bg-purple-500 dark:bg-purple-400 inline-block" />
-          <strong className="text-purple-700 dark:text-purple-300">Stub (stub):</strong> Assinatura parseada sem erro, execução simplificada.
         </span>
         <span className="inline-flex items-center gap-1">
           <span className="w-2 h-2 rounded-full bg-rose-500 dark:bg-rose-400 inline-block" />
@@ -332,7 +318,6 @@ export const DaxComplianceView: React.FC = () => {
             { id: 'full', label: 'Suporte Total' },
             { id: 'partial_status', label: 'Parcial (Escopo)' },
             { id: 'partial_tests', label: 'Parcial (Sem Testes)' },
-            { id: 'stub', label: 'Stubs' },
             { id: 'not_supported', label: 'Não Suportadas' },
             { id: 'outside_index', label: 'Fora do Índice' },
           ].map(btn => (
@@ -394,12 +379,6 @@ export const DaxComplianceView: React.FC = () => {
                       <span className="text-[10px] px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700/50 flex items-center gap-1 font-medium">
                         <Clock className="w-2.5 h-2.5" />
                         Parcial
-                      </span>
-                    )}
-                    {item.status === 'stub' && (
-                      <span className="text-[10px] px-2 py-0.5 rounded bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 border border-purple-300 dark:border-purple-700/50 flex items-center gap-1 font-medium">
-                        <HelpCircle className="w-2.5 h-2.5" />
-                        Stub
                       </span>
                     )}
                     {item.status === 'not_supported' && (
@@ -492,8 +471,6 @@ export const DaxComplianceView: React.FC = () => {
                         ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
                         : selectedItem.status === 'partial'
                         ? 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700'
-                        : selectedItem.status === 'stub'
-                        ? 'bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 border border-purple-300 dark:border-purple-700'
                         : 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-800'
                     }`}
                   >
@@ -503,8 +480,6 @@ export const DaxComplianceView: React.FC = () => {
                       ? selectedItem.partialReason === 'support_status'
                         ? 'Parcial (Escopo)'
                         : 'Parcial (Sem Testes)'
-                      : selectedItem.status === 'stub'
-                      ? 'Stub'
                       : 'Não Suportada'}
                   </span>
                   <span className="text-slate-500 dark:text-slate-400 font-mono">

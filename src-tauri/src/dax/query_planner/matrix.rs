@@ -202,6 +202,7 @@ pub(crate) fn execute_levels_query(
         category_keys,
         legend_keys: Vec::new(),
         matrix: None,
+        diagnostic: None,
     }
 }
 
@@ -302,6 +303,7 @@ pub(crate) fn execute_matrix_query(
             grand_total,
             column_header: None,
         }),
+        diagnostic: None,
     }
 }
 

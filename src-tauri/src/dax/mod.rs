@@ -12,6 +12,10 @@ pub mod query_planner;
 /// interseção linha×coluna — mora aqui).
 pub mod matrix_columns;
 pub mod query_view;
+pub mod registry;
+mod scalar_ext;
+#[cfg(test)]
+mod tests_compat;
 pub mod uniqueness;
 pub mod udf;
 pub mod visual_calcs;

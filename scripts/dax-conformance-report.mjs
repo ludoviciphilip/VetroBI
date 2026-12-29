@@ -64,9 +64,23 @@ lines.push('');
 const out = path.join(root, 'docs/DAX_CONFORMANCE.md');
 fs.writeFileSync(out, lines.join('\n'));
 
+// Casos aprovados que usam cada função (mostrado na tela de conformidade).
+const functions = {};
+for (const file of fs.readdirSync(path.join(corpus, 'cases')).filter(f => f.endsWith('.json')).sort()) {
+  for (const c of JSON.parse(fs.readFileSync(path.join(corpus, 'cases', file), 'utf8')).cases) {
+    if (!rustMap.get(c.id)?.pass) continue;
+    const names = [...c.expr.replace(/"[^"]*"/g, '""').matchAll(/([A-Za-z][A-Za-z0-9_.]*)\s*\(/g)];
+    for (const name of new Set(names.map(m => m[1].toUpperCase()))) functions[name] = (functions[name] ?? 0) + 1;
+  }
+}
+
 // Número exibido no app (tela inicial). Um teste garante que acompanha a baseline.
 fs.writeFileSync(
   path.join(root, 'src/data/daxConformance.json'),
-  JSON.stringify({ engine: 'rust', passing: rust.passing, total: rust.total }, null, 2) + '\n'
+  JSON.stringify(
+    { engine: 'rust', passing: rust.passing, total: rust.total, functions: Object.fromEntries(Object.entries(functions).sort()) },
+    null,
+    2
+  ) + '\n'
 );
 console.log(`Escrito ${path.relative(root, out)} — Rust ${rust.passing}/${rust.total}`);

@@ -15,6 +15,13 @@ export interface LanguageConfig {
 }
 
 export interface Translations {
+  performance: {
+    path: string;
+    duckdb: string;
+    fastPath: string;
+    daxEngine: string;
+    partial: string;
+  };
   common: {
     save: string;
     saving: string;

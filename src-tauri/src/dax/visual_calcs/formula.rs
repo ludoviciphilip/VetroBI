@@ -220,6 +220,8 @@ fn eval_call(name: &str, args: &[Expr], grid: &Grid, idx: usize, len: usize) -> 
             let b = args.get(1).map(|e| eval_expr(e, grid, idx, len)).transpose()?.flatten();
             let alt = args.get(2).map(|e| eval_expr(e, grid, idx, len)).transpose()?.flatten();
             match (a, b) {
+                // dax.guide/divide: numerador BLANK é sempre BLANK.
+                (None, _) => Ok(None),
                 (Some(x), Some(y)) if y != 0.0 => Ok(Some(x / y)),
                 _ => Ok(alt),
             }

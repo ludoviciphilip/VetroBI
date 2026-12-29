@@ -36,9 +36,9 @@ pub(super) fn eval_total_to_date(
         (12, 31)
     };
     apply_period_to_date(model, ctx, &mut next_ctx, table, column, mode, year_end);
-    for filter_expr in &args[2..] {
-        apply_calculate_modifier(filter_expr, model, ctx, &mut next_ctx, row_stack, vars)?;
-    }
+    // A text literal is the fiscal year end date, not a filter.
+    let filters: Vec<Expr> = args[2..].iter().filter(|a| !matches!(a, Expr::Text(_))).cloned().collect();
+    apply_calculate_filters(&filters, model, ctx, &mut next_ctx, row_stack, vars)?;
     evaluate_ast(&args[0], model, &next_ctx, &[], vars)
 }
 
@@ -68,9 +68,9 @@ pub(super) fn eval_opening_closing_balance(
         "YEAR"
     };
     apply_period_boundary(model, ctx, &mut next_ctx, table, column, is_opening, scope);
-    for filter_expr in &args[2..] {
-        apply_calculate_modifier(filter_expr, model, ctx, &mut next_ctx, row_stack, vars)?;
-    }
+    // A text literal is the fiscal year end date, not a filter.
+    let filters: Vec<Expr> = args[2..].iter().filter(|a| !matches!(a, Expr::Text(_))).cloned().collect();
+    apply_calculate_filters(&filters, model, ctx, &mut next_ctx, row_stack, vars)?;
     evaluate_ast(&args[0], model, &next_ctx, &[], vars)
 }
 

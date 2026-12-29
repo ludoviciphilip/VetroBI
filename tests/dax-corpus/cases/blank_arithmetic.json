@@ -1,0 +1,234 @@
+{
+  "model": "vendas",
+  "category": "blank",
+  "cases": [
+    {
+      "id": "blank.mul.blank_blank",
+      "expr": "BLANK() * BLANK()",
+      "expected": null,
+      "source": "https://www.sqlbi.com/articles/blank-handling-in-dax/",
+      "notes": "BLANK propaga na multiplicação"
+    },
+    {
+      "id": "blank.mul.blank_zero",
+      "expr": "BLANK() * 0",
+      "expected": null,
+      "source": "https://www.sqlbi.com/articles/blank-handling-in-dax/",
+      "notes": "BLANK propaga na multiplicação"
+    },
+    {
+      "id": "blank.mul.blank_val",
+      "expr": "BLANK() * 5",
+      "expected": null,
+      "source": "https://www.sqlbi.com/articles/blank-handling-in-dax/",
+      "notes": "BLANK propaga na multiplicação"
+    },
+    {
+      "id": "blank.mul.zero_blank",
+      "expr": "0 * BLANK()",
+      "expected": null,
+      "source": "https://www.sqlbi.com/articles/blank-handling-in-dax/",
+      "notes": "BLANK propaga na multiplicação"
+    },
+    {
+      "id": "blank.mul.val_blank",
+      "expr": "5 * BLANK()",
+      "expected": null,
+      "source": "https://www.sqlbi.com/articles/blank-handling-in-dax/",
+      "notes": "BLANK propaga na multiplicação"
+    },
+    {
+      "id": "blank.mul.zero_zero",
+      "expr": "0 * 0",
+      "expected": 0,
+      "source": "https://www.sqlbi.com/articles/blank-handling-in-dax/",
+      "notes": "BLANK propaga na multiplicação"
+    },
+    {
+      "id": "blank.mul.zero_val",
+      "expr": "0 * 5",
+      "expected": 0,
+      "source": "https://www.sqlbi.com/articles/blank-handling-in-dax/",
+      "notes": "BLANK propaga na multiplicação"
+    },
+    {
+      "id": "blank.mul.val_zero",
+      "expr": "5 * 0",
+      "expected": 0,
+      "source": "https://www.sqlbi.com/articles/blank-handling-in-dax/",
+      "notes": "BLANK propaga na multiplicação"
+    },
+    {
+      "id": "blank.mul.val_val",
+      "expr": "5 * 5",
+      "expected": 25,
+      "source": "https://www.sqlbi.com/articles/blank-handling-in-dax/",
+      "notes": "BLANK propaga na multiplicação"
+    },
+    {
+      "id": "blank.div_op.blank_blank",
+      "expr": "BLANK() / BLANK()",
+      "expected": null,
+      "source": "https://www.sqlbi.com/articles/blank-handling-in-dax/"
+    },
+    {
+      "id": "blank.div_op.blank_val",
+      "expr": "BLANK() / 5",
+      "expected": null,
+      "source": "https://www.sqlbi.com/articles/blank-handling-in-dax/"
+    },
+    {
+      "id": "blank.div_op.blank_zero",
+      "expr": "BLANK() / 0",
+      "expected": null,
+      "source": "https://www.sqlbi.com/articles/blank-handling-in-dax/",
+      "notes": "numerador BLANK: BLANK propaga como em BLANK()/4"
+    },
+    {
+      "id": "blank.div_op.val_blank_infinity",
+      "expr": "IF(5 / BLANK() > 1000000, 1, 0)",
+      "expected": 1,
+      "source": "https://www.sqlbi.com/articles/blank-handling-in-dax/",
+      "notes": "4/BLANK() = Infinito"
+    },
+    {
+      "id": "blank.div_op.val_zero_infinity",
+      "expr": "IF(5 / 0 > 1000000, 1, 0)",
+      "expected": 1,
+      "source": "https://dax.guide/op/division/"
+    },
+    {
+      "id": "blank.div_op.zero_blank_nan",
+      "expr": "ISERROR(0 / BLANK())",
+      "expected": true,
+      "source": "https://dax.guide/op/division/",
+      "notes": "0/0 = NaN"
+    },
+    {
+      "id": "blank.div_op.zero_zero_nan",
+      "expr": "ISERROR(0 / 0)",
+      "expected": true,
+      "source": "https://dax.guide/op/division/"
+    },
+    {
+      "id": "blank.div_op.zero_val",
+      "expr": "0 / 5",
+      "expected": 0,
+      "source": "https://dax.guide/op/division/"
+    },
+    {
+      "id": "blank.div_op.val_val",
+      "expr": "5 / 5",
+      "expected": 1,
+      "source": "https://dax.guide/op/division/"
+    },
+    {
+      "id": "blank.divide.blank_blank",
+      "expr": "DIVIDE(BLANK(), BLANK())",
+      "expected": null,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.blank_blank_alt",
+      "expr": "DIVIDE(BLANK(), BLANK(), 99)",
+      "expected": null,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.blank_zero",
+      "expr": "DIVIDE(BLANK(), 0)",
+      "expected": null,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.blank_zero_alt",
+      "expr": "DIVIDE(BLANK(), 0, 99)",
+      "expected": null,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.blank_val",
+      "expr": "DIVIDE(BLANK(), 5)",
+      "expected": null,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.blank_val_alt",
+      "expr": "DIVIDE(BLANK(), 5, 99)",
+      "expected": null,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.zero_blank",
+      "expr": "DIVIDE(0, BLANK())",
+      "expected": null,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.zero_blank_alt",
+      "expr": "DIVIDE(0, BLANK(), 99)",
+      "expected": 99,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.zero_zero",
+      "expr": "DIVIDE(0, 0)",
+      "expected": null,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.zero_zero_alt",
+      "expr": "DIVIDE(0, 0, 99)",
+      "expected": 99,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.zero_val",
+      "expr": "DIVIDE(0, 5)",
+      "expected": 0,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.zero_val_alt",
+      "expr": "DIVIDE(0, 5, 99)",
+      "expected": 0,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.val_blank",
+      "expr": "DIVIDE(5, BLANK())",
+      "expected": null,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.val_blank_alt",
+      "expr": "DIVIDE(5, BLANK(), 99)",
+      "expected": 99,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.val_zero",
+      "expr": "DIVIDE(5, 0)",
+      "expected": null,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.val_zero_alt",
+      "expr": "DIVIDE(5, 0, 99)",
+      "expected": 99,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.val_val",
+      "expr": "DIVIDE(5, 5)",
+      "expected": 1,
+      "source": "https://dax.guide/divide/"
+    },
+    {
+      "id": "blank.divide.val_val_alt",
+      "expr": "DIVIDE(5, 5, 99)",
+      "expected": 1,
+      "source": "https://dax.guide/divide/"
+    }
+  ]
+}
