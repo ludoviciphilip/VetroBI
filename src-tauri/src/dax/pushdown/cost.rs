@@ -1,26 +1,44 @@
 // SPDX-License-Identifier: 0BSD
-//! Which path answers a visual, decided before any aggregation runs.
+//! Which path answers a visual, decided before anything is compiled.
 //!
-//! Compiling a measure and reading it back costs DuckDB a few to tens of
-//! milliseconds whatever the size of the data; the engine's cost grows with
-//! the rows. So a small model is answered by the engine, except for the plain
-//! aggregations pushdown has always taken and for grouped charts with enough
-//! categories to make the engine rescan the fact many times. When in doubt
-//! the engine answers: both return the same values.
+//! Both paths return the same values, so this only predicts time. The engine
+//! re-evaluates the measure for every category: its cost follows the number
+//! of evaluations and the rows each one scans. DuckDB scans the fact once
+//! whatever the number of categories, but pays a fixed cost to compile the
+//! measure and more per row (keys are normalised in SQL). So cards and light
+//! charts stay on the engine, while heavy measures over several categories go
+//! to DuckDB even on a small model.
 //!
-//! The limits are conservative and **still to be calibrated** by release
-//! benches at 1.7k, 20k, 100k and 1M rows (see `docs/PUSHDOWN.md`).
+//! The constants come from `calibrate_paths` (synthetic, 1.7k to 100k rows),
+//! `bench_finance` (1M rows) and a real 40-measure report; see
+//! `docs/PUSHDOWN.md`.
 
 use super::super::ast::Expr;
 use super::super::query_planner::NativeVisualQueryRequest;
 use super::super::{parser, DaxModel};
+use super::AxisSpec;
+use std::collections::{HashMap, HashSet};
 
-/// Rows from which DuckDB is used for any shape. To be calibrated.
-pub(super) const MIN_ROWS: usize = 50_000;
-/// Rows x categories from which one `GROUP BY` beats the engine even on a
-/// small table. To be calibrated.
-pub(super) const MIN_GROUPED_ROW_CELLS: usize = 1_000_000;
-pub(super) const SMALL_MODEL: &str = "modelo pequeno: o motor é mais rápido";
+pub(super) const ENGINE_FASTER: &str = "o motor é mais rápido neste visual";
+
+/// Engine, microseconds: per evaluation, per evaluation and fact row (finding
+/// the visible rows), and per aggregation and fact row (adding them up).
+const ENGINE_EVAL: f64 = 40.0;
+const ENGINE_SCAN: f64 = 0.02;
+const ENGINE_ROW: f64 = 0.28;
+/// DuckDB, microseconds: per query, per category, per evaluation and per fact
+/// row (halved once the table is large enough to be scanned in parallel).
+const DUCK_QUERY: f64 = 12_000.0;
+const DUCK_CELL: f64 = 70.0;
+const DUCK_EVAL: f64 = 8.0;
+const DUCK_ROW: f64 = 3.0;
+const PARALLEL_ROWS: f64 = 250_000.0;
+/// DuckDB must win by this much: an estimate this close is a tie.
+const MARGIN: f64 = 1.15;
+
+/// Rows read to estimate how many distinct values a column has.
+const SAMPLE: usize = 10_000;
+const MAX_DEPTH: usize = 64;
 
 fn simple_predicate(e: &Expr) -> bool {
     let literal = |e: &Expr| matches!(e, Expr::Blank | Expr::Number(_) | Expr::Text(_) | Expr::Boolean(_));
@@ -64,35 +82,155 @@ fn simple_field(model: &DaxModel, field: &str) -> bool {
     parser::parse_dax(&measure.formula).is_ok_and(|ast| simple_expr(&ast))
 }
 
-pub(super) fn simple(model: &DaxModel, req: &NativeVisualQueryRequest) -> bool {
-    req.y_axis_fields.iter().all(|f| simple_field(model, f))
+/// Estimated number of distinct values of a column.
+fn distinct(model: &DaxModel, table: &str, column: &str) -> f64 {
+    let Some(tbl) = model.get_table(table) else { return 1.0 };
+    let Some(c) = tbl.get_col_idx(column) else { return 1.0 };
+    let sample = tbl.rows.len().min(SAMPLE);
+    let found = tbl.rows[..sample].iter().map(|r| r[c].value_key()).collect::<HashSet<_>>().len();
+    // Still finding new values at the end of the sample: assume it goes on.
+    let n = if found * 10 >= sample * 9 { tbl.rows.len() } else { found };
+    n.max(1) as f64
 }
 
-/// Cheap refusal before compiling anything. `axis_rows` bounds the number of
-/// categories (`None` for single-value visuals).
-pub(super) fn worth_compiling(
-    model: &DaxModel,
-    req: &NativeVisualQueryRequest,
-    axis_rows: Option<usize>,
-) -> Result<(), String> {
-    let rows = model.tables.values().map(|t| t.rows.len()).max().unwrap_or(0);
-    let grouped = axis_rows.is_some_and(|cells| rows.saturating_mul(cells) >= MIN_GROUPED_ROW_CELLS);
-    if rows >= MIN_ROWS || grouped || simple(model, req) {
+/// What evaluating an expression once costs the engine.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Work {
+    /// Aggregations evaluated.
+    evals: f64,
+    /// Same, but an iterator over the values of a column splits the rows
+    /// among its members instead of reading them all again each time.
+    scans: f64,
+}
+
+struct Weigher<'a> {
+    model: &'a DaxModel,
+    axes: &'a [AxisSpec],
+    measures: HashMap<String, Work>,
+    stack: Vec<String>,
+    /// Rows of the largest table aggregated.
+    rows: usize,
+}
+
+impl Weigher<'_> {
+    fn aggregation(&mut self, table: &str) -> Work {
+        self.rows = self.rows.max(self.model.get_table(table).map_or(0, |t| t.rows.len()));
+        Work { evals: 1.0, scans: 1.0 }
+    }
+
+    fn measure(&mut self, name: &str) -> Work {
+        let Some(m) = self.model.get_measure(name) else { return Work::default() };
+        let key = m.name.to_lowercase();
+        if let Some(w) = self.measures.get(&key) {
+            return *w;
+        }
+        if self.stack.contains(&key) || self.stack.len() >= MAX_DEPTH {
+            return Work::default();
+        }
+        let Ok(ast) = parser::parse_dax(&m.formula) else { return Work::default() };
+        self.stack.push(key.clone());
+        let w = self.expr(&ast);
+        self.stack.pop();
+        self.measures.insert(key, w);
+        w
+    }
+
+    fn all<'e>(&mut self, list: impl IntoIterator<Item = &'e Expr>) -> Work {
+        list.into_iter().fold(Work::default(), |sum, e| {
+            let w = self.expr(e);
+            Work { evals: sum.evals + w.evals, scans: sum.scans + w.scans }
+        })
+    }
+
+    fn expr(&mut self, e: &Expr) -> Work {
+        match e {
+            Expr::BracketRef(name) => self.measure(name),
+            Expr::Unary { expr, .. } => self.expr(expr),
+            Expr::Binary { left, right, .. } => self.all([&**left, &**right]),
+            Expr::InList { expr, list } => self.all(std::iter::once(&**expr).chain(list)),
+            Expr::VarBlock { bindings, body } => {
+                self.all(bindings.iter().map(|(_, e)| e).chain(std::iter::once(&**body)))
+            }
+            Expr::Call { name, args } => self.call(&name.to_uppercase(), args),
+            _ => Work::default(),
+        }
+    }
+
+    fn call(&mut self, name: &str, args: &[Expr]) -> Work {
+        match (name, args) {
+            ("SUM" | "AVERAGE" | "AVG" | "MIN" | "MAX" | "COUNT" | "COUNTA" | "DISTINCTCOUNT",
+             [Expr::TableColRef { table, .. }]) => self.aggregation(table),
+            ("COUNTROWS", [Expr::Ident(table)]) => self.aggregation(table),
+            ("SUMX" | "AVERAGEX" | "MINX" | "MAXX" | "COUNTX", [Expr::Ident(table), _]) => self.aggregation(table),
+            ("SUMX" | "AVERAGEX" | "MINX" | "MAXX" | "COUNTX", [Expr::Call { args: over, .. }, body]) => {
+                let w = self.expr(body);
+                let members = match over.as_slice() {
+                    // An axis on the same table leaves few members per category.
+                    [Expr::TableColRef { table, column }]
+                        if !self.axes.iter().any(|a| a.table.eq_ignore_ascii_case(table)) =>
+                    {
+                        distinct(self.model, table, column)
+                    }
+                    _ => 1.0,
+                };
+                Work { evals: w.evals * members, scans: w.scans }
+            }
+            _ => self.all(args),
+        }
+    }
+}
+
+/// Members the engine evaluates the measures for, along one axis.
+fn members(model: &DaxModel, axis: &AxisSpec) -> f64 {
+    let n = distinct(model, &axis.table, &axis.column);
+    match axis.part.as_deref() {
+        Some("year") => (n / 365.0).ceil(),
+        Some("quarter") => n.min(4.0),
+        Some("month") => n.min(12.0),
+        Some("day") => n.min(31.0),
+        _ => n,
+    }
+}
+
+/// Estimated microseconds on (the engine, DuckDB).
+fn estimate(model: &DaxModel, req: &NativeVisualQueryRequest, axes: &[AxisSpec]) -> (f64, f64) {
+    let mut w = Weigher { model, axes, measures: HashMap::new(), stack: Vec::new(), rows: 0 };
+    let mut once = Work::default();
+    for f in &req.y_axis_fields {
+        let work = w.measure(f.trim().trim_start_matches('Σ').trim());
+        once.evals += work.evals;
+        once.scans += work.scans;
+    }
+    let rows = w.rows as f64;
+    let cells: f64 = axes.iter().map(|a| members(model, a)).product();
+    // Categories of a disconnected table don't split the fact rows.
+    let repeats: f64 = axes
+        .iter()
+        .filter(|a| {
+            let is = |t: &str| t.eq_ignore_ascii_case(&a.table);
+            !model.relationships.iter().any(|r| r.is_active && (is(&r.from_table) || is(&r.to_table)))
+        })
+        .map(|a| members(model, a))
+        .product();
+    let evals = once.evals * cells;
+    let engine = evals * (ENGINE_EVAL + ENGINE_SCAN * rows) + once.scans * repeats * rows * ENGINE_ROW;
+    let threads = if rows >= PARALLEL_ROWS { 2.0 } else { 1.0 };
+    let duck = DUCK_QUERY + cells * DUCK_CELL + evals * DUCK_EVAL + rows * DUCK_ROW / threads;
+    (engine, duck)
+}
+
+/// Refuses a visual the engine is expected to answer sooner. Plain
+/// aggregations always take DuckDB, as in v0.14: no text normalisation per
+/// row, so their cost is nothing like the one estimated here.
+pub(super) fn choose(model: &DaxModel, req: &NativeVisualQueryRequest, axes: &[AxisSpec]) -> Result<(), String> {
+    if req.y_axis_fields.iter().all(|f| simple_field(model, f)) {
         return Ok(());
     }
-    Err(SMALL_MODEL.to_string())
-}
-
-/// The decision once the plan is known. `rows` is the largest fact table the
-/// plan reads; `per_context` compiles every category on its own, whose cost
-/// only pays off with many rows.
-pub(super) fn choose(rows: usize, cells: usize, per_context: bool, simple: bool) -> Result<(), String> {
-    let wins = rows >= MIN_ROWS
-        || (!per_context && (simple || rows.saturating_mul(cells) >= MIN_GROUPED_ROW_CELLS));
-    if wins {
+    let (engine, duck) = estimate(model, req, axes);
+    if engine > duck * MARGIN {
         Ok(())
     } else {
-        Err(SMALL_MODEL.to_string())
+        Err(ENGINE_FASTER.to_string())
     }
 }
 
@@ -109,5 +247,29 @@ mod tests {
         assert!(!simple("SUMX(f, f[a] * f[b])"));
         assert!(!simple("CALCULATE([Outra], d[c] = \"a\")"));
         assert!(!simple("[Outra] + 1"));
+    }
+
+    #[test]
+    fn work_counts_every_aggregation_a_measure_expands_to() {
+        let conn = duckdb::Connection::open_in_memory().expect("duckdb");
+        let model = super::super::bench_rhino::model(&conn, 1_000);
+        let weigh = |name: &str, axes: &[AxisSpec]| {
+            let mut w = Weigher { model: &model, axes, measures: HashMap::new(), stack: Vec::new(), rows: 0 };
+            let work = w.measure(name);
+            (work, w.rows)
+        };
+        // Resultado - Comissao - Imposto.
+        assert_eq!(weigh("Margem", &[]), (Work { evals: 3.0, scans: 3.0 }, 1_000));
+        // (Faturamento + Margem) for each of the 24 months.
+        assert_eq!(weigh("Gestao", &[]).0, Work { evals: 96.0, scans: 4.0 });
+        // On a calendar axis each category iterates its own month.
+        let month = AxisSpec {
+            table: "dcalendario".into(),
+            column: "MesAno".into(),
+            ct: crate::dax::ColumnType::Text,
+            part: None,
+            field: "dCalendario.MesAno".into(),
+        };
+        assert_eq!(weigh("Gestao", &[month]).0, Work { evals: 4.0, scans: 4.0 });
     }
 }

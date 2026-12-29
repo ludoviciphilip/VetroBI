@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: 0BSD
 //! The path choice, both ways, and parity of the shared `GROUP BY`.
 
-use super::cost::SMALL_MODEL;
+use super::cost::ENGINE_FASTER;
 use crate::dax::query_planner::{
     execute_visual_query, execute_visual_query_forced, execute_visual_query_with_conn, NativeVisualQueryRequest,
 };
@@ -99,22 +99,26 @@ fn grouping_by_the_filtered_key_matches_the_engine() {
 }
 
 #[test]
-fn small_model_leaves_complex_measures_to_the_engine() {
-    for req in [
-        request("card", None, "Resultado"),
-        request("column", Some("dEstrutura.Linha"), "DRE"),
-        request("column", Some("dCalendario.MesAno"), "Margem"),
+fn light_visuals_stay_on_the_engine() {
+    for (rows, req) in [
+        (2_000, request("card", None, "Resultado")),
+        (2_000, request("card", None, "DRE")),
+        (2_000, request("column", Some("dCalendario.MesAno"), "Margem")),
+        // One pass over the rows is cheaper in the engine at any size.
+        (60_000, request("card", None, "Resultado")),
     ] {
-        let (engine, why) = chosen(2_000, &req);
+        let (engine, why) = chosen(rows, &req);
         assert_eq!(engine, "rust-native", "{:?}", req.y_axis_fields);
-        assert!(why.unwrap_or_default().contains(SMALL_MODEL));
+        assert!(why.unwrap_or_default().contains(ENGINE_FASTER));
     }
 }
 
 #[test]
-fn large_fact_sends_complex_measures_to_duckdb() {
-    let (engine, why) = chosen(60_000, &request("card", None, "Resultado"));
-    assert_eq!(engine, "duckdb", "{why:?}");
+fn heavy_measure_over_a_few_categories_goes_to_duckdb() {
+    for rows in [2_000, 60_000] {
+        let (engine, why) = chosen(rows, &request("column", Some("dEstrutura.Linha"), "DRE"));
+        assert_eq!(engine, "duckdb", "{rows}: {why:?}");
+    }
 }
 
 #[test]
@@ -126,7 +130,7 @@ fn small_model_keeps_plain_aggregations_on_duckdb() {
 }
 
 #[test]
-fn many_categories_send_a_small_model_to_duckdb() {
+fn many_categories_go_to_duckdb() {
     let (engine, why) = chosen(2_000, &request("column", Some("dCalendario.Data"), "Margem"));
     assert_eq!(engine, "duckdb", "{why:?}");
 }

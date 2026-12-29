@@ -28,22 +28,24 @@ Performance Analyzer) e o motor responde. `VETROBI_PUSHDOWN=0` desliga.
 
 ## Escolha do caminho (`cost.rs`)
 
-Compilar e ler de volta custa de alguns a dezenas de milissegundos em
-qualquer tamanho; o custo do motor cresce com as linhas. A decisão é tomada
-antes de qualquer agregação, só com contagens de linhas, número de categorias e
-o formato da consulta. Motivo da recusa: `modelo pequeno: o motor é mais rápido`.
+Os dois caminhos dão os mesmos valores; a escolha só prevê o tempo, e acontece
+**antes** de compilar qualquer coisa. O que decide não é o número de linhas, é
+quantas vezes o motor teria de reavaliar a medida:
 
-| Caso | Vai para o DuckDB quando |
-|---|---|
-| Coluna simples, ou medida feita de agregações (com `CALCULATE` de filtros literais, aritmética e `DIVIDE`): o que a v0.14 já mandava, sem contexto por célula | sempre |
-| Gráfico agrupado em um só `GROUP BY` | linhas ≥ 50.000 **ou** linhas × categorias ≥ 1.000.000 |
-| Contexto por célula, ou card/KPI de medida composta | linhas ≥ 50.000 |
+- **motor** ≈ avaliações × (40 µs + 0,02 µs × linhas) + agregações × linhas ×
+  0,28 µs, com avaliações = categorias × agregações que a medida expande
+  (iterar `VALUES(coluna)` multiplica pelos valores da coluna);
+- **DuckDB** ≈ 12 ms + 70 µs × categorias + 8 µs × avaliações + 3 µs × linhas
+  (metade a partir de 250 mil linhas, quando a leitura é paralela).
 
-Há também uma recusa barata antes de compilar (maior tabela < 50.000 linhas,
-forma não simples e categorias insuficientes).
+O DuckDB só é usado quando vence por 15%. Motivo da recusa: `o motor é mais
+rápido neste visual`. Na prática, cartões e medidas leves ficam no motor, e
+medidas pesadas sobre várias categorias vão para o DuckDB mesmo num modelo
+pequeno. Colunas simples e medidas feitas só de agregações continuam sempre no
+DuckDB, como na v0.14.
 
-**Os dois limites são conservadores e ainda não foram calibrados**
-(`MIN_ROWS` e `MIN_GROUPED_ROW_CELLS`). Na dúvida, motor.
+É uma estimativa e pode errar por alguns milissegundos: no projeto real, 11 de
+640 casos ficaram mais lentos que o motor, no pior deles por 33 ms.
 
 ### Limites por visual
 
@@ -62,35 +64,40 @@ compilador não conhece.
 
 ## Números medidos
 
-Release, modelo no formato de um relatório financeiro (`bench_rhino.rs`),
-1.672 linhas, 2 CPUs, máquina carregada, uma execução por caso:
+Release, 3 CPUs. **1 milhão de linhas** (`bench_finance`, uma execução):
 
-| Visual | Uma coluna SQL por agregação | Um `GROUP BY` | Motor |
+@@BENCH@@
+
+Calibração (`calibrate_paths`, mediana de 5), motor / DuckDB em ms:
+
+| Visual | 1.672 linhas | 20 mil | 100 mil |
 |---|---|---|---|
-| card DRE | 282 ms | 35 ms | 12 ms |
-| Gestão por categoria | 1.242 ms | 70 ms | 64 ms |
-| DRE por mês | 455 ms | 46 ms | 41 ms |
-| Resultado por data (730) | 15 ms | 20 ms | 58 ms |
-| Margem por data (730) | 20 ms | 21 ms | 206 ms |
+| card Resultado | 0,5 / 12 | 5 / 41 | 27 / 176 |
+| card DRE | 10 / 27 | 65 / 93 | 396 / 444 |
+| 4 medidas por mês | 14 / 18 | 90 / 77 | 489 / 323 |
+| DRE por linha | 100 / 47 | 734 / 112 | 2.981 / 407 |
+| Margem por data (730) | 158 / 21 | 1.011 / 66 | 4.731 / 248 |
 
-Projeto real (1.672 linhas, 40 medidas), release, com o SQL antigo e sem a
-escolha: DuckDB mais lento que o motor em 103 de 111 casos (20,0 s contra
-1,4 s). Com a escolha, as medidas compostas desse tamanho ficam no motor.
-
-Ainda **não** há números de 1M linhas nem de memória para o desenho atual.
-
-## Pendente (benches em release)
+Projeto real (1.672 linhas, 40 medidas, 8 eixos, com e sem filtro de ano, 640
+casos, mediana de 3): **zero diferenças** nos modos forçado e automático. Soma
+do motor 27,4 s, com a escolha 22,9 s; só os gráficos por data, 8,9 s → 5,6 s.
 
 ```sh
-# tempos no projeto real (falha se o automático perder para o motor)
 VETROBI_RHINO_COPY=<copia.pbip> cargo test --release --lib rhino_real_pushdown -- --ignored --nocapture
-# 1M linhas, um caso por processo (n = 1 a 5), com pico de RSS
-VETROBI_BENCH_CASE=<n> cargo test --release --lib bench_finance -- --ignored --nocapture
+VETROBI_BENCH_CASE=<1 a 5> cargo test --release --lib bench_finance -- --ignored --nocapture
+cargo test --release --lib calibrate_paths -- --ignored --nocapture
 ```
 
-`bench_rhino.rs` só usa APIs que existem em `origin/v0.15-dev`: copie o arquivo
-para lá (trocando `model(&conn, ROWS)` se preciso) para medir o "antes". Para
-calibrar em 1,7 mil, 20 mil e 100 mil linhas, mude a constante `ROWS`.
+`VETROBI_PUSHDOWN=0` mede o motor no `bench_finance`.
+
+## Pendente
+
+- O custo por linha no DuckDB vem da normalização de texto (`trim` +
+  minúsculas) em cada linha, nas comparações e nas junções por chave de texto.
+  Por isso uma soma simples por uma dimensão de chave texto ainda perde do
+  motor (100 mil linhas: 104 ms contra 17 ms).
+- Eixo de texto da própria fato com valores que só diferem em maiúsculas fica
+  no motor, e é o caso mais lento do projeto real.
 
 ## Teste diferencial
 

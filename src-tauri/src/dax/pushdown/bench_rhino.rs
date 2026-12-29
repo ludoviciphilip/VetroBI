@@ -123,6 +123,73 @@ pub(super) fn model(conn: &Connection, rows: usize) -> DaxModel {
     model
 }
 
+/// Engine against forced pushdown at several sizes, to set the limits in
+/// `cost.rs`. Median of 5 runs after a warm-up; also checks the values.
+/// `cargo test --release --lib calibrate_paths -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn calibrate_paths() {
+    use super::super::query_planner::{execute_visual_query, execute_visual_query_forced};
+    let cases: [(&str, Option<&str>, &[&str]); 11] = [
+        ("card", None, &["Valor"]),
+        ("column", Some("dCalendario.MesAno"), &["Valor"]),
+        ("column", Some("dCategorias.Grupo"), &["Valor"]),
+        ("column", Some("dCategorias.Grupo"), &["DRE"]),
+        ("card", None, &["Valor Assinado"]),
+        ("card", None, &["Resultado"]),
+        ("card", None, &["Gestao"]),
+        ("card", None, &["DRE"]),
+        ("column", Some("dCalendario.MesAno"), &["Faturamento", "Margem", "Comissao", "Imposto"]),
+        ("column", Some("dEstrutura.Linha"), &["DRE"]),
+        ("column", Some("dCalendario.Data"), &["Margem"]),
+    ];
+    let median = |f: &dyn Fn()| {
+        f();
+        let mut ms: Vec<f64> = (0..5)
+            .map(|_| {
+                let t = Instant::now();
+                f();
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        ms.sort_by(f64::total_cmp);
+        ms[2]
+    };
+    for rows in [1_672, 5_000, 10_000, 20_000, 50_000, 100_000] {
+        let conn = Connection::open_in_memory().expect("duckdb");
+        let model = model(&conn, rows);
+        for (kind, x, y) in cases {
+            let req = NativeVisualQueryRequest {
+                visual_id: "calib".into(),
+                visual_type: kind.into(),
+                table_id: "fLanc".into(),
+                x_axis_field: x.map(str::to_string),
+                y_axis_fields: y.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            };
+            let engine = execute_visual_query(&model, &req).expect("engine");
+            let forced = execute_visual_query_forced(&model, &req, Some(&conn)).expect("forced");
+            assert_eq!(engine.categories, forced.categories);
+            for (a, b) in engine.series.iter().zip(&forced.series) {
+                for (p, q) in a.data.iter().zip(&b.data) {
+                    let (p, q) = (p.unwrap_or(f64::NAN), q.unwrap_or(f64::NAN));
+                    assert!(p == q || (p.is_nan() && q.is_nan()) || (p - q).abs() <= 1e-9 * p.abs().max(q.abs()));
+                }
+            }
+            let auto = execute_visual_query_with_conn(&model, &req, Some(&conn)).expect("auto");
+            let engine_ms = median(&|| drop(execute_visual_query(&model, &req).expect("engine")));
+            let forced_ms = median(&|| drop(execute_visual_query_forced(&model, &req, Some(&conn)).expect("forced")));
+            println!(
+                "CALIB {rows} | {kind} {} {} | motor {engine_ms:.1} | {} {forced_ms:.1} | automático: {}",
+                x.unwrap_or("-"),
+                y.join("+"),
+                forced.engine,
+                auto.engine
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore]
 fn bench_finance_report_1_million_rows() {

@@ -159,11 +159,6 @@ fn axes_of(model: &DaxModel, req: &NativeVisualQueryRequest) -> Result<Vec<AxisS
     Ok(axes)
 }
 
-/// Rows of the largest fact table the compiled leaves read.
-fn fact_rows(model: &DaxModel, c: &Compiler<'_>) -> usize {
-    c.sources.keys().filter_map(|t| model.get_table(t)).map(|t| t.rows.len()).max().unwrap_or(0)
-}
-
 /// `force` skips the cost decision (parity tests).
 pub fn try_pushdown(
     model: &DaxModel,
@@ -189,18 +184,13 @@ pub fn try_pushdown(
     let base = build_filter_context(&req.filters, model);
     let single = single_value_shape(req);
     if !force {
-        // Bound of the category count, from the tables the axes live on.
-        let axis_rows = (!single).then(|| axes_of(model, req)).transpose()?.map(|axes| {
-            axes.iter()
-                .filter_map(|a| model.get_table(&a.table))
-                .fold(1usize, |n, t| n.saturating_mul(t.rows.len()))
-        });
-        cost::worth_compiling(model, req, axis_rows)?;
+        let axes = if single { Vec::new() } else { axes_of(model, req)? };
+        cost::choose(model, req, &axes)?;
     }
     if single {
-        single_values(model, conn, req, agg, force, &base, t0)
+        single_values(model, conn, req, agg, &base, t0)
     } else {
-        grouped(model, conn, req, agg, force, &base, t0)
+        grouped(model, conn, req, agg, &base, t0)
     }
 }
 
@@ -265,7 +255,6 @@ fn single_values(
     conn: &Connection,
     req: &NativeVisualQueryRequest,
     agg: &str,
-    force: bool,
     base: &FilterContext,
     t0: Instant,
 ) -> Result<NativeVisualQueryResult, String> {
@@ -281,9 +270,6 @@ fn single_values(
     let mut c = Compiler::new(model, conn, Vec::new());
     let programs: Vec<_> = fields.iter().map(|f| c.field(&req.table_id, f, agg, base)).collect();
     let errs = refusals(&c, &programs)?;
-    if !force {
-        cost::choose(fact_rows(model, &c), 1, c.per_context, cost::simple(model, req))?;
-    }
     let cells = run_leaves(&c, conn, &[])?;
     let row = cells.get(&Vec::new());
     let refused: Vec<String> =
@@ -515,7 +501,6 @@ fn grouped(
     conn: &Connection,
     req: &NativeVisualQueryRequest,
     agg: &str,
-    force: bool,
     base: &FilterContext,
     t0: Instant,
 ) -> Result<NativeVisualQueryResult, String> {
@@ -540,9 +525,6 @@ fn grouped(
     };
 
     let grouping = can_group(&c, &axes);
-    if !force {
-        cost::choose(fact_rows(model, &c), cells.len(), !grouping, cost::simple(model, req))?;
-    }
     // grid[cell][field]; `None` for a refused field.
     let mut grid: Vec<Vec<Option<f64>>> = Vec::with_capacity(cells.len());
     if grouping {
