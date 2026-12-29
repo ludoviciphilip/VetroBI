@@ -71,21 +71,10 @@ export interface SaveResult {
   error?: string;
 }
 
-export interface ChunkedTableRecord {
-  id: string;
-  name: string;
-  originalName: string;
-  columns: Column[];
-  sourceConfig?: TableSourceConfig;
-  isCalculated?: boolean;
-  isCalendar?: boolean;
-  isHidden?: boolean;
-  isDim?: boolean;
-  x?: number;
-  y?: number;
+export interface ChunkedTableRecord extends Omit<Table, 'rows' | 'totalRows'> {
+  /** Linhas gravadas neste registro. */
   totalRows: number;
-  chunks: Record<string, any>[][];
-  /** DuckDB table name backing this table (see Table.duckdbTable). DuckDB
+  chunks: Record<string, any>[][];  /** DuckDB table name backing this table (see Table.duckdbTable). DuckDB
    * is in-memory, so right after a project reopens this table may not
    * exist yet; sync_model_to_rust falls back to the full `rows` restored
    * from `chunks` below (NOT just a 5000-row preview — unlike the native
@@ -249,23 +238,15 @@ export async function saveProjectToStorage(state: ProjectState): Promise<SaveRes
       tablesStore.clear();
       tables.forEach(table => {
         const chunks = chunkRows(table.rows || [], CHUNK_SIZE);
+        // Grava a tabela inteira (menos as linhas, que vão em blocos): uma lista
+        // de campos aqui já perdeu `rawTmdl`, `lineageTag`, a expressão de
+        // tabela calculada e o grupo de cálculo ao reabrir.
+        const { rows, totalRows, ...rest } = table;
         const record: ChunkedTableRecord = {
-          id: table.id,
-          name: table.name,
-          originalName: table.originalName,
-          columns: table.columns,
-          sourceConfig: table.sourceConfig,
-          isCalculated: table.isCalculated,
-          isCalendar: table.isCalendar,
-          isHidden: table.isHidden,
-          isDim: table.isDim,
-          x: table.x,
-          y: table.y,
-          totalRows: table.rows ? table.rows.length : 0,
+          ...rest,
+          totalRows: rows ? rows.length : 0,
           chunks,
-          duckdbTable: table.duckdbTable,
-          rowsTruncated: table.rowsTruncated,
-          duckdbTotalRows: table.totalRows,
+          duckdbTotalRows: totalRows,
         };
         tablesStore.put(record);
       });
@@ -331,23 +312,8 @@ export async function loadProjectFromStorage(): Promise<ProjectState | null> {
             rows.push(...chunk);
           });
         }
-        return {
-          id: rec.id,
-          name: rec.name,
-          originalName: rec.originalName,
-          columns: rec.columns || [],
-          rows,
-          sourceConfig: rec.sourceConfig,
-          isCalculated: rec.isCalculated,
-          isCalendar: rec.isCalendar,
-          isHidden: rec.isHidden,
-          isDim: rec.isDim,
-          x: rec.x,
-          y: rec.y,
-          duckdbTable: rec.duckdbTable,
-          rowsTruncated: rec.rowsTruncated,
-          totalRows: rec.duckdbTotalRows,
-        };
+        const { chunks: _chunks, totalRows: _restored, duckdbTotalRows, ...rest } = rec;
+        return { ...rest, columns: rec.columns || [], rows, totalRows: duckdbTotalRows };
       });
 
       return migrateProjectState({

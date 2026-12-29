@@ -137,6 +137,9 @@ export interface Translations {
     sortDescending: string;
     sortColumnHint: string;
     focusMode: string;
+    unsupportedTitle: string;
+    unsupportedHint: string;
+    imageUnavailable: string;
     restoreSize: string;
     deleteVisual: string;
     exportCsv: string;

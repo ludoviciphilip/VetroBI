@@ -4,7 +4,7 @@ import { useBiStore } from '../../store/useBiStore';
 import { UserDefinedFunction } from '../../types/bi';
 import { UdfManager } from '../../lib/model/udfManager';
 import { validateDaxFormula } from '../../bridge/nativeDax';
-import { validateUdfDefinition } from '../../bridge/tauriBridge';
+import { validateUdfDefinition, pickSaveTextDialog, saveTextFile } from '../../bridge/tauriBridge';
 
 interface UdfLibraryModalProps {
   isOpen: boolean;
@@ -120,16 +120,18 @@ export const UdfLibraryModal: React.FC<UdfLibraryModalProps> = ({ isOpen, onClos
     setEditingUdf(null);
   };
 
-  const handleExportJson = () => {
-    const jsonStr = UdfManager.exportToJson();
-    const blob = new Blob([jsonStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `insighthub-udf-library-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    setSuccessMsg('Biblioteca de UDFs exportada com sucesso!');
+  const handleExportJson = async () => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const name = `vetrobi-udf-library-${new Date().toISOString().slice(0, 10)}.json`;
+      const path = await pickSaveTextDialog(name, 'JSON', 'json');
+      if (!path) return;
+      await saveTextFile(path, UdfManager.exportToJson());
+      setSuccessMsg('Biblioteca de UDFs exportada com sucesso!');
+    } catch (err) {
+      setErrorMsg(`Falha ao exportar: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const handleImportJson = () => {

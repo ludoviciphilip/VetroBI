@@ -1,4 +1,5 @@
 use crate::pbi::pbip::operator_to_comparison_kind;
+use crate::pbi::pbir_preserve;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs;
@@ -217,6 +218,19 @@ pub struct ExportVisualPayload {
     /// object, as imported. See `PbiVisualMeta::raw_json`.
     #[serde(default)]
     pub raw_json: Option<serde_json::Value>,
+    /// v0.15: texto original do `visual.json` (`PbiVisualMeta::raw_text`).
+    #[serde(default)]
+    pub raw_text: Option<String>,
+    /// v0.15: como este visual saiu da importação. Só o que difere daqui é
+    /// reescrito sobre `raw_text`; sem diferença, o arquivo volta byte a byte.
+    #[serde(default)]
+    pub baseline: Option<Box<ExportVisualPayload>>,
+    /// v0.15: `visualType` original de um visual `"unsupported"`.
+    #[serde(default)]
+    pub pbi_visual_type: Option<String>,
+    /// v0.15: campos por papel de um visual `.pbix` não suportado.
+    #[serde(default)]
+    pub projections: Vec<crate::pbi::PbiRoleProjections>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -324,6 +338,15 @@ pub struct ExportPagePayload {
     /// object. See `PbiVisualMeta::raw_json`.
     #[serde(default)]
     pub raw_json: Option<serde_json::Value>,
+    /// v0.15: texto original do `page.json` e a página como foi importada.
+    #[serde(default)]
+    pub raw_text: Option<String>,
+    #[serde(default)]
+    pub baseline: Option<Box<ExportPagePayload>>,
+    /// v0.15: ids dos visuais que vieram da importação. Um id daqui que não
+    /// está mais em `visuals` foi excluído pelo usuário.
+    #[serde(default)]
+    pub imported_visual_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -364,6 +387,11 @@ pub struct ExportPbipPayload {
     /// Fix (v0.14 lossless .pbip export, item 1): see `PbiProjectSummary::hidden_tables_raw`.
     #[serde(default)]
     pub hidden_tables_raw: Vec<(String, String)>,
+    /// v0.15: o `.pbip` de origem. Exportando para OUTRA pasta, a pasta
+    /// `.Report` de lá é a base (imagens, visuais personalizados, `report.json`,
+    /// grupos de visuais e o que mais o VetroBI não modela).
+    #[serde(default)]
+    pub source_pbip_path: Option<String>,
 }
 
 /// v0.13 Frente B: one UDF library entry for `.pbip` export
@@ -426,20 +454,28 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
         ],
         "settings": { "enableAutoRecovery": true }
     });
-    fs::write(&pbip_path, serde_json::to_string_pretty(&pbip_json).unwrap())
-        .map_err(|e| format!("Erro ao gravar .pbip: {}", e))?;
+    // v0.15: um `.pbip` que já existe tem as configurações do usuário.
+    if !pbip_path.is_file() {
+        fs::write(&pbip_path, serde_json::to_string_pretty(&pbip_json).unwrap())
+            .map_err(|e| format!("Erro ao gravar .pbip: {}", e))?;
+    }
 
     // 2. Write SemanticModel (TMDL)
     let sem_dir = root.join(&model_folder_name);
     let def_dir = sem_dir.join("definition");
     let tables_dir = def_dir.join("tables");
     fs::create_dir_all(&tables_dir).map_err(|e| format!("Erro ao criar pasta tables: {}", e))?;
+    if let Some(src) = payload.source_pbip_path.as_deref() {
+        pbir_preserve::copy_source_model(Path::new(src), &sem_dir)?;
+    }
 
-    fs::write(
-        sem_dir.join("definition.pbism"),
-        serde_json::to_string_pretty(&json!({ "version": "4.0" })).unwrap(),
-    )
-    .map_err(|e| format!("Erro ao gravar definition.pbism: {}", e))?;
+    if !sem_dir.join("definition.pbism").is_file() {
+        fs::write(
+            sem_dir.join("definition.pbism"),
+            serde_json::to_string_pretty(&json!({ "version": "4.0" })).unwrap(),
+        )
+        .map_err(|e| format!("Erro ao gravar definition.pbism: {}", e))?;
+    }
 
     // Fix (v0.14 lossless .pbip export): keep model.tmdl verbatim when we
     // have it (it used to be regenerated as a near-empty 2-line file,
@@ -738,19 +774,17 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
     let rep_dir = root.join(&report_folder_name);
     let rep_def_dir = rep_dir.join("definition");
     let pages_dir = rep_def_dir.join("pages");
+    if let Some(src) = payload.source_pbip_path.as_deref() {
+        pbir_preserve::copy_source_report(Path::new(src), &rep_dir, payload)?;
+    }
     fs::create_dir_all(&pages_dir).map_err(|e| format!("Erro ao criar pasta pages: {}", e))?;
 
-    fs::write(
-        rep_dir.join("definition.pbir"),
-        serde_json::to_string_pretty(&json!({
-            "version": "4.0",
-            "datasetReference": { "byPath": { "path": format!("../{}", model_folder_name) } }
-        }))
-        .unwrap(),
-    )
-    .map_err(|e| format!("Erro ao gravar definition.pbir: {}", e))?;
+    pbir_preserve::write_definition_pbir(&rep_dir, &model_folder_name)?;
 
-    if let Some(ref palette) = payload.theme_palette.as_ref().filter(|p| !p.is_empty()) {
+    // v0.15: `report.json` guarda visuais personalizados, recursos (imagens),
+    // filtros e configurações do relatório. Se já existe, não é nosso.
+    let report_file = rep_def_dir.join("report.json");
+    if let Some(palette) = payload.theme_palette.as_ref().filter(|p| !p.is_empty() && !report_file.is_file()) {
         let res_dir = rep_dir.join("StaticResources").join("RegisteredResources");
         fs::create_dir_all(&res_dir).map_err(|e| format!("Erro ao criar StaticResources: {}", e))?;
         let theme_json = json!({
@@ -771,11 +805,8 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
                 }
             }
         });
-        fs::write(
-            rep_def_dir.join("report.json"),
-            serde_json::to_string_pretty(&report_json).unwrap(),
-        )
-        .map_err(|e| format!("Erro ao gravar report.json: {}", e))?;
+        fs::write(&report_file, serde_json::to_string_pretty(&report_json).unwrap())
+            .map_err(|e| format!("Erro ao gravar report.json: {}", e))?;
     }
 
     let page_ids: Vec<String> = payload
@@ -788,274 +819,38 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
         })
         .collect();
 
-    fs::write(
-        pages_dir.join("pages.json"),
-        serde_json::to_string_pretty(&json!({
-            "pageOrder": page_ids,
-            "activePageName": page_ids.first().cloned().unwrap_or_default()
-        }))
-        .unwrap(),
-    )
-    .map_err(|e| format!("Erro ao gravar pages.json: {}", e))?;
+    pbir_preserve::write_pages_json(&pages_dir, &page_ids)?;
 
+    let page_folders = pbir_preserve::folders_by_name(&pages_dir, "page.json");
     for (p_idx, page) in payload.pages.iter().enumerate() {
         let pid = &page_ids[p_idx];
-        let pdir = pages_dir.join(pid);
+        let pdir = pbir_preserve::folder_for(&pages_dir, &page_folders, &page.id, pid);
         let vdir_root = pdir.join("visuals");
         fs::create_dir_all(&vdir_root).map_err(|e| format!("Erro ao criar visuals dir: {}", e))?;
 
-        let mut page_json = json_object_at(page.raw_json.as_ref(), &[]);
-        page_json.insert("name".into(), json!(pid));
-        page_json.insert("displayName".into(), json!(page.name));
-        page_json.insert("width".into(), json!(page.width));
-        page_json.insert("height".into(), json!(page.height));
-        if !page.filters.is_empty() {
-            page_json.insert("filterConfig".into(), build_pbir_filter_config(&page.filters));
-        }
+        pbir_preserve::write_page_json(&pdir.join("page.json"), page, pid)?;
 
-        fs::write(
-            pdir.join("page.json"),
-            serde_json::to_string_pretty(&serde_json::Value::Object(page_json)).unwrap(),
-        )
-        .map_err(|e| format!("Erro ao gravar page.json: {}", e))?;
+        let visual_folders = pbir_preserve::folders_by_name(&vdir_root, "visual.json");
+        for id in &page.imported_visual_ids {
+            if !page.visuals.iter().any(|v| v.id == *id) {
+                if let Some(dir) = visual_folders.get(id) {
+                    fs::remove_dir_all(dir).map_err(|e| format!("Erro ao excluir visual '{}': {}", id, e))?;
+                }
+            }
+        }
 
         for (v_idx, vis) in page.visuals.iter().enumerate() {
             let fallback_vid = format!("vis_{}", v_idx + 1);
-            let vid = sanitize_fs_name(if vis.id.is_empty() { &fallback_vid } else { &vis.id });
-            let vdir = vdir_root.join(&vid);
-            fs::create_dir_all(&vdir).map_err(|e| format!("Erro ao criar visual dir: {}", e))?;
-
-            let pbi_vtype = if vis.visual_type == "slicer"
-                && vis.slicer_mode.as_deref() == Some("tiles")
-            {
-                "advancedSlicerVisual"
+            // Um visual importado mantém o `name` original.
+            let vid = if vis.raw_text.is_some() {
+                vis.id.clone()
             } else {
-                map_vetro_to_pbi_visual_type(&vis.visual_type)
+                sanitize_fs_name(if vis.id.is_empty() { &fallback_vid } else { &vis.id })
             };
-            let mut query_state = serde_json::Map::new();
-
-            if let Some(cat) = &vis.x_axis_field {
-                let qref = if cat.contains('.') {
-                    cat.clone()
-                } else {
-                    format!("{}.{}", vis.table_id, cat)
-                };
-                let role = if vis.visual_type == "matrix" {
-                    "Rows"
-                } else if vis.visual_type == "slicer" {
-                    "Values"
-                } else {
-                    "Category"
-                };
-                // v0.10 Rodada 2 (seams H↔G): a hierarquia completa (drillFields do
-                // gráfico, ou matrixRowFields[1..] da matriz) vira projeções extras na
-                // MESMA role — exatamente o formato que a importação da G lê de volta
-                // (`drill_fields`/`matrixRowFields`, pbip.rs linhas ~372-380).
-                let extra_fields: &[String] = if vis.visual_type == "matrix" {
-                    if vis.matrix_row_fields.len() > 1 {
-                        &vis.matrix_row_fields[1..]
-                    } else {
-                        &[]
-                    }
-                } else if role == "Category" {
-                    &vis.drill_fields
-                } else {
-                    &[]
-                };
-                let mut projections = vec![json!({ "queryRef": qref })];
-                for f in extra_fields {
-                    let fqref = if f.contains('.') {
-                        f.clone()
-                    } else {
-                        format!("{}.{}", vis.table_id, f)
-                    };
-                    projections.push(json!({ "queryRef": fqref }));
-                }
-                query_state.insert(role.to_string(), json!({ "projections": projections }));
-            }
-
-            if let Some(leg) = &vis.legend_field {
-                let qref = if leg.contains('.') {
-                    leg.clone()
-                } else {
-                    format!("{}.{}", vis.table_id, leg)
-                };
-                let role = if vis.visual_type == "matrix" { "Columns" } else { "Series" };
-                // v0.11 Rodada 2 (Frente I): paridade com o bloco de `Rows` acima —
-                // `matrix_column_fields[1..]` (o 1º espelha `legend_field`) vira
-                // projeções extras na MESMA role "Columns".
-                let mut projections = vec![json!({ "queryRef": qref })];
-                if vis.visual_type == "matrix" {
-                    for f in vis.matrix_column_fields.iter().skip(1) {
-                        let fqref = if f.contains('.') { f.clone() } else { format!("{}.{}", vis.table_id, f) };
-                        projections.push(json!({ "queryRef": fqref }));
-                    }
-                }
-                query_state.insert(role.to_string(), json!({ "projections": projections }));
-            }
-
-            if !vis.y_axis_fields.is_empty() {
-                let projs: Vec<_> = vis
-                    .y_axis_fields
-                    .iter()
-                    .map(|f| {
-                        let measure_tbl = payload
-                            .measures
-                            .iter()
-                            .find(|m| m.name.eq_ignore_ascii_case(f))
-                            .map(|m| m.table_name.as_str())
-                            .unwrap_or(&vis.table_id);
-                        json!({ "queryRef": format!("{}.{}", measure_tbl, f) })
-                    })
-                    .collect();
-                let role = if vis.visual_type == "card" || vis.visual_type == "multi-card" {
-                    "Data"
-                } else if vis.visual_type == "matrix" || vis.visual_type == "table" {
-                    "Values"
-                } else {
-                    "Y"
-                };
-                query_state.insert(role.to_string(), json!({ "projections": projs }));
-            }
-
-            let mut visual_inner = json_object_at(vis.raw_json.as_ref(), &["visual"]);
-            visual_inner.insert("visualType".into(), json!(pbi_vtype));
-            if !query_state.is_empty() {
-                let mut query_obj = serde_json::Map::new();
-                query_obj.insert("queryState".into(), serde_json::Value::Object(query_state));
-                if let Some(sort_def) = build_sort_definition(vis, &payload.measures) {
-                    query_obj.insert("sortDefinition".into(), sort_def);
-                }
-                visual_inner.insert("query".into(), serde_json::Value::Object(query_obj));
-            }
-
-            let mut objects_map = json_object_at(vis.raw_json.as_ref(), &["visual", "objects"]);
-            if let Some(cc) = vis.card_columns.filter(|&c| c > 0) {
-                objects_map.insert(
-                    "layout".into(),
-                    json!([{
-                        "properties": {
-                            "columnCount": { "expr": { "Literal": { "Value": format!("{}L", cc) } } }
-                        }
-                    }]),
-                );
-            }
-            if vis.visual_type == "textbox" {
-                let txt = vis.text_content.as_deref().unwrap_or(&vis.title);
-                objects_map.insert(
-                    "general".into(),
-                    json!([{
-                        "properties": {
-                            "paragraphs": [{ "textRuns": [{ "value": txt }] }]
-                        }
-                    }]),
-                );
-            }
-            if vis.visual_type == "slicer" {
-                if let Some(general) = build_pbir_slicer_self_filter(vis, &payload.tables) {
-                    objects_map.insert("general".into(), general);
-                }
-                if let Some(show_search) = vis.slicer_show_search {
-                    objects_map.insert(
-                        "searchBox".into(),
-                        json!([{
-                            "properties": {
-                                "show": { "expr": { "Literal": { "Value": if show_search { "true" } else { "false" } } } }
-                            }
-                        }]),
-                    );
-                }
-            }
-            if !vis.cond_formats.is_empty() {
-                if let Some(values_card) = build_pbir_cond_format_objects(&vis.cond_formats) {
-                    objects_map.insert("values".into(), values_card);
-                }
-            }
-            // v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível na matriz.
-            if vis.visual_type == "matrix" {
-                if let Some(subtotals) = build_pbir_matrix_subtotal_objects(vis) {
-                    objects_map.insert("subTotals".into(), subtotals);
-                }
-                if let Some(totals) = build_pbir_matrix_total_objects(vis) {
-                    objects_map.insert("total".into(), totals);
-                }
-            }
-            if !objects_map.is_empty() {
-                visual_inner.insert("objects".into(), serde_json::Value::Object(objects_map));
-            }
-
-            let mut container_objects = json_object_at(vis.raw_json.as_ref(), &["visual", "visualContainerObjects"]);
-            if !vis.title.trim().is_empty() {
-                let escaped_title = vis.title.replace('\'', "''");
-                container_objects.insert(
-                    "title".into(),
-                    json!([{
-                        "properties": {
-                            "show": { "expr": { "Literal": { "Value": if vis.show_title.unwrap_or(true) { "true" } else { "false" } } } },
-                            "text": { "expr": { "Literal": { "Value": format!("'{}'", escaped_title) } } }
-                        }
-                    }]),
-                );
-            }
-            if let Some(ref bg) = vis.background_color {
-                container_objects.insert(
-                    "background".into(),
-                    json!([{
-                        "properties": {
-                            "show": { "expr": { "Literal": { "Value": "true" } } },
-                            "color": { "solid": { "color": { "expr": { "Literal": { "Value": format!("'{}'", bg) } } } } }
-                        }
-                    }]),
-                );
-            }
-            if let Some(ref border) = vis.border_color {
-                container_objects.insert(
-                    "border".into(),
-                    json!([{
-                        "properties": {
-                            "show": { "expr": { "Literal": { "Value": "true" } } },
-                            "color": { "solid": { "color": { "expr": { "Literal": { "Value": format!("'{}'", border) } } } } }
-                        }
-                    }]),
-                );
-            }
-            if vis.visual_type == "action-button" {
-                let act_lit = if vis.action_type.as_deref() == Some("page-navigation") {
-                    "'PageNavigation'"
-                } else {
-                    "'Back'"
-                };
-                let mut link_props = serde_json::Map::new();
-                link_props.insert("type".into(), json!({ "expr": { "Literal": { "Value": act_lit } } }));
-                if let Some(ref target) = vis.action_target {
-                    let esc_target = target.replace('\'', "''");
-                    link_props.insert(
-                        "navigationSection".into(),
-                        json!({ "expr": { "Literal": { "Value": format!("'{}'", esc_target) } } }),
-                    );
-                }
-                container_objects.insert(
-                    "visualLink".into(),
-                    json!([{ "properties": serde_json::Value::Object(link_props) }]),
-                );
-            }
-            if !container_objects.is_empty() {
-                visual_inner.insert("visualContainerObjects".into(), serde_json::Value::Object(container_objects));
-            }
-
-            let mut vjson_map = json_object_at(vis.raw_json.as_ref(), &[]);
-            vjson_map.insert("name".into(), json!(vid));
-            vjson_map.insert("position".into(), json!({ "x": vis.x, "y": vis.y, "width": vis.w, "height": vis.h }));
-            vjson_map.insert("visual".into(), serde_json::Value::Object(visual_inner));
-            if !vis.filters.is_empty() {
-                vjson_map.insert("filterConfig".into(), build_pbir_filter_config(&vis.filters));
-            }
-
-            fs::write(
-                vdir.join("visual.json"),
-                serde_json::to_string_pretty(&serde_json::Value::Object(vjson_map)).unwrap(),
-            )
-            .map_err(|e| format!("Erro ao gravar visual.json: {}", e))?;
+            let safe = sanitize_fs_name(&vid);
+            let vdir = pbir_preserve::folder_for(&vdir_root, &visual_folders, &vid, &safe);
+            fs::create_dir_all(&vdir).map_err(|e| format!("Erro ao criar visual dir: {}", e))?;
+            pbir_preserve::write_visual_json(&vdir.join("visual.json"), vis, payload, &vid)?;
         }
     }
 
@@ -1064,7 +859,7 @@ pub fn save_pbip_project(target_dir: &Path, payload: &ExportPbipPayload) -> Resu
     Ok(pbip_path.to_string_lossy().to_string())
 }
 
-fn build_pbir_filter_config(filters: &[ExportFilterPayload]) -> serde_json::Value {
+pub(crate) fn build_filter_config(filters: &[ExportFilterPayload]) -> serde_json::Value {
     let filter_items: Vec<serde_json::Value> = filters
         .iter()
         .map(|f| {
@@ -1136,6 +931,249 @@ pub(crate) fn map_bi_type_to_tmdl(dt: &str) -> &'static str {
 /// Maps VetroBI `sortField`/`sortOrder` to PBIR `query.sortDefinition`
 /// (`{ sort: [{ field: { Column|Measure: {...} }, direction }], isDefaultSort }`).
 /// A slicer (or any visual) with only `sortOrder` sorts by its category field.
+/// O `visual.json` que o VetroBI gera para `vis`, sobre `merge_base` (o
+/// original, quando há só ele como base).
+pub(crate) fn build_visual_json(
+    vis: &ExportVisualPayload,
+    payload: &ExportPbipPayload,
+    vid: &str,
+    merge_base: Option<&serde_json::Value>,
+) -> serde_json::Value {
+            let pbi_vtype = if vis.visual_type == "slicer"
+                && vis.slicer_mode.as_deref() == Some("tiles")
+            {
+                "advancedSlicerVisual".to_string()
+            } else if vis.visual_type == "unsupported" {
+                vis.pbi_visual_type.clone().unwrap_or_default()
+            } else {
+                map_vetro_to_pbi_visual_type(&vis.visual_type).map(str::to_string).unwrap_or_default()
+            };
+            let mut query_state = serde_json::Map::new();
+            for role in &vis.projections {
+                let projections: Vec<_> = role.query_refs.iter().map(|q| pbir_preserve::projection(q, &payload.measures)).collect();
+                query_state.insert(role.role.clone(), json!({ "projections": projections }));
+            }
+
+            if let Some(cat) = &vis.x_axis_field {
+                let qref = if cat.contains('.') {
+                    cat.clone()
+                } else {
+                    format!("{}.{}", vis.table_id, cat)
+                };
+                let role = if vis.visual_type == "matrix" {
+                    "Rows"
+                } else if vis.visual_type == "slicer" {
+                    "Values"
+                } else {
+                    "Category"
+                };
+                // v0.10 Rodada 2 (seams H↔G): a hierarquia completa (drillFields do
+                // gráfico, ou matrixRowFields[1..] da matriz) vira projeções extras na
+                // MESMA role — exatamente o formato que a importação da G lê de volta
+                // (`drill_fields`/`matrixRowFields`, pbip.rs linhas ~372-380).
+                let extra_fields: &[String] = if vis.visual_type == "matrix" {
+                    if vis.matrix_row_fields.len() > 1 {
+                        &vis.matrix_row_fields[1..]
+                    } else {
+                        &[]
+                    }
+                } else if role == "Category" {
+                    &vis.drill_fields
+                } else {
+                    &[]
+                };
+                let mut projections = vec![pbir_preserve::projection(&qref, &payload.measures)];
+                for f in extra_fields {
+                    let fqref = if f.contains('.') {
+                        f.clone()
+                    } else {
+                        format!("{}.{}", vis.table_id, f)
+                    };
+                    projections.push(pbir_preserve::projection(&fqref, &payload.measures));
+                }
+                query_state.insert(role.to_string(), json!({ "projections": projections }));
+            }
+
+            if let Some(leg) = &vis.legend_field {
+                let qref = if leg.contains('.') {
+                    leg.clone()
+                } else {
+                    format!("{}.{}", vis.table_id, leg)
+                };
+                let role = if vis.visual_type == "matrix" { "Columns" } else { "Series" };
+                // v0.11 Rodada 2 (Frente I): paridade com o bloco de `Rows` acima —
+                // `matrix_column_fields[1..]` (o 1º espelha `legend_field`) vira
+                // projeções extras na MESMA role "Columns".
+                let mut projections = vec![pbir_preserve::projection(&qref, &payload.measures)];
+                if vis.visual_type == "matrix" {
+                    for f in vis.matrix_column_fields.iter().skip(1) {
+                        let fqref = if f.contains('.') { f.clone() } else { format!("{}.{}", vis.table_id, f) };
+                        projections.push(pbir_preserve::projection(&fqref, &payload.measures));
+                    }
+                }
+                query_state.insert(role.to_string(), json!({ "projections": projections }));
+            }
+
+            if !vis.y_axis_fields.is_empty() {
+                let projs: Vec<_> = vis
+                    .y_axis_fields
+                    .iter()
+                    .map(|f| {
+                        let measure_tbl = payload
+                            .measures
+                            .iter()
+                            .find(|m| m.name.eq_ignore_ascii_case(f))
+                            .map(|m| m.table_name.as_str())
+                            .unwrap_or(&vis.table_id);
+                        pbir_preserve::projection(&format!("{}.{}", measure_tbl, f), &payload.measures)
+                    })
+                    .collect();
+                let role = if vis.visual_type == "card" || vis.visual_type == "multi-card" {
+                    "Data"
+                } else if vis.visual_type == "matrix" || vis.visual_type == "table" {
+                    "Values"
+                } else {
+                    "Y"
+                };
+                query_state.insert(role.to_string(), json!({ "projections": projs }));
+            }
+
+            let mut visual_inner = json_object_at(merge_base, &["visual"]);
+            visual_inner.insert("visualType".into(), json!(pbi_vtype));
+            if !query_state.is_empty() {
+                let mut query_obj = serde_json::Map::new();
+                query_obj.insert("queryState".into(), serde_json::Value::Object(query_state));
+                if let Some(sort_def) = build_sort_definition(vis, &payload.measures) {
+                    query_obj.insert("sortDefinition".into(), sort_def);
+                }
+                visual_inner.insert("query".into(), serde_json::Value::Object(query_obj));
+            }
+
+            let mut objects_map = json_object_at(merge_base, &["visual", "objects"]);
+            if let Some(cc) = vis.card_columns.filter(|&c| c > 0) {
+                objects_map.insert(
+                    "layout".into(),
+                    json!([{
+                        "properties": {
+                            "columnCount": { "expr": { "Literal": { "Value": format!("{}L", cc) } } }
+                        }
+                    }]),
+                );
+            }
+            if vis.visual_type == "textbox" {
+                let txt = vis.text_content.as_deref().unwrap_or(&vis.title);
+                objects_map.insert(
+                    "general".into(),
+                    json!([{
+                        "properties": {
+                            "paragraphs": [{ "textRuns": [{ "value": txt }] }]
+                        }
+                    }]),
+                );
+            }
+            if vis.visual_type == "slicer" {
+                if let Some(general) = build_pbir_slicer_self_filter(vis, &payload.tables) {
+                    objects_map.insert("general".into(), general);
+                }
+                if let Some(show_search) = vis.slicer_show_search {
+                    objects_map.insert(
+                        "searchBox".into(),
+                        json!([{
+                            "properties": {
+                                "show": { "expr": { "Literal": { "Value": if show_search { "true" } else { "false" } } } }
+                            }
+                        }]),
+                    );
+                }
+            }
+            if !vis.cond_formats.is_empty() {
+                if let Some(values_card) = build_pbir_cond_format_objects(&vis.cond_formats) {
+                    objects_map.insert("values".into(), values_card);
+                }
+            }
+            // v0.12 Rodada 4 (Frente H): subtotal/total liga-desliga por nível na matriz.
+            if vis.visual_type == "matrix" {
+                if let Some(subtotals) = build_pbir_matrix_subtotal_objects(vis) {
+                    objects_map.insert("subTotals".into(), subtotals);
+                }
+                if let Some(totals) = build_pbir_matrix_total_objects(vis) {
+                    objects_map.insert("total".into(), totals);
+                }
+            }
+            if !objects_map.is_empty() {
+                visual_inner.insert("objects".into(), serde_json::Value::Object(objects_map));
+            }
+
+            let mut container_objects = json_object_at(merge_base, &["visual", "visualContainerObjects"]);
+            if !vis.title.trim().is_empty() {
+                let escaped_title = vis.title.replace('\'', "''");
+                container_objects.insert(
+                    "title".into(),
+                    json!([{
+                        "properties": {
+                            "show": { "expr": { "Literal": { "Value": if vis.show_title.unwrap_or(true) { "true" } else { "false" } } } },
+                            "text": { "expr": { "Literal": { "Value": format!("'{}'", escaped_title) } } }
+                        }
+                    }]),
+                );
+            }
+            if let Some(ref bg) = vis.background_color {
+                container_objects.insert(
+                    "background".into(),
+                    json!([{
+                        "properties": {
+                            "show": { "expr": { "Literal": { "Value": "true" } } },
+                            "color": { "solid": { "color": { "expr": { "Literal": { "Value": format!("'{}'", bg) } } } } }
+                        }
+                    }]),
+                );
+            }
+            if let Some(ref border) = vis.border_color {
+                container_objects.insert(
+                    "border".into(),
+                    json!([{
+                        "properties": {
+                            "show": { "expr": { "Literal": { "Value": "true" } } },
+                            "color": { "solid": { "color": { "expr": { "Literal": { "Value": format!("'{}'", border) } } } } }
+                        }
+                    }]),
+                );
+            }
+            if vis.visual_type == "action-button" {
+                let act_lit = if vis.action_type.as_deref() == Some("page-navigation") {
+                    "'PageNavigation'"
+                } else {
+                    "'Back'"
+                };
+                let mut link_props = serde_json::Map::new();
+                link_props.insert("type".into(), json!({ "expr": { "Literal": { "Value": act_lit } } }));
+                if let Some(ref target) = vis.action_target {
+                    let esc_target = target.replace('\'', "''");
+                    link_props.insert(
+                        "navigationSection".into(),
+                        json!({ "expr": { "Literal": { "Value": format!("'{}'", esc_target) } } }),
+                    );
+                }
+                container_objects.insert(
+                    "visualLink".into(),
+                    json!([{ "properties": serde_json::Value::Object(link_props) }]),
+                );
+            }
+            if !container_objects.is_empty() {
+                visual_inner.insert("visualContainerObjects".into(), serde_json::Value::Object(container_objects));
+            }
+
+            let mut vjson_map = json_object_at(merge_base, &[]);
+            vjson_map.insert("name".into(), json!(vid));
+            vjson_map.insert("position".into(), json!({ "x": vis.x, "y": vis.y, "width": vis.w, "height": vis.h }));
+            vjson_map.insert("visual".into(), serde_json::Value::Object(visual_inner));
+            if !vis.filters.is_empty() {
+                vjson_map.insert("filterConfig".into(), build_filter_config(&vis.filters));
+            }
+
+            serde_json::Value::Object(vjson_map)
+}
+
 fn build_sort_definition(
     vis: &ExportVisualPayload,
     measures: &[ExportMeasurePayload],
@@ -1163,12 +1201,17 @@ fn build_sort_definition(
     }))
 }
 
-fn map_vetro_to_pbi_visual_type(vt: &str) -> &'static str {
-    match vt {
+/// `None` = tipo que o VetroBI não sabe nomear (`"unsupported"` sem o tipo
+/// original): nunca inventa um gráfico de colunas no lugar.
+pub(crate) fn map_vetro_to_pbi_visual_type(vt: &str) -> Option<&'static str> {
+    Some(match vt {
         "column" => "clusteredColumnChart",
-        "stacked-column" => "stackedColumnChart",
+        "stacked-column" => "columnChart",
+        "hundred-stacked-column" => "hundredPercentStackedColumnChart",
         "bar" => "clusteredBarChart",
-        "stacked-bar" => "stackedBarChart",
+        "stacked-bar" => "barChart",
+        "hundred-stacked-bar" => "hundredPercentStackedBarChart",
+        "ribbon" => "ribbonChart",
         "line" => "lineChart",
         "area" => "areaChart",
         "combo" => "lineClusteredColumnComboChart",
@@ -1186,8 +1229,10 @@ fn map_vetro_to_pbi_visual_type(vt: &str) -> &'static str {
         "slicer" => "slicer",
         "textbox" => "textbox",
         "action-button" => "actionButton",
-        _ => "clusteredColumnChart",
-    }
+        "shape" => "shape",
+        "image" => "image",
+        _ => return None,
+    })
 }
 
 /// Nome literal de ícone PBIR (`Value.Literal.Value` de cada `Case`) para
@@ -1484,7 +1529,7 @@ fn write_bookmarks(rep_def_dir: &Path, bookmarks: &[ExportBookmarkPayload]) -> R
         if !bm.filters.is_empty() {
             exploration_state.insert(
                 "filters".into(),
-                json!({ "byExpr": build_pbir_filter_config(&bm.filters)["filters"].clone() }),
+                json!({ "byExpr": build_filter_config(&bm.filters)["filters"].clone() }),
             );
         }
         if bm.visual_state.is_some() || bm.slicer_selections.is_some() {
@@ -2059,6 +2104,9 @@ mod tests {
                 lineage_tag: None,
             }],
             pages: vec![ExportPagePayload {
+                raw_text: None,
+                baseline: None,
+                imported_visual_ids: vec![],
                 id: "pg_1".into(),
                 name: "Resumo".into(),
                 width: 1280.0,
@@ -2173,6 +2221,9 @@ mod tests {
             relationships: vec![],
             measures: vec![],
             pages: vec![ExportPagePayload {
+                raw_text: None,
+                baseline: None,
+                imported_visual_ids: vec![],
                 id: "pg_1".into(),
                 name: "Resumo".into(),
                 width: 1280.0,
@@ -2410,6 +2461,9 @@ mod tests {
                 lineage_tag: None,
             }],
             pages: vec![ExportPagePayload {
+                raw_text: None,
+                baseline: None,
+                imported_visual_ids: vec![],
                 id: "pg_1".into(),
                 name: "Resumo".into(),
                 width: 1280.0,
@@ -2648,6 +2702,9 @@ mod tests {
                 lineage_tag: None,
             }],
             pages: vec![ExportPagePayload {
+                raw_text: None,
+                baseline: None,
+                imported_visual_ids: vec![],
                 id: "pg_1".into(),
                 name: "Resumo".into(),
                 width: 1280.0,
@@ -2738,6 +2795,9 @@ mod tests {
                 lineage_tag: None,
             }],
             pages: vec![ExportPagePayload {
+                raw_text: None,
+                baseline: None,
+                imported_visual_ids: vec![],
                 id: "page1".into(),
                 name: "Página 1".into(),
                 width: 1280.0,
@@ -2828,6 +2888,9 @@ mod tests {
         let payload = ExportPbipPayload {
             project_name: "Proj PBIR".into(),
             pages: vec![ExportPagePayload {
+                raw_text: None,
+                baseline: None,
+                imported_visual_ids: vec![],
                 id: "4ab2561a78a4c796bbbf".into(),
                 name: "DRE".into(),
                 width: 1920.0,

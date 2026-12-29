@@ -462,6 +462,8 @@ pub fn invalidate_cache(cache_dir: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
+mod tests_reopen;
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -1,3 +1,63 @@
+# Cobertura de testes
+
+## v0.15 (Frente N): antes e depois
+
+"Antes" é a base `v0.15-dev` (código da v0.14.0, mais o arquivo
+`pbi/tests_report_preserve.rs` já presente na cópia medida). "Depois" é o fim
+da Frente N, sem as frentes L e M.
+
+- Rust: `cargo llvm-cov --lib --test dax_corpus -j 2 --json --summary-only`,
+  com target dir dedicado.
+- Frontend: `vitest run` com `provider=v8`, `include=src/**/*.{ts,tsx}` e
+  `exclude=src/**/__tests__/**` (as opções do script `test:coverage`).
+  `@vitest/coverage-v8` precisa estar instalado.
+
+| Rust (crate inteiro) | Antes | Depois |
+|---|---|---|
+| Linhas | 80,67% (27303/33847) | **82,11%** (28960/35270) |
+| Funções | 74,71% (2543/3404) | **76,86%** (2803/3647) |
+| Regiões | 78,92% (36826/46662) | **80,34%** (39342/48970) |
+
+| Frontend (`src/`) | Antes | Depois |
+|---|---|---|
+| Linhas | 54,32% (5986/11019) | **57,16%** (6343/11095) |
+| Instruções | 53,60% (6916/12902) | **56,16%** (7300/12997) |
+| Funções | 49,39% (1918/3883) | **52,85%** (2071/3918) |
+| Ramos | 47,44% (5339/11253) | **50,35%** (5744/11406) |
+
+Os totais do Rust incluem os próprios arquivos de teste, como na medição
+anterior.
+
+Maiores ganhos, em linhas:
+
+| Arquivo | Antes | Depois |
+|---|---|---|
+| `bridge/tauriBridge.ts` | 8,7% | 97,2% |
+| `components/modals/PowerBiImportModal.tsx` | 0% | 69,1% |
+| `lib/storage.ts` | 23,6% | 68,7% |
+| `updater.rs` | 71,7% | 87,1% |
+| `etl/raw.rs` | 76,2% | 88,4% |
+| `pbi/mod.rs` | 66,9% | 78,1% |
+
+### O que caiu
+
+- `lib/pbipExportPayload.ts`: linhas de 100% para 80,8%, funções de 100% para
+  85%. O arquivo cresceu com a montagem de páginas e visuais que antes ficava
+  no `Ribbon.tsx`; 5 linhas novas não têm teste.
+- `pbi/pbix.rs`: linhas de 85,5% para 84,7%.
+
+### O que continua descoberto
+
+- Rust: `lib.rs` (4,4%, comandos Tauri), `dax/pushdown/literal.rs` (39,4%),
+  `cli/mod.rs` (43,3%), `dax/visual_calcs/formula.rs` (52%),
+  `connectors/keyring_store.rs` (53%). Benches e testes com o projeto real são
+  `#[ignore]` e aparecem com 0%.
+- Frontend: `ReportPdfExportModal.tsx`, `chartOptions/other.ts` e
+  `lib/quickMeasures.ts` em 0%; `lib/intellisense.ts` 3%, `uiSlice.ts` 13,5%,
+  `aiClient.ts` 23,7%, `ReportView.tsx` 29,7%, `VisualCard.tsx` 37,8%.
+
+---
+
 # Cobertura de testes do crate Rust (`src-tauri`)
 
 ## v0.12, Rodada 4 (Frente I) — nova medição

@@ -181,7 +181,38 @@ export type VisualType =
   | 'matrix'
   | 'slicer'
   | 'action-button'
-  | 'textbox';
+  | 'textbox'
+  // --- v0.15 (Frente N): visuais do Power BI ---
+  | 'hundred-stacked-column'
+  | 'hundred-stacked-bar'
+  | 'ribbon'
+  | 'shape'
+  | 'image'
+  /** Visual do Power BI que o VetroBI não desenha: marcador que volta intacto na exportação. */
+  | 'unsupported';
+
+/** v0.15: origem de um visual importado, para a exportação `.pbip` sem perdas. */
+export interface VisualPbiSource {
+  /** `visualType` original. */
+  visualType: string;
+  /** Texto original do `visual.json` (só `.pbip`). */
+  rawText?: string;
+  /** O payload de exportação deste visual logo após a importação. */
+  baseline?: unknown;
+  /** Só `.pbix`, visuais não desenhados: campos por papel. */
+  projections?: { role: string; queryRefs: string[] }[];
+  shapeKind?: string;
+  shapeFill?: string;
+  imageDataUrl?: string;
+}
+
+export interface PagePbiSource {
+  rawText?: string;
+  baseline?: unknown;
+  /** Ids dos visuais importados; um deles fora da página foi excluído pelo usuário. */
+  visualIds: string[];
+}
+// --- fim v0.15 ---
 
 export interface ConditionalFormatRule {
   operator: '>' | '<' | '>=' | '<=' | '==' | 'between';
@@ -365,6 +396,7 @@ export interface Visual {
   dataConfig: VisualDataConfig;
   formatConfig: VisualFormatConfig;
   visualCalculations?: VisualCalculation[];
+  pbi?: VisualPbiSource;
 }
 
 export interface DrillthroughConfig {
@@ -410,6 +442,7 @@ export interface Page {
   canvasSize?: CanvasSizeConfig;
   /** v0.10 Rodada 2 (frente F): esta página pode ser usada como dica de ferramenta (Report Page Tooltip). */
   tooltipPage?: { enabled: boolean; fields?: string[] };
+  pbi?: PagePbiSource;
 }
 
 export interface Filter {
