@@ -48,16 +48,34 @@ function tooltipRowsHtml(
 export function buildColumnBarOption(p: CartesianBuildParams): Record<string, unknown> {
   const { visual, categories, series, colors, isYCurrency, currSymbol, theme, baseTooltip, axisCategoryLabel, isCurrencyField } = p;
   const formats = p.conditionalFormats ?? activeFormats(visual);
-  const isHorizontalBar = visual.type === 'bar' || visual.type === 'stacked-bar';
-  const isStacked = visual.type === 'stacked-column' || visual.type === 'stacked-bar';
+  const isPercent = visual.type === 'hundred-stacked-column' || visual.type === 'hundred-stacked-bar';
+  const isHorizontalBar = visual.type === 'bar' || visual.type === 'stacked-bar' || visual.type === 'hundred-stacked-bar';
+  const isStacked = isPercent || visual.type === 'stacked-column' || visual.type === 'stacked-bar';
+
+  // 100% empilhado: cada ponto vira a fatia da categoria (negativos entram
+  // pelo valor absoluto no total, para as fatias somarem 100%).
+  const totals = categories.map((_, i) => series.reduce((acc, s) => acc + Math.abs(s.data[i] ?? 0), 0));
+  const share = (v: number | null | undefined, i: number) => (v == null || !totals[i] ? null : (v / totals[i]) * 100);
+  const percentLabel = (v: number) => `${v.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%`;
 
   const seriesData = series.map(s => ({
     name: s.name,
     type: 'bar',
     stack: isStacked ? 'total' : undefined,
-    data: buildBarSeriesData(formats, s.name, s.data),
+    data: isPercent
+      ? buildBarSeriesData(formats, s.name, s.data).map((item: any, i: number) =>
+          item !== null && typeof item === 'object' ? { ...item, value: share(item.value, i) } : share(item, i)
+        )
+      : buildBarSeriesData(formats, s.name, s.data),
     itemStyle: { borderRadius: isHorizontalBar ? [0, 4, 4, 0] : [4, 4, 0, 0] },
-    label: isHorizontalBar
+    label: isPercent
+      ? {
+          show: visual.formatConfig.showDataLabels ?? false,
+          position: 'inside',
+          fontSize: 10,
+          formatter: (p: any) => (p.value === null || p.value === undefined ? '' : percentLabel(p.value)),
+        }
+      : isHorizontalBar
       ? {
           show: visual.formatConfig.showDataLabels ?? false,
           position: 'right',
@@ -83,7 +101,8 @@ export function buildColumnBarOption(p: CartesianBuildParams): Record<string, un
 
   const valueAxis = {
     type: 'value',
-    axisLabel: { fontSize: 10, color: theme.axisColor, formatter: yAxisValueFormatter(isYCurrency, currSymbol) },
+    ...(isPercent ? { max: 100 } : {}),
+    axisLabel: { fontSize: 10, color: theme.axisColor, formatter: isPercent ? percentLabel : yAxisValueFormatter(isYCurrency, currSymbol) },
     splitLine: { lineStyle: { type: 'dashed', color: theme.splitLineBorderColor } },
   };
   const categoryAxis = {
@@ -107,7 +126,15 @@ export function buildColumnBarOption(p: CartesianBuildParams): Record<string, un
         const titleHtml = isHorizontalBar
           ? `<div class="font-semibold mb-1" style="color:${theme.tooltipTitleColor}">${cat}</div>`
           : `<div style="font-weight:600;color:${theme.tooltipTitleColor};margin-bottom:4px;">${cat}</div>`;
-        return titleHtml + tooltipRowsHtml(params, theme, isYCurrency, isCurrencyField);
+        if (!isPercent) return titleHtml + tooltipRowsHtml(params, theme, isYCurrency, isCurrencyField);
+        // Valor real e a fatia, como no Power BI.
+        const rows = params.map(q => {
+          const raw = series[q.seriesIndex]?.data[q.dataIndex];
+          if (raw == null || q.value == null) return '';
+          const value = isYCurrency || isCurrencyField(q.seriesName) ? formatCurrency(raw) : formatNumber(raw);
+          return `<div class="text-xs" style="color:${theme.tooltipValueColor}"><span style="color:${q.color}">● ${q.seriesName}:</span> <b>${value}</b> (${percentLabel(q.value)})</div>`;
+        });
+        return titleHtml + rows.join('');
       },
     },
     ...(isHorizontalBar

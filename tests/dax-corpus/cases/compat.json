@@ -1,0 +1,752 @@
+{
+  "model": "vendas",
+  "category": "compat",
+  "cases": [
+    {
+      "id": "compat.calculate.two_filters_same_column_intersect",
+      "expr": "CALCULATE([Total Vendas], f_Vendas[Valor] > 30, f_Vendas[Valor] < 100)",
+      "expected": 306,
+      "source": "oracles/compat.py",
+      "notes": "dax.guide/CALCULATE: os filtros de um mesmo CALCULATE se somam (AND)."
+    },
+    {
+      "id": "compat.calculate.boolean_filter_inside_function",
+      "expr": "CALCULATE([Total Vendas], NOT(d_Produto[Categoria] = \"Papelaria\"))",
+      "expected": 920,
+      "source": "oracles/compat.py"
+    },
+    {
+      "id": "compat.calculate.multi_column_predicate",
+      "expr": "CALCULATE([Total Vendas], d_Produto[Categoria] = \"Informatica\" || d_Produto[Preco] < 5)",
+      "expected": 1015,
+      "source": "oracles/compat.py"
+    },
+    {
+      "id": "compat.calculate.all_fact_removes_dimension_filters",
+      "expr": "CALCULATE([Total Vendas], ALL(f_Vendas))",
+      "expected": 1135,
+      "source": "sqlbi.com/articles/expanded-tables-in-dax",
+      "filters": [
+        {
+          "table": "d_Produto",
+          "column": "Categoria",
+          "values": [
+            "Papelaria"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "compat.calculate.allexcept_keeps_listed_column",
+      "expr": "CALCULATE([Total Vendas], ALLEXCEPT(f_Vendas, d_Cliente[Cidade]))",
+      "expected": 214,
+      "source": "oracles/compat.py",
+      "filters": [
+        {
+          "table": "d_Produto",
+          "column": "Categoria",
+          "values": [
+            "Papelaria"
+          ]
+        },
+        {
+          "table": "d_Cliente",
+          "column": "Cidade",
+          "values": [
+            "Londrina"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "compat.calculate.allcrossfiltered",
+      "expr": "CALCULATE([Total Vendas], ALLCROSSFILTERED(f_Vendas))",
+      "expected": 1135,
+      "source": "learn.microsoft.com/dax/allcrossfiltered-function-dax",
+      "filters": [
+        {
+          "table": "d_Cliente",
+          "column": "Cidade",
+          "values": [
+            "Londrina"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "compat.calculate.allnoblankrow_modifier",
+      "expr": "CALCULATE([Total Vendas], ALLNOBLANKROW(d_Produto))",
+      "expected": 1135,
+      "source": "learn.microsoft.com/dax/allnoblankrow-function-dax",
+      "filters": [
+        {
+          "table": "d_Produto",
+          "column": "Categoria",
+          "values": [
+            "Papelaria"
+          ]
+        }
+      ],
+      "notes": "Sem membro em branco, ALLNOBLANKROW como modificador equivale a ALL."
+    },
+    {
+      "id": "compat.calculate.unknown_filter_function_is_error",
+      "expr": "CALCULATE([Total Vendas], NOPE(d_Produto[Categoria]))",
+      "expected": {
+        "error": true
+      },
+      "source": "função inexistente"
+    },
+    {
+      "id": "compat.calculate.unsupported_argument_is_error",
+      "expr": "CALCULATE([Total Vendas], 1)",
+      "expected": {
+        "error": true
+      },
+      "source": "dax.guide/CALCULATE: o filtro precisa testar uma coluna"
+    },
+    {
+      "id": "compat.iserror.no_argument_is_error",
+      "expr": "ISERROR()",
+      "expected": {
+        "error": true
+      },
+      "source": "dax.guide/ISERROR: um argumento"
+    },
+    {
+      "id": "compat.time.hour",
+      "expr": "HOUR(TIME(14, 5, 9))",
+      "expected": 14,
+      "source": "learn.microsoft.com/dax/time-function-dax"
+    },
+    {
+      "id": "compat.time.minute",
+      "expr": "MINUTE(TIME(14, 5, 9))",
+      "expected": 5,
+      "source": "learn.microsoft.com/dax/minute-function-dax"
+    },
+    {
+      "id": "compat.time.second",
+      "expr": "SECOND(TIME(14, 5, 9))",
+      "expected": 9,
+      "source": "learn.microsoft.com/dax/second-function-dax"
+    },
+    {
+      "id": "compat.time.hour_overflow_wraps",
+      "expr": "HOUR(TIME(27, 0, 0))",
+      "expected": 3,
+      "source": "learn.microsoft.com/dax/time-function-dax",
+      "notes": "Learn: hora acima de 23 é dividida por 24 e o resto é a hora."
+    },
+    {
+      "id": "compat.time.minute_overflow",
+      "expr": "MINUTE(TIME(0, 750, 0))",
+      "expected": 30,
+      "source": "learn.microsoft.com/dax/time-function-dax",
+      "notes": "Learn, exemplo TIME(0,750,0) = 12:30."
+    },
+    {
+      "id": "compat.time.fraction_of_day",
+      "expr": "TIME(6, 0, 0) * 1",
+      "expected": 0.25,
+      "source": "learn.microsoft.com/dax/time-function-dax"
+    },
+    {
+      "id": "compat.time.date_plus_time",
+      "expr": "(DATE(2024, 1, 1) + TIME(12, 0, 0)) * 1",
+      "expected": 45292.5,
+      "source": "oracles/compat.py"
+    },
+    {
+      "id": "compat.time.timevalue_ampm",
+      "expr": "HOUR(TIMEVALUE(\"2:30 PM\"))",
+      "expected": 14,
+      "source": "learn.microsoft.com/dax/timevalue-function-dax"
+    },
+    {
+      "id": "compat.time.timevalue_ignores_date",
+      "expr": "MINUTE(TIMEVALUE(\"2024-03-05 08:45:00\"))",
+      "expected": 45,
+      "source": "learn.microsoft.com/dax/timevalue-function-dax"
+    },
+    {
+      "id": "compat.time.hour_of_text",
+      "expr": "HOUR(\"17:45:30\")",
+      "expected": 17,
+      "source": "learn.microsoft.com/dax/hour-function-dax"
+    },
+    {
+      "id": "compat.time.utcnow_is_recent",
+      "expr": "YEAR(UTCNOW()) >= 2026",
+      "expected": true,
+      "source": "learn.microsoft.com/dax/utcnow-function-dax"
+    },
+    {
+      "id": "compat.time.utctoday_is_a_date",
+      "expr": "DATEDIFF(UTCTODAY(), UTCNOW(), DAY)",
+      "expected": 0,
+      "source": "learn.microsoft.com/dax/utctoday-function-dax"
+    },
+    {
+      "id": "compat.table.constructor_sum",
+      "expr": "SUMX({1, 2, 3}, [Value])",
+      "expected": 6,
+      "source": "dax.guide/op/table-constructor"
+    },
+    {
+      "id": "compat.table.constructor_tuples",
+      "expr": "SUMX({(1, 10), (2, 20)}, [Value1] * [Value2])",
+      "expected": 50,
+      "source": "dax.guide/op/table-constructor"
+    },
+    {
+      "id": "compat.table.constructor_treatas",
+      "expr": "CALCULATE([Total Vendas], TREATAS({\"Papelaria\"}, d_Produto[Categoria]))",
+      "expected": 215,
+      "source": "oracles/compat.py"
+    },
+    {
+      "id": "compat.table.in_table_expression",
+      "expr": "CALCULATE([Total Vendas], d_Produto[Categoria] IN VALUES(d_Produto[Categoria]))",
+      "expected": 1135,
+      "source": "oracles/compat.py"
+    },
+    {
+      "id": "compat.table.datesmtd_as_table",
+      "expr": "COUNTROWS(DATESMTD(d_Calendario[Data]))",
+      "expected": 14,
+      "source": "learn.microsoft.com/dax/datesmtd-function-dax",
+      "filters": [
+        {
+          "table": "d_Calendario",
+          "column": "Data",
+          "values": [
+            "2025-02-14"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "compat.table.datesbetween_as_table",
+      "expr": "COUNTROWS(DATESBETWEEN(d_Calendario[Data], DATE(2024, 1, 10), DATE(2024, 1, 19)))",
+      "expected": 10,
+      "source": "learn.microsoft.com/dax/datesbetween-function-dax"
+    },
+    {
+      "id": "compat.table.row",
+      "expr": "SUMX(ROW(\"a\", 2, \"b\", 3), [a] * [b])",
+      "expected": 6,
+      "source": "learn.microsoft.com/dax/row-function-dax"
+    },
+    {
+      "id": "compat.table.generate",
+      "expr": "COUNTROWS(GENERATE(VALUES(d_Cliente[Cidade]), CALCULATETABLE(VALUES(d_Cliente[Cliente]))))",
+      "expected": 3,
+      "source": "learn.microsoft.com/dax/generate-function-dax",
+      "notes": "Uma linha por (cidade, cliente da cidade)."
+    },
+    {
+      "id": "compat.table.generate_drops_empty",
+      "expr": "COUNTROWS(GENERATE(VALUES(d_Cliente[ClienteID]), FILTER({1, 2}, [Value] < d_Cliente[ClienteID])))",
+      "expected": 3,
+      "source": "oracles/compat.py"
+    },
+    {
+      "id": "compat.table.generateall_keeps_empty",
+      "expr": "COUNTROWS(GENERATEALL(VALUES(d_Cliente[ClienteID]), FILTER({1, 2}, [Value] < d_Cliente[ClienteID])))",
+      "expected": 4,
+      "source": "learn.microsoft.com/dax/generateall-function-dax"
+    },
+    {
+      "id": "compat.table.groupby_currentgroup",
+      "expr": "MAXX(GROUPBY(f_Vendas, d_Produto[Categoria], \"t\", SUMX(CURRENTGROUP(), f_Vendas[Valor])), [t])",
+      "expected": 920,
+      "source": "learn.microsoft.com/dax/groupby-function-dax"
+    },
+    {
+      "id": "compat.table.groupby_rejects_plain_aggregate",
+      "expr": "COUNTROWS(GROUPBY(f_Vendas, d_Produto[Categoria], \"t\", SUM(f_Vendas[Valor])))",
+      "expected": {
+        "error": true
+      },
+      "source": "learn.microsoft.com/dax/groupby-function-dax"
+    },
+    {
+      "id": "compat.table.naturalinnerjoin",
+      "expr": "COUNTROWS(NATURALINNERJOIN(SELECTCOLUMNS({1, 2, 3}, \"k\", [Value]), SELECTCOLUMNS({2, 3, 4}, \"k\", [Value])))",
+      "expected": 2,
+      "source": "learn.microsoft.com/dax/naturalinnerjoin-function-dax"
+    },
+    {
+      "id": "compat.table.naturalleftouterjoin",
+      "expr": "COUNTROWS(NATURALLEFTOUTERJOIN(SELECTCOLUMNS({1, 2, 3}, \"k\", [Value]), SELECTCOLUMNS({2, 3, 4}, \"k\", [Value])))",
+      "expected": 3,
+      "source": "learn.microsoft.com/dax/naturalleftouterjoin-function-dax"
+    },
+    {
+      "id": "compat.table.filters_of_filtered_column",
+      "expr": "COUNTROWS(FILTERS(d_Produto[Categoria]))",
+      "expected": 1,
+      "source": "learn.microsoft.com/dax/filters-function-dax",
+      "filters": [
+        {
+          "table": "d_Produto",
+          "column": "Categoria",
+          "values": [
+            "Papelaria"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "compat.table.filters_of_unfiltered_column",
+      "expr": "COUNTROWS(FILTERS(d_Produto[Categoria]))",
+      "expected": 2,
+      "source": "learn.microsoft.com/dax/filters-function-dax"
+    },
+    {
+      "id": "compat.table.allnoblankrow",
+      "expr": "COUNTROWS(ALLNOBLANKROW(d_Produto[Categoria]))",
+      "expected": 2,
+      "source": "learn.microsoft.com/dax/allnoblankrow-function-dax",
+      "filters": [
+        {
+          "table": "d_Produto",
+          "column": "Categoria",
+          "values": [
+            "Papelaria"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "compat.table.evaluateandlog",
+      "expr": "EVALUATEANDLOG([Total Vendas], \"x\")",
+      "expected": 1135,
+      "source": "learn.microsoft.com/dax/evaluateandlog-function-dax"
+    },
+    {
+      "id": "compat.info.contains_true",
+      "expr": "CONTAINS(d_Cliente, d_Cliente[Cliente], \"Ana\", d_Cliente[Cidade], \"Curitiba\")",
+      "expected": true,
+      "source": "learn.microsoft.com/dax/contains-function-dax"
+    },
+    {
+      "id": "compat.info.contains_false",
+      "expr": "CONTAINS(d_Cliente, d_Cliente[Cliente], \"Ana\", d_Cliente[Cidade], \"Londrina\")",
+      "expected": false,
+      "source": "learn.microsoft.com/dax/contains-function-dax"
+    },
+    {
+      "id": "compat.info.isafter_asc",
+      "expr": "ISAFTER(2, 1, ASC)",
+      "expected": true,
+      "source": "learn.microsoft.com/dax/isafter-function-dax"
+    },
+    {
+      "id": "compat.info.isafter_equal",
+      "expr": "ISAFTER(1, 1)",
+      "expected": false,
+      "source": "learn.microsoft.com/dax/isafter-function-dax"
+    },
+    {
+      "id": "compat.info.isonorafter_equal",
+      "expr": "ISONORAFTER(1, 1)",
+      "expected": true,
+      "source": "learn.microsoft.com/dax/isonorafter-function-dax"
+    },
+    {
+      "id": "compat.info.isafter_desc_second_key",
+      "expr": "ISAFTER(1, 1, ASC, 2, 5, DESC)",
+      "expected": true,
+      "source": "learn.microsoft.com/dax/isafter-function-dax"
+    },
+    {
+      "id": "compat.info.customdata_blank",
+      "expr": "CUSTOMDATA()",
+      "expected": null,
+      "source": "learn.microsoft.com/dax/customdata-function-dax",
+      "notes": "Learn: BLANK quando CustomData não foi informado."
+    },
+    {
+      "id": "compat.time.firstnonblankvalue",
+      "expr": "FIRSTNONBLANKVALUE(d_Calendario[Data], [Total Vendas])",
+      "expected": 25,
+      "source": "learn.microsoft.com/dax/firstnonblankvalue-function-dax"
+    },
+    {
+      "id": "compat.time.lastnonblankvalue",
+      "expr": "LASTNONBLANKVALUE(d_Calendario[Data], [Total Vendas])",
+      "expected": 150,
+      "source": "learn.microsoft.com/dax/lastnonblankvalue-function-dax"
+    },
+    {
+      "id": "compat.rollup.addissubtotal_rows",
+      "expr": "COUNTROWS(SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(d_Produto[Categoria], \"t\"), \"v\", [Total Vendas]))",
+      "expected": 3,
+      "source": "learn.microsoft.com/dax/rollupaddissubtotal-function-dax"
+    },
+    {
+      "id": "compat.rollup.addissubtotal_total_row",
+      "expr": "SUMX(FILTER(SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(d_Produto[Categoria], \"t\"), \"v\", [Total Vendas]), [t]), [v])",
+      "expected": 1135,
+      "source": "learn.microsoft.com/dax/rollupaddissubtotal-function-dax"
+    },
+    {
+      "id": "compat.rollup.addissubtotal_detail_rows",
+      "expr": "SUMX(FILTER(SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(d_Produto[Categoria], \"t\"), \"v\", [Total Vendas]), NOT([t])), [v])",
+      "expected": 1135,
+      "source": "learn.microsoft.com/dax/rollupaddissubtotal-function-dax"
+    },
+    {
+      "id": "compat.rollup.two_levels_rows",
+      "expr": "COUNTROWS(SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(d_Produto[Categoria], \"tc\", d_Cliente[Cidade], \"ty\"), \"v\", [Total Vendas]))",
+      "expected": 7,
+      "source": "learn.microsoft.com/dax/rollupaddissubtotal-function-dax"
+    },
+    {
+      "id": "compat.rollup.two_levels_category_subtotals",
+      "expr": "SUMX(FILTER(SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(d_Produto[Categoria], \"tc\", d_Cliente[Cidade], \"ty\"), \"v\", [Total Vendas]), [ty] && NOT([tc])), [v])",
+      "expected": 1135,
+      "source": "learn.microsoft.com/dax/rollupaddissubtotal-function-dax"
+    },
+    {
+      "id": "compat.rollup.rollupgroup",
+      "expr": "COUNTROWS(SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(ROLLUPGROUP(d_Produto[Categoria], d_Cliente[Cidade]), \"t\"), \"v\", [Total Vendas]))",
+      "expected": 5,
+      "source": "learn.microsoft.com/dax/rollupgroup-function-dax"
+    },
+    {
+      "id": "compat.rollup.summarize_rows",
+      "expr": "COUNTROWS(SUMMARIZE(f_Vendas, ROLLUP(d_Produto[Categoria]), \"v\", [Total Vendas], \"t\", ISSUBTOTAL(d_Produto[Categoria])))",
+      "expected": 3,
+      "source": "learn.microsoft.com/dax/summarize-function-dax"
+    },
+    {
+      "id": "compat.rollup.summarize_issubtotal",
+      "expr": "SUMX(FILTER(SUMMARIZE(f_Vendas, ROLLUP(d_Produto[Categoria]), \"v\", [Total Vendas], \"t\", ISSUBTOTAL(d_Produto[Categoria])), [t]), [v])",
+      "expected": 1135,
+      "source": "learn.microsoft.com/dax/issubtotal-function-dax"
+    },
+    {
+      "id": "compat.rollup.ignore_measure",
+      "expr": "COUNTROWS(SUMMARIZECOLUMNS(d_Calendario[Ano], \"v\", CALCULATE([Total Vendas], d_Calendario[Ano] = 1900), \"c\", IGNORE(1)))",
+      "expected": null,
+      "source": "learn.microsoft.com/dax/ignore-function-dax",
+      "notes": "Todas as expressões não ignoradas são BLANK, então nenhuma linha sobra."
+    },
+    {
+      "id": "compat.info.tables_rows",
+      "expr": "COUNTROWS(INFO.TABLES())",
+      "expected": 6,
+      "source": "learn.microsoft.com/dax/info-tables-function-dax"
+    },
+    {
+      "id": "compat.info.view_columns_of_table",
+      "expr": "COUNTROWS(FILTER(INFO.VIEW.COLUMNS(), [Table] = \"f_Vendas\"))",
+      "expected": 7,
+      "source": "learn.microsoft.com/dax/info-view-columns-function-dax"
+    },
+    {
+      "id": "compat.info.view_measures_rows",
+      "expr": "COUNTROWS(INFO.VIEW.MEASURES())",
+      "expected": 4,
+      "source": "learn.microsoft.com/dax/info-view-measures-function-dax"
+    },
+    {
+      "id": "compat.info.measures_rows",
+      "expr": "COUNTROWS(INFO.MEASURES())",
+      "expected": 4,
+      "source": "learn.microsoft.com/dax/info-measures-function-dax"
+    },
+    {
+      "id": "compat.info.relationships_rows",
+      "expr": "COUNTROWS(INFO.RELATIONSHIPS())",
+      "expected": 3,
+      "source": "learn.microsoft.com/dax/info-relationships-function-dax"
+    },
+    {
+      "id": "compat.info.view_relationships_from",
+      "expr": "COUNTROWS(FILTER(INFO.VIEW.RELATIONSHIPS(), [FromTable] = \"f_Vendas\"))",
+      "expected": 3,
+      "source": "learn.microsoft.com/dax/info-view-relationships-function-dax"
+    },
+    {
+      "id": "compat.info.columns_join_tables",
+      "expr": "COUNTROWS(NATURALLEFTOUTERJOIN(SELECTCOLUMNS(INFO.COLUMNS(), \"TableID\", [TableID]), SELECTCOLUMNS(INFO.TABLES(), \"TableID\", [ID])))",
+      "expected": 21,
+      "source": "learn.microsoft.com/dax/info-columns-function-dax"
+    },
+    {
+      "id": "compat.stat.cot",
+      "expr": "COT(1.2)",
+      "expected": 0.38877956936820496,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.acot",
+      "expr": "ACOT(-2)",
+      "expected": 2.677945044588987,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.coth",
+      "expr": "COTH(0.5)",
+      "expected": 2.163953413738653,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.acoth",
+      "expr": "ACOTH(3)",
+      "expected": 0.34657359027997264,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.norm_dist_cdf",
+      "expr": "NORM.DIST(42, 40, 1.5, TRUE)",
+      "expected": 0.9087887802741321,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.norm_dist_pdf",
+      "expr": "NORM.DIST(42, 40, 1.5, FALSE)",
+      "expected": 0.10934004978399577,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.norm_s_dist_far_tail",
+      "expr": "NORM.S.DIST(-7, TRUE)",
+      "expected": 1.279812543885835e-12,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.norm_inv",
+      "expr": "NORM.INV(0.908789, 40, 1.5)",
+      "expected": 42.00000200956616,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.norm_s_inv_tail",
+      "expr": "NORM.S.INV(0.000001)",
+      "expected": -4.753424308822899,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.t_dist_cdf",
+      "expr": "T.DIST(-1.3, 7, TRUE)",
+      "expected": 0.11738391769618862,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.t_dist_pdf",
+      "expr": "T.DIST(1.3, 7, FALSE)",
+      "expected": 0.16209295508952073,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.t_dist_rt",
+      "expr": "T.DIST.RT(2.1, 12)",
+      "expected": 0.028772469367475562,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.t_dist_2t",
+      "expr": "T.DIST.2T(1.96, 60)",
+      "expected": 0.0546449297365293,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.t_inv",
+      "expr": "T.INV(0.75, 2)",
+      "expected": 0.8164965809277261,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.t_inv_2t",
+      "expr": "T.INV.2T(0.05, 10)",
+      "expected": 2.228138851986274,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.chisq_dist_cdf",
+      "expr": "CHISQ.DIST(2.5, 3, TRUE)",
+      "expected": 0.5247089166569795,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.chisq_dist_pdf",
+      "expr": "CHISQ.DIST(2.5, 3, FALSE)",
+      "expected": 0.1807223926681813,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.chisq_dist_rt",
+      "expr": "CHISQ.DIST.RT(18.307, 10)",
+      "expected": 0.05000058909139812,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.chisq_inv",
+      "expr": "CHISQ.INV(0.93, 5)",
+      "expected": 10.191027908788495,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.chisq_inv_rt",
+      "expr": "CHISQ.INV.RT(0.05, 10)",
+      "expected": 18.30703805327515,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.beta_dist_cdf_bounds",
+      "expr": "BETA.DIST(2, 8, 10, TRUE, 1, 3)",
+      "expected": 0.6854705810546875,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.beta_dist_pdf",
+      "expr": "BETA.DIST(0.4, 2, 3, FALSE)",
+      "expected": 1.7279999999999998,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.beta_inv",
+      "expr": "BETA.INV(0.685, 8, 10, 1, 3)",
+      "expected": 1.9996829470240116,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.expon_cdf",
+      "expr": "EXPON.DIST(0.2, 10, TRUE)",
+      "expected": 0.8646647167633873,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.expon_pdf",
+      "expr": "EXPON.DIST(0.2, 10, FALSE)",
+      "expected": 1.353352832366127,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.poisson_cdf",
+      "expr": "POISSON.DIST(2, 5, TRUE)",
+      "expected": 0.12465201948308108,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.poisson_pmf",
+      "expr": "POISSON.DIST(2, 5, FALSE)",
+      "expected": 0.08422433748856832,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.confidence_norm",
+      "expr": "CONFIDENCE.NORM(0.05, 2.5, 50)",
+      "expected": 0.6929519121748389,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.confidence_t",
+      "expr": "CONFIDENCE.T(0.05, 1, 50)",
+      "expected": 0.28419685549572987,
+      "source": "oracles/compat.py (scipy.stats)",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.stat.norm_inv_domain_error",
+      "expr": "NORM.S.INV(1.5)",
+      "expected": {
+        "error": true
+      },
+      "source": "learn.microsoft.com/dax/norm-s-inv-function-dax"
+    },
+    {
+      "id": "compat.stat.rank_eq_desc",
+      "expr": "RANK.EQ(150, f_Vendas[Valor])",
+      "expected": 3,
+      "source": "learn.microsoft.com/dax/rank-eq-function-dax"
+    },
+    {
+      "id": "compat.stat.rank_eq_asc",
+      "expr": "RANK.EQ(150, f_Vendas[Valor], ASC)",
+      "expected": 9,
+      "source": "learn.microsoft.com/dax/rank-eq-function-dax"
+    },
+    {
+      "id": "compat.stat.rank_eq_missing_is_blank",
+      "expr": "RANK.EQ(151, f_Vendas[Valor])",
+      "expected": null,
+      "source": "learn.microsoft.com/dax/rank-eq-function-dax"
+    },
+    {
+      "id": "compat.fin.cumipmt_year2",
+      "expr": "CUMIPMT(0.09 / 12, 30 * 12, 125000, 13, 24, 0)",
+      "expected": -11135.232130750846,
+      "source": "learn.microsoft.com/dax/cumipmt-function-dax",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.fin.cumipmt_advance",
+      "expr": "CUMIPMT(0.01, 12, 1000, 1, 3, 1)",
+      "expected": -17.45213015919002,
+      "source": "oracles/compat.py",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.fin.cumprinc_first_month",
+      "expr": "CUMPRINC(0.09 / 12, 30 * 12, 125000, 1, 1, 0)",
+      "expected": -68.27827118097673,
+      "source": "learn.microsoft.com/dax/cumprinc-function-dax",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.fin.ispmt",
+      "expr": "ISPMT(0.1 / 12, 1, 3 * 12, 8000000)",
+      "expected": -64814.81481481482,
+      "source": "learn.microsoft.com/dax/ispmt-function-dax",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.fin.pduration",
+      "expr": "PDURATION(0.025, 2000, 2200)",
+      "expected": 3.859866162622662,
+      "source": "learn.microsoft.com/dax/pduration-function-dax",
+      "tolerance": 1e-09
+    },
+    {
+      "id": "compat.fin.rri",
+      "expr": "RRI(96, 10000, 11000)",
+      "expected": 0.0009933073762913303,
+      "source": "learn.microsoft.com/dax/rri-function-dax",
+      "tolerance": 1e-09
+    }
+  ]
+}

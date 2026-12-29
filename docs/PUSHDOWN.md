@@ -1,123 +1,117 @@
-# Pushdown DuckDB — estado (v0.14 Rodada 1, Frente H)
+# Pushdown DuckDB — estado (v0.15, frente L)
 
-Módulo: `src-tauri/src/dax/pushdown/`. Ponto de chamada:
-`src-tauri/src/dax/query_planner::execute_visual_query_with_conn`. Regra de
-ouro: o resultado (categorias, séries, `category_keys`/`legend_keys`, BLANK,
-membro "(Em branco)"/"Sem dados", agrupamento de texto sem diferenciar
-maiúsculas, ordenação) tem que ser IDÊNTICO ao do motor DAX genérico; na
-dúvida, `try_pushdown` recusa com uma mensagem de motivo e
-`execute_visual_query_with_conn` cai para o motor DAX sem aproximar.
+Módulo: `src-tauri/src/dax/pushdown/`, chamado por
+`query_planner::execute_visual_query_with_conn`. Regra de ouro: categorias,
+séries, chaves, BLANK e ordenação **idênticos** aos do motor DAX. O que não
+pode ser expresso com exatidão é recusado com um motivo (visível no
+Performance Analyzer) e o motor responde. `VETROBI_PUSHDOWN=0` desliga.
 
-## Suportado (Pushdown 2, rodada 1 + rodada 2 — partes de data)
+## Como funciona
 
-1. **Legenda / segunda dimensão** (`legend_field`) — grade categoria x
-   legenda com `GROUP BY cat, leg`, uma série por membro de legenda. O
-   `Joiner` agora junta até 2 tabelas extras (categoria + legenda), não só
-   1. Particularidade importante: uma legenda BRANCA (FK órfã ou valor
-      branco na própria coluna) é EXCLUÍDA da computação inteira — não vira
-      um "Sem dados" como a categoria —, porque o ramo de legenda do motor
-      DAX nunca inclui um membro de legenda branco em `leg_entries`, então
-      nenhuma linha com legenda branca entra em NENHUMA célula. Testado em
-      `legend_field_blank_legend_excluded_entirely_not_folded_into_sem_dados`.
-   - Recusa quando: Date em qualquer eixo, `sortByColumn` em qualquer eixo
-     (combinação fora de escopo), colisão de maiúsculas/minúsculas em
-     texto, mais de 2 tabelas extras.
-2. **`sortByColumn`** na categoria (ex.: "Janeiro".."Dezembro" ordenado pelo
-   número do mês, não alfabeticamente). `GROUP BY cat, sort_col ORDER BY
-   (cat IS NULL) DESC, sort_col ASC`.
-   - Recusa quando: a coluna de ordenação tem um valor em branco para um
-     valor de categoria NÃO branco (o motor genérico cai para a própria
-     chave da categoria linha a linha — um único `ORDER BY` SQL não
-     expressa esse fallback por linha), ou a coluna de ordenação é
-     Date/Currency, ou é combinada com `legend_field`.
-3. **Medidas compostas** — `+`, `-`, `*`, `/` e `DIVIDE(num, den, [alt])`
-   combinando (recursivamente) agregações simples (`SUM`/`COUNT`/
-   `COUNTROWS`/`DISTINCTCOUNT`/`MIN`/`MAX`/`AVERAGE`), cada uma opcionalmente
-   dentro de um `CALCULATE` com filtro simples — ex.: `DIVIDE(SUM(a) -
-   SUM(b), SUM(a))`. Tradução recursiva em
-   `pushdown::translate::translate_measure_body`, espelhando
-   `DaxValue::dax_add/sub/mul/div` e a semântica de `DIVIDE` (BLANK/denominador
-   zero -> alternativa, default BLANK).
-   - Recusa qualquer forma fora desse subconjunto (referência a outra
-     medida, `FILTER`/`SUMX` com tabela, etc.) — ver
-     `composite_measure_unsupported_shape_rejects_and_dax_fallback_is_correct`.
-4. **Partes de data / hierarquia automática** (`category_levels` com UM
-   nível, `date_part` = "year"/"quarter"/"month"/"day") — `GROUP BY
-   EXTRACT(<PARTE> FROM col)`, via `pushdown::datetime::date_part_sql_expr`.
-   Espelha `query_planner::date_part_of` bit a bit: o rótulo é o NÚMERO em
-   texto ("3", nunca "Março" — o motor genérico também não produz nome de
-   mês, só o número; é o frontend (`formatDatePartLabel` em
-   `src/lib/drill.ts`) que deriva o nome a partir da chave tipada), a
-   ordenação é numérica, data em branco vira rótulo vazio + chave `null`
-   (não "Sem dados" — essa é uma regra só do eixo categoria "normal"),
-   funciona para datas antes de 1900 (serial negativo).
-   - Recusa quando: `category_levels` com 2+ níveis (drill/"expandir todos
-     os níveis" — fica inteiro no motor DAX, ver item "Matriz e drill"),
-     um nível sem `date_part` (nível simples), `date_part` desconhecido, ou
-     a coluna não é Date.
-5. **`between` em Date** — os dois limites convertidos para
-   `TO_TIMESTAMP(...)` via `pushdown::datetime::serial_to_sql_literal`
-   (aceita serial DAX cru OU string ISO, as duas formas que
-   `DaxValue::from_json_as` aceita para uma coluna Date), comparável
-   direto contra a coluna `DATE`/`TIMESTAMP` nativa do DuckDB. Funciona
-   para datas antes de 1900 (segundos de época negativos — é só aritmética,
-   sem tabela de calendário).
-6. **`between` em Text** — usa a ordenação REAL que o filtro de intervalo do
-   motor genérico usa (`FilterContext::range_filters` compara via
-   `ValueKey::Text`, que já dobra para minúsculas e corta espaços em
-   `DaxValue::value_key()`), não a comparação `<`/`>` sem diferenciar caixa
-   dos operadores escalares do DAX (essa, sim, é case-sensitive —
-   `evaluator::compare_dax_values`). Reusa `literal::text_norm_sql`/
-   `text_norm_literal` (já existentes para `=`/`IN`).
-7. **Agrupamento por Currency** — a coluna crua do DuckDB guarda o decimal
-   puro (não o inteiro ×10 000 do `DaxValue::Currency`), então o `GROUP BY`
-   usa `ROUND(CAST(col AS DOUBLE) * 10000.0) / 10000.0`
-   (`pushdown::group_expr_for_type`) para igualar a mesma granularidade de
-   4 casas decimais — sem isso, dois valores crus a menos de meio centavo
-   de distância (ex. 19,99001 e 19,98999) virariam duas categorias no SQL
-   em vez de uma só, como o motor DAX produz. Filtros (`=`/`IN`/`between`)
-   em coluna Currency continuam recusados — só o agrupamento foi pedido.
+- O DuckDB só calcula **agregações** (folhas). O resto da medida (aritmética,
+  `VAR`, `IF`, `SWITCH`, `DIVIDE`) é avaliado pelo próprio motor sobre esses
+  valores, e todo `FilterContext` (filtros do visual, `CALCULATE`,
+  inteligência de tempo) é o do motor, traduzido em condições.
+- Medidas que referenciam medidas são expandidas; folhas iguais são
+  compartilhadas. `SUMX`/`AVERAGEX`/`MINX`/`MAXX`/`COUNTX` funcionam sobre a
+  tabela fato (expressão de linha) e sobre `VALUES(Dimensão[coluna])`.
+- **Uma varredura por tabela fato** (`cube.rs`): um `GROUP BY` pelas coisas que
+  os filtros leem (um booleano por filtro, ou a própria coluna-chave quando há
+  mais de 4 filtros sobre ela); as agregações filtradas são somadas em Rust
+  sobre os grupos. O SQL cresce com o número de filtros distintos, não com
+  células × medidas. `DISTINCTCOUNT` não é somável: fica com uma coluna
+  `FILTER (WHERE ...)` por folha, em lotes de 64.
+- Modo agrupado (os eixos entram no `GROUP BY`) quando nenhum filtro muda de
+  categoria para categoria; senão, cada célula é compilada com o seu contexto
+  (relacionamento bidirecional no eixo, modificador sobre o eixo,
+  `DATEADD`, eixo desconectado).
 
-`between` (filtro "Entre") em colunas Integer/Decimal/Boolean já existia
-(v0.11 Frente H); não mudou nesta rodada.
+## Escolha do caminho (`cost.rs`)
 
-## Deixado de fora (continua no motor DAX) — e por quê
+Os dois caminhos dão os mesmos valores; a escolha só prevê o tempo, e acontece
+**antes** de compilar qualquer coisa. O que decide não é o número de linhas, é
+quantas vezes o motor teria de reavaliar a medida:
 
-- **Agrupamento simples (sem `date_part`) por Date**: a coluna de categoria
-  "normal" (`x_axis_field` direto, sem hierarquia) continua recusando Date —
-  precisaria de uma regra de rótulo/ordenação própria (formato de data
-  completo, não o número EXTRACT) que não foi pedida nesta rodada.
-- **Matriz e drill** (`matrix_rows`, ou `category_levels` com 2+ níveis —
-  "expandir todos os níveis"): a V014 pede isso só "onde o subtotal é
-  recalculado pelo motor em cada nó (nunca somando os filhos)". Em SQL isso
-  corresponderia a `GROUP BY ROLLUP(nivel1, nivel2, ...)`, que de fato
-  recalcula cada subtotal a partir das linhas brutas — o que funcionaria até
-  para `AVERAGE`/`DISTINCTCOUNT`, que não são somáveis. Mas a estrutura de
-  resultado (`NativeMatrixResult`, árvore com expand/collapse por caminho,
-  subtotal de coluna independente do de linha, `matrix_expanded`/
-  `matrix_collapsed`/`matrix_column_*`) é bem mais rica que o grid
-  categoria/legenda deste módulo, e replicar seu contrato exatamente
-  (inclusive export, frente I) arriscaria o "nunca aproxima". Como a V014
-  explicitamente permite deixar a matriz no motor DAX quando não há
-  garantia, essa é a escolha — documentada aqui em vez de uma tentativa
-  parcial sem teste diferencial completo.
-- **Filtros `=`/`IN`/`CALCULATE` em coluna Currency**: ver item 7 acima —
-  precisariam da mesma quantização de 4 casas decimais em todo literal, sem
-  teste diferencial dedicado ainda; só o `GROUP BY` foi coberto.
+- **motor** ≈ avaliações × (40 µs + 0,02 µs × linhas) + agregações × linhas ×
+  0,28 µs, com avaliações = categorias × agregações que a medida expande
+  (iterar `VALUES(coluna)` multiplica pelos valores da coluna);
+- **DuckDB** ≈ 12 ms + 70 µs × categorias + 8 µs × avaliações + 3 µs × linhas
+  (metade a partir de 250 mil linhas, quando a leitura é paralela).
 
-## Teste diferencial e bench
+O DuckDB só é usado quando vence por 15%. Motivo da recusa: `o motor é mais
+rápido neste visual`. Na prática, cartões e medidas leves ficam no motor, e
+medidas pesadas sobre várias categorias vão para o DuckDB mesmo num modelo
+pequeno. Colunas simples e medidas feitas só de agregações continuam sempre no
+DuckDB, como na v0.14.
 
-- `pushdown/tests_differential.rs`: todo item novo tem pelo menos um caso de
-  aceitação (paridade bit-a-bit com o motor DAX, incluindo `category_keys`/
-  `legend_keys`) e um caso de recusa (a combinação fora de escopo cai para o
-  motor DAX com o mesmo resultado). `pushdown/datetime.rs` tem testes
-  unitários próprios para a conversão serial<->SQL (sem precisar de conexão
-  DuckDB), incluindo uma data antes de 1900.
-- `pushdown/bench.rs`, release, 1M linhas:
-  - `bench_pushdown_vs_dax_1_million_rows` (agrupamento simples, já
-    existente): pushdown ~6-14 ms vs motor DAX ~165-389 ms.
-  - `bench_legend_pushdown_vs_dax_1_million_rows` (100 categorias x 10
-    legendas): pushdown ~26-110 ms vs motor DAX ~16,7-42,5 s.
-  - `bench_date_part_year_pushdown_vs_dax_1_million_rows` (GROUP BY year,
-    ~27 anos distintos): pushdown ~10-12 ms vs motor DAX ~790-810 ms
-    (carga + consulta) — ~65-80x.
+É uma estimativa e pode errar por alguns milissegundos: no projeto real, 11 de
+640 casos ficaram mais lentos que o motor, no pior deles por cerca de 33 ms.
+
+### Limites por visual
+
+- 1.000 células no modo por contexto (`MAX_CELLS`);
+- 20.000 agregações filtradas (`MAX_LEAVES`);
+- 512 `DISTINCTCOUNT` filtrados (`MAX_DISTINCT`);
+- um SQL de agregação por tabela fato, mais um por lote de 64 `DISTINCTCOUNT`.
+
+## Recusas principais
+
+Matriz/drill, `category_levels` com 2+ níveis, RLS, `USERELATIONSHIP`/
+`CROSSFILTER`, agregação de coluna de dimensão, chave repetida no lado um,
+coluna de texto da própria fato com valores que só diferem em
+maiúsculas/minúsculas (como eixo), grupos de cálculo, UDF e funções que o
+compilador não conhece.
+
+## Números medidos
+
+Release, 3 CPUs. **1 milhão de linhas** (`bench_finance`, uma execução):
+
+| Visual | Motor | Escolha automática |
+|---|---|---|
+| card Resultado | 338 ms | 352 ms (motor) |
+| card Comissão Gestão | 2.842 ms | 1.215 ms (DuckDB) |
+| card DRE | 3.581 ms | 1.574 ms (DuckDB) |
+| 4 medidas por mês | 4.279 ms | 1.279 ms (DuckDB) |
+| DRE por linha (9) | 35.985 ms | 1.422 ms (DuckDB) |
+
+Pico de memória do processo entre 445 e 452 MB nos dois caminhos; quase tudo é
+a carga dos dados (432 MB).
+
+Calibração (`calibrate_paths`, mediana de 5), motor / DuckDB em ms:
+
+| Visual | 1.672 linhas | 20 mil | 100 mil |
+|---|---|---|---|
+| card Resultado | 0,5 / 12 | 5 / 41 | 27 / 176 |
+| card DRE | 10 / 27 | 65 / 93 | 396 / 444 |
+| 4 medidas por mês | 14 / 18 | 90 / 77 | 489 / 323 |
+| DRE por linha | 100 / 47 | 734 / 112 | 2.981 / 407 |
+| Margem por data (730) | 158 / 21 | 1.011 / 66 | 4.731 / 248 |
+
+Projeto real (1.672 linhas, 40 medidas, 8 eixos, com e sem filtro de ano, 640
+casos, mediana de 3): **zero diferenças** nos modos forçado e automático. Soma
+do motor 27,4 s, com a escolha 22,9 s; só os gráficos por data, 8,9 s → 5,6 s.
+
+```sh
+VETROBI_RHINO_COPY=<copia.pbip> cargo test --release --lib rhino_real_pushdown -- --ignored --nocapture
+VETROBI_BENCH_CASE=<1 a 5> cargo test --release --lib bench_finance -- --ignored --nocapture
+cargo test --release --lib calibrate_paths -- --ignored --nocapture
+```
+
+`VETROBI_PUSHDOWN=0` mede o motor no `bench_finance`.
+
+## Pendente
+
+- O custo por linha no DuckDB vem da normalização de texto (`trim` +
+  minúsculas) em cada linha, nas comparações e nas junções por chave de texto.
+  Por isso uma soma simples por uma dimensão de chave texto ainda perde do
+  motor (100 mil linhas: 104 ms contra 17 ms).
+- Eixo de texto da própria fato com valores que só diferem em maiúsculas fica
+  no motor, e é o caso mais lento do projeto real.
+
+## Teste diferencial
+
+`tests_differential.rs` e `tests_measures.rs` usam o caminho **forçado**
+(`execute_visual_query_forced`), para comparar o pushdown com o motor em
+modelos minúsculos; `tests_choice.rs` cobre a decisão nos dois sentidos e o
+agrupamento por chave filtrada; `tests_rhino.rs` roda os dois modos no projeto
+real.

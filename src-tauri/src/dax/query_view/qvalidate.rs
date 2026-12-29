@@ -174,58 +174,15 @@ pub(super) fn locate_runtime_error(tokens: &[Token], chars: &[char], msg: &str) 
     (Pos { line: 1, col: 1 }, 1)
 }
 
-/// `(function name, min args, max args — None = unbounded)`. Small,
-/// hand-picked subset of DAX functions with an unambiguous arity, checked
-/// purely syntactically (no evaluation needed) so a wrong-arity call is
-/// flagged even when it would otherwise silently mis-evaluate. Not
-/// exhaustive — see the final report.
-const ARITY: &[(&str, usize, Option<usize>)] = &[
-    ("DIVIDE", 2, Some(3)),
-    ("RELATED", 1, Some(1)),
-    ("RELATEDTABLE", 1, Some(1)),
-    ("IF", 2, Some(3)),
-    ("SUM", 1, Some(1)),
-    ("SUMX", 2, Some(2)),
-    ("AVERAGEX", 2, Some(2)),
-    ("COUNTX", 2, Some(2)),
-    ("MINX", 2, Some(2)),
-    ("MAXX", 2, Some(2)),
-    ("FILTER", 2, Some(2)),
-    ("TOPN", 2, Some(4)),
-    ("VALUES", 1, Some(1)),
-    ("DISTINCT", 1, Some(1)),
-    ("RANKX", 2, Some(5)),
-    ("USERELATIONSHIP", 2, Some(2)),
-    ("CROSSFILTER", 3, Some(3)),
-    ("ROUND", 2, Some(2)),
-    ("ROUNDUP", 2, Some(2)),
-    ("ROUNDDOWN", 2, Some(2)),
-    ("CONCATENATE", 2, Some(2)),
-    ("DATE", 3, Some(3)),
-    ("EDATE", 2, Some(2)),
-    ("SELECTEDVALUE", 1, Some(2)),
-    ("LOOKUPVALUE", 3, None),
-];
-
 fn check_arity(expr: &Expr, tokens: &[Token], chars: &[char], seen: &mut HashMap<String, usize>, out: &mut Vec<ValidationDiagnostic>) {
     match expr {
         Expr::Call { name, args } => {
             let upper = name.to_uppercase();
-            if let Some((_, min, max)) = ARITY.iter().find(|(n, _, _)| *n == upper) {
-                if args.len() < *min || max.is_some_and(|m| args.len() > m) {
+            if let Some(function) = crate::dax::registry::lookup(&upper) {
+                if let Err(message) = crate::dax::registry::check_args(function, args.len()) {
                     let skip = *seen.get(&upper).unwrap_or(&0);
                     let pos = find_ident_pos(tokens, chars, name, skip).unwrap_or(Pos { line: 1, col: 1 });
-                    let expected = match max {
-                        Some(m) if m == min => format!("{}", min),
-                        Some(m) => format!("entre {} e {}", min, m),
-                        None => format!("ao menos {}", min),
-                    };
-                    out.push(diag(
-                        "error",
-                        format!("{}: espera {} argumento(s), recebeu {}.", name, expected, args.len()),
-                        pos,
-                        name.chars().count(),
-                    ));
+                    out.push(diag("error", message, pos, name.chars().count()));
                 }
             }
             *seen.entry(upper).or_insert(0) += 1;

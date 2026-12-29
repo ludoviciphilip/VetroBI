@@ -14,6 +14,13 @@ export const SUPPORTED_CURRENCIES: CurrencyConfig[] = [
 
 export const translations: Record<SupportedLanguage, Translations> = {
   'pt-BR': {
+    performance: {
+      path: 'Caminho',
+      duckdb: 'DuckDB',
+      fastPath: 'Caminho rápido',
+      daxEngine: 'Motor DAX',
+      partial: 'DuckDB (parcial)',
+    },
     common: {
       save: 'Salvar',
       saving: 'Salvando...',
@@ -129,6 +136,9 @@ export const translations: Record<SupportedLanguage, Translations> = {
       sortDescending: 'Ordem decrescente',
       sortColumnHint: 'Clique para classificar por esta coluna',
       focusMode: 'Modo Foco / Tela Cheia',
+      unsupportedTitle: 'Visual não suportado',
+      unsupportedHint: 'Volta intacto ao exportar .pbip',
+      imageUnavailable: 'Imagem não disponível',
       restoreSize: 'Restaurar Tamanho',
       deleteVisual: 'Excluir Visual',
       exportCsv: 'Exportar CSV',
@@ -339,6 +349,13 @@ export const translations: Record<SupportedLanguage, Translations> = {
     },
   },
   'en-US': {
+    performance: {
+      path: 'Path',
+      duckdb: 'DuckDB',
+      fastPath: 'Fast path',
+      daxEngine: 'DAX engine',
+      partial: 'DuckDB (partial)',
+    },
     common: {
       save: 'Save',
       saving: 'Saving...',
@@ -454,6 +471,9 @@ export const translations: Record<SupportedLanguage, Translations> = {
       sortDescending: 'Sort descending',
       sortColumnHint: 'Click to sort by this column',
       focusMode: 'Focus Mode / Fullscreen',
+      unsupportedTitle: 'Unsupported visual',
+      unsupportedHint: 'Kept intact when exporting .pbip',
+      imageUnavailable: 'Image not available',
       restoreSize: 'Restore Size',
       deleteVisual: 'Delete Visual',
       exportCsv: 'Export CSV',
@@ -664,6 +684,13 @@ export const translations: Record<SupportedLanguage, Translations> = {
     },
   },
   'es-ES': {
+    performance: {
+      path: 'Ruta',
+      duckdb: 'DuckDB',
+      fastPath: 'Ruta rápida',
+      daxEngine: 'Motor DAX',
+      partial: 'DuckDB (parcial)',
+    },
     common: {
       save: 'Guardar',
       saving: 'Guardando...',
@@ -779,6 +806,9 @@ export const translations: Record<SupportedLanguage, Translations> = {
       sortDescending: 'Orden descendente',
       sortColumnHint: 'Haga clic para ordenar por esta columna',
       focusMode: 'Modo Enfoque / Pantalla Completa',
+      unsupportedTitle: 'Objeto visual no compatible',
+      unsupportedHint: 'Se conserva intacto al exportar .pbip',
+      imageUnavailable: 'Imagen no disponible',
       restoreSize: 'Restaurar Tamaño',
       deleteVisual: 'Eliminar Visual',
       exportCsv: 'Exportar CSV',

@@ -228,63 +228,77 @@ fn new_column_block(col: &ExportColumnPayload, eol: &str) -> String {
     out
 }
 
-/// Regenerates ONE existing column's block (something changed), reusing
-/// the original's `lineageTag`/`sourceColumn`/`summarizeBy`/annotations
-/// whenever the broad type category didn't change.
-fn patched_column_block(col: &ExportColumnPayload, pristine: &PbiColumnMeta, eol: &str) -> String {
-    let t = "\t";
-    let mut out = String::new();
-    if col.is_calculated.unwrap_or(false) {
-        if let Some(expr) = &col.expression {
-            out.push_str(&format!("{t}column {} = {}{eol}", quote_tmdl_ident(&col.name), expr));
-        } else {
-            out.push_str(&format!("{t}column {}{eol}", quote_tmdl_ident(&col.name)));
-        }
-    } else {
-        out.push_str(&format!("{t}column {}{eol}", quote_tmdl_ident(&col.name)));
-    }
+/// Índice da primeira propriedade/anotação (indent + 1) depois do cabeçalho:
+/// o que vem antes é cabeçalho + expressão.
+fn first_property_line(block: &[String], indent: usize) -> usize {
+    (1..block.len())
+        .find(|&i| !line_core(&block[i]).trim().is_empty() && indent_of(&block[i]) == indent + 1)
+        .unwrap_or(block.len())
+}
 
-    let category_unchanged = pristine.data_type.eq_ignore_ascii_case(&col.data_type);
-    let exact_type = col.exact_data_type.clone().unwrap_or_else(|| {
-        if category_unchanged {
-            pristine
-                .exact_data_type
-                .clone()
-                .unwrap_or_else(|| map_bi_type_to_tmdl(&col.data_type).to_string())
-        } else {
-            map_bi_type_to_tmdl(&col.data_type).to_string()
-        }
+/// Troca, insere ou remove UMA propriedade (`key: valor`, ou a flag `key`),
+/// sem mexer nas outras linhas do bloco. `value = None` remove.
+fn set_property(block: &mut Vec<String>, indent: usize, key: &str, line: Option<String>, eol: &str) {
+    let found = block.iter().position(|l| {
+        let t = line_core(l).trim();
+        indent_of(l) == indent + 1 && (t == key || t.strip_prefix(key).is_some_and(|r| r.starts_with(':')))
     });
-    out.push_str(&format!("{t}{t}dataType: {}{eol}", exact_type));
-    if let Some(fmt) = &col.format_string {
-        out.push_str(&format!("{t}{t}formatString: {}{eol}", fmt));
+    let line = line.map(|l| format!("{}{l}{eol}", "\t".repeat(indent + 1)));
+    match (found, line) {
+        (Some(i), Some(l)) => block[i] = l,
+        (Some(i), None) => {
+            block.remove(i);
+        }
+        (None, Some(l)) => {
+            // Junto das outras propriedades: antes da linha em branco que as encerra.
+            let start = first_property_line(block, indent);
+            let end = (start..block.len()).find(|&i| line_core(&block[i]).trim().is_empty()).unwrap_or(block.len());
+            block.insert(end, l);
+        }
+        (None, None) => {}
     }
-    out.push_str(&format!(
-        "{t}{t}lineageTag: {}{eol}",
-        pristine.lineage_tag.clone().or_else(|| col.lineage_tag.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
-    ));
-    out.push_str(&format!(
-        "{t}{t}summarizeBy: {}{eol}",
-        pristine.summarize_by.clone().unwrap_or_else(|| default_summarize_by(&col.data_type).to_string())
-    ));
-    if !col.is_calculated.unwrap_or(false) {
-        out.push_str(&format!(
-            "{t}{t}sourceColumn: {}{eol}",
-            pristine.source_column.clone().unwrap_or_else(|| col.name.clone())
-        ));
+}
+
+/// Reescreve no bloco de uma coluna só o que mudou em relação ao original
+/// (`lineageTag`, `sourceColumn`, `dataCategory`, anotações... ficam).
+fn patched_column_block(col: &ExportColumnPayload, pristine: &PbiColumnMeta, original: &[&str], eol: &str) -> String {
+    let mut block: Vec<String> = original.iter().map(|s| s.to_string()).collect();
+    let indent = indent_of(&block[0]);
+    if col.name != pristine.name || col.expression != pristine.expression {
+        let header = match &col.expression {
+            Some(expr) if col.is_calculated.unwrap_or(false) => {
+                format!("\tcolumn {} = {}{eol}", quote_tmdl_ident(&col.name), expr)
+            }
+            _ => format!("\tcolumn {}{eol}", quote_tmdl_ident(&col.name)),
+        };
+        // Expressão igual: mantém as linhas dela (só o nome muda).
+        if col.expression == pristine.expression {
+            let line = line_core(&block[0]);
+            let rest = line.trim_start().strip_prefix("column ").map(|a| split_tmdl_assignment(a).1);
+            let tail = if rest.flatten().is_some() { line.find('=').map(|i| format!(" {}", &line[i..])) } else { None };
+            block[0] = format!("\tcolumn {}{}{eol}", quote_tmdl_ident(&col.name), tail.unwrap_or_default());
+        } else {
+            let end = first_property_line(&block, indent);
+            block.splice(0..end, [header]);
+        }
     }
-    if let Some(sbc) = &col.sort_by_column {
-        out.push_str(&format!("{t}{t}sortByColumn: {}{eol}", quote_tmdl_ident(sbc)));
+    if !pristine.data_type.eq_ignore_ascii_case(&col.data_type) || col.exact_data_type.is_some() {
+        let exact = col.exact_data_type.clone().unwrap_or_else(|| map_bi_type_to_tmdl(&col.data_type).to_string());
+        set_property(&mut block, indent, "dataType", Some(format!("dataType: {exact}")), eol);
     }
-    if col.is_hidden.unwrap_or(false) {
-        out.push_str(&format!("{t}{t}isHidden{eol}"));
+    if col.format_string != pristine.format_string {
+        let line = col.format_string.as_ref().map(|f| format!("formatString: {f}"));
+        set_property(&mut block, indent, "formatString", line, eol);
     }
-    out.push_str(eol);
-    for (k, v) in &pristine.annotations {
-        out.push_str(&format!("{t}{t}annotation {} = {}{eol}", k, v));
-        out.push_str(eol);
+    if col.sort_by_column != pristine.sort_by_column {
+        let line = col.sort_by_column.as_ref().map(|c| format!("sortByColumn: {}", quote_tmdl_ident(c)));
+        set_property(&mut block, indent, "sortByColumn", line, eol);
     }
-    out
+    if col.is_hidden.unwrap_or(false) != pristine.is_hidden {
+        let line = col.is_hidden.unwrap_or(false).then(|| "isHidden".to_string());
+        set_property(&mut block, indent, "isHidden", line, eol);
+    }
+    block.concat()
 }
 
 /// Builds a brand-new measure block with a fresh `lineageTag` and
@@ -293,7 +307,7 @@ fn patched_column_block(col: &ExportColumnPayload, pristine: &PbiColumnMeta, eol
 fn new_measure_block(m: &ExportMeasurePayload, eol: &str) -> String {
     let t = "\t";
     let mut out = String::new();
-    out.push_str(&format!("{t}measure {} =\n{t}{t}{t}```{eol}", quote_tmdl_ident(&m.name)));
+    out.push_str(&format!("{t}measure {} ={eol}{t}{t}{t}```{eol}", quote_tmdl_ident(&m.name)));
     for line in m.formula.lines() {
         out.push_str(&format!("{t}{t}{t}{}{eol}", line));
     }
@@ -312,26 +326,30 @@ fn new_measure_block(m: &ExportMeasurePayload, eol: &str) -> String {
     out
 }
 
-fn patched_measure_block(m: &ExportMeasurePayload, pristine: &PbiMeasureMeta, eol: &str) -> String {
-    let t = "\t";
-    let mut out = String::new();
-    out.push_str(&format!("{t}measure {} =\n{t}{t}{t}```{eol}", quote_tmdl_ident(&m.name)));
-    for line in m.formula.lines() {
-        out.push_str(&format!("{t}{t}{t}{}{eol}", line));
+/// Como `patched_column_block`: fórmula, formato e pasta; o resto fica.
+fn patched_measure_block(m: &ExportMeasurePayload, pristine: &PbiMeasureMeta, original: &[&str], eol: &str) -> String {
+    let mut block: Vec<String> = original.iter().map(|s| s.to_string()).collect();
+    let indent = indent_of(&block[0]);
+    if m.formula != pristine.expression {
+        let t = "\t";
+        let mut expr = vec![
+            format!("{t}measure {} ={eol}", quote_tmdl_ident(&m.name)),
+            format!("{t}{t}{t}```{eol}"),
+        ];
+        expr.extend(m.formula.lines().map(|l| format!("{t}{t}{t}{l}{eol}")));
+        expr.push(format!("{t}{t}{t}```{eol}"));
+        let end = first_property_line(&block, indent);
+        block.splice(0..end, expr);
     }
-    out.push_str(&format!("{t}{t}{t}```{eol}"));
-    if let Some(fs_str) = &m.format_string {
-        out.push_str(&format!("{t}{t}formatString: {}{eol}", fs_str));
+    if m.format_string != pristine.format_string {
+        let line = m.format_string.as_ref().map(|f| format!("formatString: {f}"));
+        set_property(&mut block, indent, "formatString", line, eol);
     }
-    if let Some(df) = &m.display_folder {
-        out.push_str(&format!("{t}{t}displayFolder: {}{eol}", df));
+    if m.display_folder != pristine.display_folder {
+        let line = m.display_folder.as_ref().map(|f| format!("displayFolder: {f}"));
+        set_property(&mut block, indent, "displayFolder", line, eol);
     }
-    out.push_str(&format!(
-        "{t}{t}lineageTag: {}{eol}",
-        pristine.lineage_tag.clone().or_else(|| m.lineage_tag.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
-    ));
-    out.push_str(eol);
-    out
+    block.concat()
 }
 
 /// Attempts to patch `raw` (the table's original TMDL text) in place.
@@ -429,7 +447,7 @@ pub fn render_table_patched(
                         rebuilt.push_str(l);
                     }
                 } else {
-                    rebuilt.push_str(&patched_column_block(col, p_meta, eol));
+                    rebuilt.push_str(&patched_column_block(col, p_meta, &cur_lines[i..end], eol));
                 }
             }
             // Original column with no match at all in the payload = removed
@@ -481,7 +499,7 @@ pub fn render_table_patched(
                             final_text.push_str(l);
                         }
                     } else {
-                        final_text.push_str(&patched_measure_block(cur, p_meta, eol));
+                        final_text.push_str(&patched_measure_block(cur, p_meta, &rebuilt_lines[i..end], eol));
                     }
                 } else {
                     final_text.push_str(&new_measure_block(cur, eol));
@@ -596,7 +614,7 @@ pub fn render_relationships_patched(rels: &[ExportRelationshipPayload], raw: &st
                             out.push_str(l);
                         }
                     } else {
-                        out.push_str(&render_relationship_block(cur, p.lineage_tag.as_deref(), eol));
+                        out.push_str(&patched_relationship_block(cur, &lines[i..end], eol));
                     }
                 }
                 // Else: relationship removed in VetroBI -> drop it.
@@ -616,6 +634,28 @@ pub fn render_relationships_patched(rels: &[ExportRelationshipPayload], raw: &st
     }
     let _ = pristine;
     Some(out)
+}
+
+/// Reescreve só cardinalidade, direção e ativo; o nome do relacionamento (sua
+/// identidade) e as demais propriedades ficam.
+fn patched_relationship_block(rel: &ExportRelationshipPayload, original: &[&str], eol: &str) -> String {
+    let mut block: Vec<String> = original.iter().map(|s| s.to_string()).collect();
+    let indent = indent_of(&block[0]);
+    let (from, to) = match rel.cardinality.as_deref().unwrap_or("N:1") {
+        "1:N" => (Some("one"), Some("many")),
+        "1:1" => (Some("one"), Some("one")),
+        "N:N" => (Some("many"), Some("many")),
+        _ => (None, None),
+    };
+    for (key, value) in [
+        ("fromCardinality", from),
+        ("toCardinality", to),
+        ("crossFilteringBehavior", rel.cross_filter_direction.eq_ignore_ascii_case("both").then_some("bothDirections")),
+        ("isActive", (!rel.is_active).then_some("false")),
+    ] {
+        set_property(&mut block, indent, key, value.map(|v| format!("{key}: {v}")), eol);
+    }
+    block.concat()
 }
 
 fn render_relationship_block(rel: &ExportRelationshipPayload, lineage_tag: Option<&str>, eol: &str) -> String {

@@ -173,11 +173,11 @@ Foco em substituir a VM no fluxo diário de atualização e gerenciamento de dad
 
 ## `v0.15.0` — Desempenho com Medidas & Compatibilidade
 > Plano e auditoria em `docs/V015.md`.
-- [ ] **Medidas no caminho rápido:** referência a outras medidas, `CALCULATE` aninhado, `SUMX` com expressão de linha, `VAR`/`IF`/`SWITCH`, sempre com teste diferencial.
-- [ ] **Correção de resultados:** BLANK em `/` e `DIVIDE`, `ROLLUPADDISSUBTOTAL`, erros claros no lugar de argumentos ignorados.
-- [ ] **Funções DAX que faltam** no motor Rust e catálogo gerado do que o motor executa de verdade.
-- [ ] **Visuais não suportados** preservados na importação e na exportação; 100% empilhado, formas e imagens.
-- [ ] **Cobertura de testes** medida no Rust e no frontend; vitest no Windows em todo PR.
+- [x] **Medidas no caminho rápido:** referência a outras medidas, `CALCULATE` aninhado, `SUMX` com expressão de linha, `VAR`/`IF`/`SWITCH`, sempre com teste diferencial.
+- [x] **Correção de resultados:** BLANK em `/` e `DIVIDE`, `ROLLUPADDISSUBTOTAL`, erros claros no lugar de argumentos ignorados.
+- [x] **Funções DAX que faltam** no motor Rust e catálogo gerado do que o motor executa de verdade.
+- [x] **Visuais não suportados** preservados na importação e na exportação; 100% empilhado, formas e imagens.
+- [x] **Cobertura de testes** medida no Rust e no frontend; vitest no Windows em todo PR.
 
 ---
 

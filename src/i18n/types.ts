@@ -15,6 +15,13 @@ export interface LanguageConfig {
 }
 
 export interface Translations {
+  performance: {
+    path: string;
+    duckdb: string;
+    fastPath: string;
+    daxEngine: string;
+    partial: string;
+  };
   common: {
     save: string;
     saving: string;
@@ -130,6 +137,9 @@ export interface Translations {
     sortDescending: string;
     sortColumnHint: string;
     focusMode: string;
+    unsupportedTitle: string;
+    unsupportedHint: string;
+    imageUnavailable: string;
     restoreSize: string;
     deleteVisual: string;
     exportCsv: string;

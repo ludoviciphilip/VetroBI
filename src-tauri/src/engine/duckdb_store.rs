@@ -522,11 +522,12 @@ fn normalize_headers(header_row: &[Data]) -> Vec<String> {
         };
         let mut candidate = raw.clone();
         let mut suffix = 2;
-        while used.contains(&candidate) {
+        // Nomes de coluna no DuckDB não diferenciam maiúsculas.
+        while used.contains(&candidate.to_lowercase()) {
             candidate = format!("{}_{}", raw, suffix);
             suffix += 1;
         }
-        used.insert(candidate.clone());
+        used.insert(candidate.to_lowercase());
         out.push(candidate);
     }
     out
@@ -586,15 +587,38 @@ fn infer_excel_column_types(col_names: &[String], rows: &[&[Data]]) -> Vec<Infer
             {
                 return InferredType::Date;
             }
-            if boolean * 10 >= non_empty * 8 {
+            // A amostra só sugere o tipo: se qualquer célula da coluna inteira
+            // virasse BLANK (ou quebrasse o INSERT) nele, fica texto.
+            let all_fit = |dtype| rows.iter().all(|r| fits_type(r.get(col_idx).unwrap_or(&Data::Empty), dtype));
+            if boolean * 10 >= non_empty * 8 && all_fit(InferredType::Boolean) {
                 return InferredType::Boolean;
             }
-            if numeric * 10 >= non_empty * 7 {
+            if numeric * 10 >= non_empty * 7 && all_fit(InferredType::Number) {
                 return InferredType::Number;
             }
             InferredType::Text
         })
         .collect()
+}
+
+/// `true` quando [`calamine_to_duckdb_value`] guarda a célula sem perdê-la.
+fn fits_type(cell: &Data, dtype: InferredType) -> bool {
+    match cell {
+        Data::DateTime(_) | Data::DateTimeIso(_) | Data::DurationIso(_) => false,
+        Data::String(s) => {
+            let t = s.trim();
+            t.is_empty()
+                || match dtype {
+                    InferredType::Number => t.replace(',', ".").parse::<f64>().is_ok(),
+                    InferredType::Boolean => matches!(
+                        t.to_lowercase().as_str(),
+                        "true" | "false" | "sim" | "não" | "nao" | "yes" | "no" | "1" | "0"
+                    ),
+                    _ => true,
+                }
+        }
+        _ => true,
+    }
 }
 
 fn calamine_to_duckdb_value(cell: &Data, dtype: InferredType) -> duckdb::types::Value {

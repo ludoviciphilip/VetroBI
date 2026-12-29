@@ -29,7 +29,7 @@ import { DependencyGraphModal } from './DependencyGraphModal';
 import { DaxAiAssistantModal } from './DaxAiAssistantModal';
 import { DaxImportModal } from './DaxImportModal';
 import { formatNumber, formatValue, getGlobalLocale } from '../../lib/formatter';
-import { daxQueryExecuteNative, NativeDaxQueryResultSet, NativeDaxQueryColumn } from '../../bridge/tauriBridge';
+import { daxQueryExecuteNative, pickSaveTextDialog, saveTextFile, NativeDaxQueryResultSet, NativeDaxQueryColumn } from '../../bridge/tauriBridge';
 
 export const DaxQueryView: React.FC = () => {
   const {
@@ -261,34 +261,35 @@ export const DaxQueryView: React.FC = () => {
     }
   };
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     const currentTable = queryResult?.results?.[activeResultIndex]?.table;
     if (!currentTable || currentTable.rows.length === 0) {
       showToast('Nenhum resultado tabular para exportar.', 'error');
       return;
     }
 
-    const headers = currentTable.columns.join(',');
+    const quote = (v: unknown) => `"${String(v).replace(/"/g, '""')}"`;
+    const headers = currentTable.columns.map(quote).join(',');
     const rows = currentTable.rows.map((row: Record<string, any>) =>
       currentTable.columns
         .map((col: string) => {
           const val = row[col];
           if (val === null || val === undefined) return '';
-          const str = String(val).replace(/"/g, '""');
-          return `"${str}"`;
+          return quote(val);
         })
         .join(',')
     );
 
     const csvContent = [headers, ...rows].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `dax-query-result-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast('Resultado exportado com sucesso para CSV!');
+    try {
+      const name = `dax-query-result-${new Date().toISOString().slice(0, 10)}.csv`;
+      const path = await pickSaveTextDialog(name, 'CSV', 'csv');
+      if (!path) return;
+      await saveTextFile(path, csvContent);
+      showToast('Resultado exportado com sucesso para CSV!');
+    } catch (err) {
+      showToast(`Falha ao exportar o CSV: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
   };
 
   const handleInsertSnippet = (query: string) => {

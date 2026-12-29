@@ -403,6 +403,10 @@ export function migrateProjectState(rawState: any): ProjectState {
     version: CURRENT_ENGINE_VERSION,
     projectId: rawState.projectId,
     projectName: rawState.projectName || 'Projeto InsightHub',
+    // v0.15: origem do `.pbip`; sem isto, toda abertura zerava os três.
+    sourcePbipPath: rawState.sourcePbipPath ?? null,
+    modelTmdlRaw: rawState.modelTmdlRaw ?? null,
+    relationshipsTmdlRaw: rawState.relationshipsTmdlRaw ?? null,
     tables: synced.tables,
     relationships: normalizedRelationships,
     measures: synced.measures,
