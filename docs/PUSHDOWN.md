@@ -45,7 +45,7 @@ pequeno. Colunas simples e medidas feitas só de agregações continuam sempre n
 DuckDB, como na v0.14.
 
 É uma estimativa e pode errar por alguns milissegundos: no projeto real, 11 de
-640 casos ficaram mais lentos que o motor, no pior deles por 33 ms.
+640 casos ficaram mais lentos que o motor, no pior deles por cerca de 33 ms.
 
 ### Limites por visual
 
@@ -66,7 +66,16 @@ compilador não conhece.
 
 Release, 3 CPUs. **1 milhão de linhas** (`bench_finance`, uma execução):
 
-@@BENCH@@
+| Visual | Motor | Escolha automática |
+|---|---|---|
+| card Resultado | 338 ms | 352 ms (motor) |
+| card Comissão Gestão | 2.842 ms | 1.215 ms (DuckDB) |
+| card DRE | 3.581 ms | 1.574 ms (DuckDB) |
+| 4 medidas por mês | 4.279 ms | 1.279 ms (DuckDB) |
+| DRE por linha (9) | 35.985 ms | 1.422 ms (DuckDB) |
+
+Pico de memória do processo entre 445 e 452 MB nos dois caminhos; quase tudo é
+a carga dos dados (432 MB).
 
 Calibração (`calibrate_paths`, mediana de 5), motor / DuckDB em ms:
 
